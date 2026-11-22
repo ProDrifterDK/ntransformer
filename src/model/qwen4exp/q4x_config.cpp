@@ -247,7 +247,7 @@ bool load_config(const GGUFLoader& ld, Config& c, std::string& err) {
         if (!req_int(ld, akey("ple.heads_per_ngram"), c.ple_heads_per_ngram, err)) return false;
         if (!req_int(ld, akey("ple.conv_kernel"), c.ple_conv_kernel, err)) return false;
         if (!req_int(ld, akey("ple.eos_token_id"), c.ple_eos_token_id, err)) return false;
-        c.ple_image_token_id = (int)ld.kv_int(akey("ple.image_token_id"), -1);
+        c.ple_image_token_id = (int)ld.kv_int(akey("ple.image_token_id"), 0);   // llama-hparams.h default
         if (!req_int(ld, akey("embedding_length_per_layer_input"), c.ple_head_dim, err)) return false;
         if (!require_positive(akey("ple.conv_kernel"), c.ple_conv_kernel, err)) return false;
         if (!require_positive(akey("embedding_length_per_layer_input"), c.ple_head_dim, err)) return false;

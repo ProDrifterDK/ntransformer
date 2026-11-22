@@ -62,7 +62,8 @@ struct Config {
     int ple_heads_per_ngram = 0;            // ple.heads_per_ngram
     int ple_conv_kernel     = 0;            // ple.conv_kernel
     int ple_eos_token_id    = -1;           // ple.eos_token_id
-    int ple_image_token_id  = -1;           // ple.image_token_id (optional)
+    int ple_image_token_id  = 0;            // ple.image_token_id (optional; 0 when absent, then
+                                            // llama.cpp embeds image batches with ple_eos_token_id)
     int ple_head_dim        = 0;            // embedding_length_per_layer_input
     int ple_n_heads         = 0;            // (ngram_size - 1) * heads_per_ngram
     std::vector<uint64_t> ple_layer_multipliers;  // ple.layer_multipliers (u64, bit exact)
