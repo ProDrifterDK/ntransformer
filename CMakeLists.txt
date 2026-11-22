@@ -110,6 +110,17 @@ set(CORE_SOURCES
     src/model/glm5/glm5_config.cpp
     src/model/glm5/glm5_model.cpp
     src/model/glm5/glm5_forward.cpp
+    src/model/qwen4exp/q4x_config.cpp
+    src/model/qwen4exp/q4x_model.cpp
+    src/model/qwen4exp/q4x_ple.cpp
+    src/model/qwen4exp/q4x_qsa.cpp
+    src/model/qwen4exp/q4x_reader.cpp
+    src/model/qwen4exp/q4x_streamer.cpp
+    src/model/qwen4exp/q4x_prefetch.cpp
+    src/model/qwen4exp/q4x_ple_store.cpp
+    src/model/qwen4exp/q4x_forward.cpp
+    src/model/qwen4exp/q4x_prefill.cpp
+    src/model/qwen4exp/q4x_run_cli.cpp
     src/inference/tokenizer.cpp
     src/inference/sampler.cpp
     src/inference/engine.cpp
@@ -130,6 +141,28 @@ set(CUDA_SOURCES
     src/model/ds41/ds41_gpu.cu
     src/model/glm5/glm5_gpu.cu
     src/model/glm5/glm5_gpu2.cu
+    src/model/qwen4exp/q4x_head.cu
+)
+
+# qwen4exp kernels compared against llama.cpp at tight tolerance (GDN, norms,
+# softmax, gates); built without fast math in ntransformer_q4x_precise.
+set(Q4X_PRECISE_SOURCES
+    src/model/qwen4exp/q4x_gdn.cu
+    src/model/qwen4exp/q4x_hc.cu
+    src/model/qwen4exp/q4x_ple.cu
+    src/model/qwen4exp/q4x_attn.cu
+    src/model/qwen4exp/q4x_qsa.cu
+    src/model/qwen4exp/q4x_moe.cu
+    src/model/qwen4exp/q4x_moe_prefill.cu
+)
+set(Q4X_TEST_SOURCES
+    tests/test_q4x_gdn.cu
+    tests/test_q4x_hc_ple.cu
+    tests/test_q4x_attn.cu
+    tests/test_q4x_qsa.cu
+    tests/test_q4x_moe.cu
+    tests/test_q4x_streamer.cpp
+    tests/test_q4x_ple_store.cpp
 )
 
 # ============================================================
@@ -178,20 +211,28 @@ if(USE_HIP)
         endif()
     endforeach()
     if(NOT NT_MOE_ENGINES)
-        message(STATUS "DS41/GLM5 MoE engines: disabled (wave64 HIP target in ${CMAKE_HIP_ARCHITECTURES})")
-        list(FILTER CORE_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5)/")
-        list(FILTER CUDA_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5)/")
-        list(APPEND CORE_SOURCES src/model/moe_unavailable.cpp)
+        message(STATUS "DS41/GLM5/qwen4exp MoE engines: disabled (wave64 HIP target in ${CMAKE_HIP_ARCHITECTURES})")
+        list(FILTER CORE_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5|qwen4exp)/")
+        list(FILTER CUDA_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5|qwen4exp)/")
+        list(APPEND CORE_SOURCES src/model/moe_unavailable.cpp
+            src/model/qwen4exp/q4x_unavailable.cpp)
     endif()
     # Compile the .cu kernels as HIP without renaming any source file.
     set_source_files_properties(${CUDA_SOURCES} tests/test_peer_cache.cu
         tests/test_ds41_q8.cu src/model/ds41/ds41_shared.cu src/model/ds41/ds41_attention.cu
+        ${Q4X_PRECISE_SOURCES} tests/test_q4x_gdn.cu tests/test_q4x_hc_ple.cu
+        tests/test_q4x_attn.cu tests/test_q4x_qsa.cu tests/test_q4x_moe.cu
         PROPERTIES LANGUAGE HIP)
     # nvcc's --use_fast_math keeps IEEE infinities; clang's -ffast-math also
     # implies -ffinite-math-only, under which the MoE kernels' -INFINITY
     # sentinels (top-k selection, indexer padding, pooled softmax max) are UB.
+    # The qwen4exp precise sources skip -ffast-math already; the flag keeps
+    # their -INFINITY sentinels defined if one ever moves to the fast library.
     set_source_files_properties(src/model/ds41/ds41_gpu.cu src/model/glm5/glm5_gpu.cu
         src/model/glm5/glm5_gpu2.cu tests/test_ds41_q8.cu
+        src/model/qwen4exp/q4x_head.cu ${Q4X_PRECISE_SOURCES}
+        tests/test_q4x_gdn.cu tests/test_q4x_hc_ple.cu tests/test_q4x_attn.cu
+        tests/test_q4x_qsa.cu tests/test_q4x_moe.cu
         PROPERTIES COMPILE_OPTIONS -fno-finite-math-only)
 endif()
 
@@ -213,6 +254,21 @@ if(NT_MOE_ENGINES)
         set_target_properties(ntransformer_ds41_shared PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
     target_sources(ntransformer_lib PRIVATE $<TARGET_OBJECTS:ntransformer_ds41_shared>)
+
+    # qwen4exp kernels checked against llama.cpp at tight tolerance; same
+    # precise-math opt-out as ntransformer_ds41_shared.
+    add_library(ntransformer_q4x_precise OBJECT ${Q4X_PRECISE_SOURCES})
+    set_target_properties(ntransformer_q4x_precise PROPERTIES
+        CUDA_SEPARABLE_COMPILATION OFF NTRANSFORMER_PRECISE_MATH ON)
+    target_include_directories(ntransformer_q4x_precise PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
+    if(USE_HIP)
+        target_include_directories(ntransformer_q4x_precise BEFORE PRIVATE
+            ${CMAKE_SOURCE_DIR}/src/core/hip_compat)
+        target_link_libraries(ntransformer_q4x_precise PRIVATE hip::host)
+        set_target_properties(ntransformer_q4x_precise PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    endif()
+    target_sources(ntransformer_lib PRIVATE $<TARGET_OBJECTS:ntransformer_q4x_precise>)
 endif()
 
 target_include_directories(ntransformer_lib PUBLIC
@@ -265,6 +321,7 @@ if(USE_GPUNVME)
     target_link_libraries(ntransformer_lib PRIVATE
         gpunvme_layer_loader gpunvme_host gpunvme_device)
     target_compile_definitions(ntransformer_lib PUBLIC USE_GPUNVME=1)
+    target_sources(ntransformer_lib PRIVATE src/model/qwen4exp/q4x_reader_gpnvme.cpp)
 
     message(STATUS "gpu-nvme-direct: ENABLED (${GPUNVME_DIR})")
 endif()
@@ -423,6 +480,15 @@ if(BUILD_TESTING AND NT_MOE_ENGINES)
     add_executable(test_ds41_hc tests/test_ds41_hc.cpp)
     target_link_libraries(test_ds41_hc PRIVATE ntransformer_lib)
     add_test(NAME test_ds41_hc COMMAND test_ds41_hc)
+
+    # qwen4exp unit tests (synthetic tensors, no model); exit 77 means SKIP.
+    foreach(source IN LISTS Q4X_TEST_SOURCES)
+        get_filename_component(name ${source} NAME_WE)
+        add_executable(${name} ${source})
+        target_link_libraries(${name} PRIVATE ntransformer_lib)
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 
 if(BUILD_TESTING)

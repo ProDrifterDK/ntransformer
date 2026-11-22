@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include "model/ds41/ds41_forward.h"
 #include "model/glm5/glm5_forward.h"
+#include "model/qwen4exp/q4x_forward.h"
 
 void print_usage(const char* prog) {
     fprintf(stderr, "NTransformer - High-Efficiency LLM Inference Engine\n\n");
@@ -32,6 +33,7 @@ void print_usage(const char* prog) {
     fprintf(stderr, "  --delta-model <path>     Delta-encoded .ntd file (33x less H2D bandwidth)\n");
     fprintf(stderr, "  --benchmark              Run benchmark mode\n");
     fprintf(stderr, "  --chat                   Interactive chat mode\n");
+    fprintf(stderr, "  --inspect                Print qwen4exp hparams and tensor inventory, then exit\n");
     fprintf(stderr, "  -v, --verbose            Verbose output\n");
     fprintf(stderr, "  -h, --help               Show this help\n");
 }
@@ -53,6 +55,7 @@ int main(int argc, char** argv) {
     bool streaming_mode = false;
     bool requant_q4k = false;
     bool self_speculative = false;
+    bool inspect_mode = false;
     std::vector<int> ds41_token_ids;
     std::string ds41_dump_logits;
 
@@ -134,6 +137,8 @@ int main(int argc, char** argv) {
             benchmark_mode = true;
         } else if (arg == "--chat") {
             chat_mode = true;
+        } else if (arg == "--inspect") {
+            inspect_mode = true;
         } else if (arg == "-v" || arg == "--verbose") {
             config.verbose = true;
         } else {
@@ -187,6 +192,31 @@ int main(int argc, char** argv) {
         if (rc >= 0) {
             return rc;
         }
+    }
+
+    // Qwen3.8-Flash-Next ("qwen4exp") streaming engine
+    {
+        nt::q4x::GenOptions qopt;
+        qopt.prompt         = prompt;
+        qopt.max_tokens     = config.max_tokens;
+        qopt.temperature    = config.temperature;
+        qopt.top_k          = config.top_k;
+        qopt.top_p          = config.top_p;
+        qopt.repeat_penalty = config.repeat_penalty;
+        qopt.repeat_window  = config.repeat_window;
+        qopt.seed           = config.seed;
+        qopt.ctx            = max_context;
+        qopt.token_ids      = ds41_token_ids;
+        qopt.dump_logits    = ds41_dump_logits;
+        qopt.inspect        = inspect_mode;
+        int rc = nt::q4x::run_cli(model_path, qopt);
+        if (rc >= 0) {
+            return rc;
+        }
+    }
+    if (inspect_mode) {
+        fprintf(stderr, "--inspect is only supported for qwen4exp models\n");
+        return 1;
     }
 
     if (peer_gpu < 0 && (max_local_layers >= 0 || max_peer_layers >= 0)) {
