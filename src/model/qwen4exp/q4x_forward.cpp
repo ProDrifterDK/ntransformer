@@ -1,3 +1,1263 @@
 // qwen4exp device-resident decode forward. Owner: T2.1.
+//
+// Layer skeleton (DESIGN 1.3 (c), llama.cpp qwen4exp.cpp:499-555), one token per step:
+//   X = hc_init(embd)
+//   for l: if ple(l) X = PLE(X)
+//          (m, inj) = hc_mix(X, hc_attn);  X = combine(X, recr ? GDN(m) : ATTN(m), inj)
+//          (m, inj) = hc_mix(X, hc_ffn);   X = combine(X, MOE(m) + SHARED(m), inj)
+//   logits = W_out . hc_mix_head(X)
+// The only host round trip inside a step is the router's expert ids per layer, which the
+// streamer needs to fetch the experts (plus the QSA selection length past 2051 tokens).
 
 #include "q4x_forward.h"
+
+#include "q4x_attn.h"
+#include "q4x_config.h"
+#include "q4x_gdn.h"
+#include "q4x_hc.h"
+#include "q4x_model.h"
+#include "q4x_moe.h"
+#include "q4x_ple.h"
+#include "q4x_ple_store.h"
+#include "q4x_qsa.h"
+#include "q4x_reader.h"
+#include "q4x_streamer.h"
+#include "model/loader.h"
+
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace nt::q4x {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double secs_since(Clock::time_point t0) {
+    return std::chrono::duration<double>(Clock::now() - t0).count();
+}
+
+void ck(cudaError_t e, const char* what) {
+    if (e != cudaSuccess)
+        throw std::runtime_error(std::string("qwen4exp: ") + what + ": " + cudaGetErrorString(e));
+}
+
+void ckb(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(std::string("qwen4exp: ") + what + " rejected its arguments");
+}
+
+double env_double(const char* name, double fallback) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return fallback;
+    char* end = nullptr;
+    const double d = std::strtod(v, &end);
+    if (end == v || !std::isfinite(d) || d < 0) {
+        fprintf(stderr, "qwen4exp: ignoring %s=%s (not a non-negative number)\n", name, v);
+        return fallback;
+    }
+    return d;
+}
+
+int env_int(const char* name, int fallback, int lo, int hi) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return fallback;
+    char* end = nullptr;
+    const long d = std::strtol(v, &end, 10);
+    if (end == v || d < lo || d > hi) {
+        fprintf(stderr, "qwen4exp: ignoring %s=%s (want %d..%d)\n", name, v, lo, hi);
+        return fallback;
+    }
+    return (int)d;
+}
+
+long proc_status_kb(const char* key) {
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    char line[256];
+    long v = -1;
+    const size_t n = strlen(key);
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, key, n) == 0 && line[n] == ':') {
+            v = strtol(line + n + 1, nullptr, 10);
+            break;
+        }
+    }
+    fclose(f);
+    return v;
+}
+
+constexpr int kHidden = 2560;
+constexpr int kHc = 4;
+constexpr int kLowRank = 320;
+constexpr size_t kLoadChunk = size_t(64) << 20;   // staging chunk of the resident upload
+constexpr size_t kLoadSubRead = size_t(4) << 20;  // one reader request
+
+// ---------------------------------------------------------------------------------------------
+// Q4X_DUMP writer (qwen4exp-dump-v1, tools/qwen4exp_oracle/README.md).
+// Per-token tensors are appended token by token; tok_dim is the ggml dim that counts tokens,
+// so a chunk of n tokens has ne[tok_dim] = n, the same shapes the oracle writes for one
+// llama_process call of n tokens.
+// ---------------------------------------------------------------------------------------------
+struct DumpTensor {
+    std::string key, name;
+    int layer = -1, occ = 0;
+    std::array<int64_t, 4> ne{1, 1, 1, 1};   // per-token shape (ne[tok_dim] == 1)
+    int tok_dim = 1;
+    bool snapshot = false;                    // indexer_k: one copy per chunk, not per token
+    std::vector<float> data;
+    std::vector<float> snap;                  // latest snapshot of the current chunk
+    std::vector<std::array<int64_t, 4>> chunks;
+    int64_t pending = 0;
+    std::array<int64_t, 4> snap_ne{1, 1, 1, 1};
+};
+
+class Dumper {
+public:
+    bool on = false;
+    std::string dir;
+
+    static std::string make_key(const std::string& name, int layer, int occ) {
+        std::string k = name;
+        if (layer >= 0) k += "-" + std::to_string(layer);
+        if (occ > 0) k += ".dup" + std::to_string(occ);
+        return k;
+    }
+
+    DumpTensor& get(const std::string& name, int layer, int occ) {
+        const std::string key = make_key(name, layer, occ);
+        auto it = index_.find(key);
+        if (it != index_.end()) return list_[it->second];
+        index_[key] = list_.size();
+        list_.emplace_back();
+        DumpTensor& t = list_.back();
+        t.key = key;
+        t.name = name;
+        t.layer = layer;
+        t.occ = occ;
+        return t;
+    }
+
+    // Appends one token's worth of a device f32 tensor (synchronizes the stream).
+    void put(const std::string& name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim,
+             const float* dev, cudaStream_t s) {
+        DumpTensor& t = get(name, layer, occ);
+        t.ne = ne;
+        t.tok_dim = tok_dim;
+        const size_t n = (size_t)(ne[0] * ne[1] * ne[2] * ne[3]);
+        const size_t off = t.data.size();
+        t.data.resize(off + n);
+        ck(cudaMemcpyAsync(t.data.data() + off, dev, n * sizeof(float), cudaMemcpyDeviceToHost, s),
+           "dump D2H");
+        ck(cudaStreamSynchronize(s), "dump sync");
+        t.pending++;
+    }
+
+    // Host values of one token (already converted to f32).
+    void put_host(const std::string& name, int layer, int occ, std::array<int64_t, 4> ne,
+                  int tok_dim, const float* host) {
+        DumpTensor& t = get(name, layer, occ);
+        t.ne = ne;
+        t.tok_dim = tok_dim;
+        const size_t n = (size_t)(ne[0] * ne[1] * ne[2] * ne[3]);
+        t.data.insert(t.data.end(), host, host + n);
+        t.pending++;
+    }
+
+    // Replaces the chunk's snapshot of a whole-cache tensor (indexer_k).
+    void snapshot(const std::string& name, int layer, std::array<int64_t, 4> ne, const float* dev,
+                  cudaStream_t s) {
+        DumpTensor& t = get(name, layer, 0);
+        t.snapshot = true;
+        t.snap_ne = ne;
+        const size_t n = (size_t)(ne[0] * ne[1] * ne[2] * ne[3]);
+        t.snap.resize(n);
+        ck(cudaMemcpyAsync(t.snap.data(), dev, n * sizeof(float), cudaMemcpyDeviceToHost, s),
+           "dump D2H");
+        ck(cudaStreamSynchronize(s), "dump sync");
+        t.pending = 1;
+    }
+
+    void end_chunk() {
+        for (DumpTensor& t : list_) {
+            if (t.pending == 0) continue;
+            if (t.snapshot) {
+                t.data.insert(t.data.end(), t.snap.begin(), t.snap.end());
+                t.chunks.push_back(t.snap_ne);
+            } else {
+                std::array<int64_t, 4> ne = t.ne;
+                ne[t.tok_dim] *= t.pending;
+                t.chunks.push_back(ne);
+            }
+            t.pending = 0;
+        }
+    }
+
+    void finish(const std::string& model, int n_ctx, const std::vector<int>& prompt_ids,
+                const std::vector<int>& gen_ids, const char* act_mode) {
+        namespace fs = std::filesystem;
+        fs::create_directories(dir);
+        size_t total = 0;
+        for (const DumpTensor& t : list_) {
+            const std::string path = dir + "/" + t.key + ".bin";
+            FILE* f = fopen(path.c_str(), "wb");
+            if (!f) throw std::runtime_error("qwen4exp: cannot write " + path);
+            if (!t.data.empty() && fwrite(t.data.data(), sizeof(float), t.data.size(), f) != t.data.size()) {
+                fclose(f);
+                throw std::runtime_error("qwen4exp: short write " + path);
+            }
+            fclose(f);
+            total += t.data.size() * sizeof(float);
+        }
+        const std::string mpath = dir + "/manifest.json";
+        FILE* m = fopen(mpath.c_str(), "w");
+        if (!m) throw std::runtime_error("qwen4exp: cannot write " + mpath);
+        fprintf(m, "{\n \"format\": \"qwen4exp-dump-v1\",\n \"producer\": \"ntransformer qwen4exp (T2.1 decode, token by token)\",\n");
+        fprintf(m, " \"oracle_sha\": null,\n \"model\": \"%s\",\n \"n_ctx\": %d,\n \"n_ubatch\": 1,\n", model.c_str(), n_ctx);
+        fprintf(m, " \"act_q8\": \"%s\",\n \"bytes\": %zu,\n \"tensors\": [\n", act_mode, total);
+        for (size_t i = 0; i < list_.size(); ++i) {
+            const DumpTensor& t = list_[i];
+            const std::array<int64_t, 4> shape = t.chunks.empty() ? t.ne : t.chunks[0];
+            fprintf(m, "  {\"key\": \"%s\", \"name\": \"%s\", \"layer\": %d, \"occurrence\": %d, \"file\": \"%s.bin\", "
+                       "\"type\": \"f32\", \"op\": \"\", \"src0\": \"\", \"src1\": \"\", "
+                       "\"shape\": [%lld, %lld, %lld, %lld], \"chunks\": [",
+                    t.key.c_str(), t.name.c_str(), t.layer, t.occ, t.key.c_str(), (long long)shape[0],
+                    (long long)shape[1], (long long)shape[2], (long long)shape[3]);
+            for (size_t c = 0; c < t.chunks.size(); ++c) {
+                const auto& ne = t.chunks[c];
+                fprintf(m, "%s{\"step\": %zu, \"ne\": [%lld, %lld, %lld, %lld]}", c ? ", " : "", c,
+                        (long long)ne[0], (long long)ne[1], (long long)ne[2], (long long)ne[3]);
+            }
+            fprintf(m, "], \"bytes\": %zu}%s\n", t.data.size() * sizeof(float), i + 1 < list_.size() ? "," : "");
+        }
+        fprintf(m, " ]\n}\n");
+        fclose(m);
+        const std::string tpath = dir + "/tokens.json";
+        FILE* tf = fopen(tpath.c_str(), "w");
+        if (!tf) throw std::runtime_error("qwen4exp: cannot write " + tpath);
+        auto arr = [&](const std::vector<int>& v) {
+            fprintf(tf, "[");
+            for (size_t i = 0; i < v.size(); ++i) fprintf(tf, "%s%d", i ? ", " : "", v[i]);
+            fprintf(tf, "]");
+        };
+        fprintf(tf, "{\n  \"prompt_ids\": ");
+        arr(prompt_ids);
+        fprintf(tf, ",\n  \"gen_ids\": ");
+        arr(gen_ids);
+        fprintf(tf, "\n}\n");
+        fclose(tf);
+        fprintf(stderr, "qwen4exp: wrote %zu tensors (%zu B) to %s\n", list_.size(), total, dir.c_str());
+    }
+
+private:
+    std::vector<DumpTensor> list_;
+    std::unordered_map<std::string, size_t> index_;
+};
+
+} // namespace
+
+void EngineOptions::from_env() {
+    vram_tier_gb = env_double("Q4X_VRAM_GB", vram_tier_gb);
+    ram_tier_gib = env_double("Q4X_RAM_GB", ram_tier_gib);
+    vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
+    ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
+    readers = reader_threads_from_env(readers);
+    device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
+    if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
+    if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
+    if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------------------------
+
+struct LayerW {
+    bool recr = false;
+    HcMixWeights hc_attn, hc_ffn;
+    // gated DeltaNet
+    const uint8_t *qkv = nullptr, *zgate = nullptr, *beta = nullptr, *alpha = nullptr, *ssm_out = nullptr;
+    const float *conv1d = nullptr, *dt_bias = nullptr, *ssm_a = nullptr, *ssm_norm = nullptr;
+    // full attention + QSA indexer
+    const uint8_t *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr;
+    const float *q_norm = nullptr, *k_norm = nullptr;
+    const float *idx_k = nullptr, *idx_q = nullptr, *idx_k_norm = nullptr, *idx_q_norm = nullptr;
+    // MoE
+    const float *router = nullptr, *sh_gate_inp = nullptr;
+    const uint8_t *sh_gate = nullptr, *sh_up = nullptr, *sh_down = nullptr;
+    // PLE
+    bool ple = false;
+    PleWeights plew;
+    // streamed expert tensors
+    const GGUFTensorInfo* exps[3] = {nullptr, nullptr, nullptr};   // gate, up, down
+};
+
+struct Engine::Impl {
+    const GGUFLoader& ld;
+    const Config& cfg;
+    const Inventory& inv;
+    EngineOptions opt;
+
+    cudaStream_t s = nullptr;
+    std::vector<void*> dev_allocs;
+    std::vector<void*> host_allocs;
+    size_t dev_bytes = 0, pinned_bytes = 0, resident_bytes = 0;
+
+    std::unique_ptr<Reader> reader;
+    std::vector<int> shard_file;       // GGUF shard index -> reader file id
+    size_t io_align = 4096;
+    std::unique_ptr<Streamer> streamer;
+    std::unique_ptr<PleRowStore> ple_store;
+    std::unique_ptr<PleHasher> hasher;
+
+    ActQ8Mode act;
+    HcDims hd;
+    PleDims pd;
+    AttnShape ashape;
+    QsaShape qshape;
+    RouterParams rp;
+    ExpertShape xs;
+
+    std::vector<LayerW> L;
+    HcMixWeights head_mix;
+    const uint8_t* w_out = nullptr;
+    const uint8_t* tok_embd_host = nullptr;   // mmap
+    size_t tok_row_bytes = 0;
+
+    // states
+    std::vector<float*> gdn_conv, gdn_state;   // per layer (null for full layers)
+    std::vector<AttnKvCache> kv;               // per layer
+    std::vector<QsaLayerState> qsa;            // per layer
+    float* ple_conv = nullptr;
+
+    // scratch (device)
+    float *X = nullptr, *emb = nullptr, *m = nullptr, *inj = nullptr, *m2 = nullptr, *inj2 = nullptr;
+    float *hcs_base = nullptr;
+    HcMixScratch hcs;
+    float *qkv = nullptr, *z = nullptr, *beta = nullptr, *alpha = nullptr, *conv_out = nullptr,
+          *silu_out = nullptr, *gdn_out = nullptr, *o_raw = nullptr, *beta_out = nullptr, *g_out = nullptr;
+    float *y = nullptr;
+    float *qf = nullptr, *kr = nullptr, *vr = nullptr, *q_out = nullptr, *gate_out = nullptr,
+          *k_out = nullptr, *attn_o = nullptr, *attn_pre = nullptr;
+    float *kidx = nullptr, *qidx = nullptr, *scores = nullptr;
+    int32_t *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr;
+    int64_t score_cap = 0;
+    float *rlog = nullptr, *ew = nullptr, *probs = nullptr, *eg = nullptr, *eu = nullptr, *eh = nullptr,
+          *yd = nullptr, *moe = nullptr, *sg = nullptr, *su = nullptr, *sh_h = nullptr, *sh = nullptr,
+          *gl = nullptr, *ffn_out = nullptr, *shg = nullptr, *zeros = nullptr;
+    int32_t* eids = nullptr;
+    const uint8_t** tab = nullptr;   // device [n_layers][3 * n_used]
+    int8_t* aq = nullptr;
+    float* ad = nullptr;
+    float *result_norm = nullptr, *logits_d = nullptr, *amax_scratch = nullptr;
+    int32_t* amax_idx = nullptr;
+    uint8_t* rows_d = nullptr;
+    float* ple_scr_base = nullptr;
+    PleScratch ples;
+
+    // pinned host
+    int32_t* h_ids = nullptr;
+    float* h_w = nullptr;
+    const uint8_t** h_tab = nullptr;   // [n_layers][3 * n_used]
+    uint8_t* h_rows = nullptr;
+    float* h_emb = nullptr;
+    int32_t* h_pos4 = nullptr;
+    int32_t* h_small = nullptr;
+
+    int n_past = 0;
+    int n_used = 10;
+    int dump_n_kv = 0;
+    Dumper dumper;
+    FILE* trace = nullptr;
+    std::vector<float> h_probs;
+
+    // stats
+    EngineStats st;
+    StreamerStats st_base;
+    ReaderStats rd_base;
+
+    Impl(const GGUFLoader& l, const Config& c, const Inventory& i, const EngineOptions& o)
+        : ld(l), cfg(c), inv(i), opt(o) {}
+
+    ~Impl() {
+        if (s) (void)cudaStreamSynchronize(s);
+        streamer.reset();
+        ple_store.reset();
+        reader.reset();
+        for (QsaLayerState& q : qsa)
+            if (q.pooled) qsa_state_free(q);
+        for (void* p : dev_allocs) (void)cudaFree(p);
+        for (void* p : host_allocs) (void)cudaFreeHost(p);
+        if (s) (void)cudaStreamDestroy(s);
+        if (trace) fclose(trace);
+    }
+
+    template <typename T>
+    T* dalloc(size_t n, bool zero = true) {
+        void* p = nullptr;
+        const size_t bytes = std::max<size_t>(n * sizeof(T), 16);
+        ck(cudaMalloc(&p, bytes), "cudaMalloc");
+        dev_allocs.push_back(p);
+        dev_bytes += bytes;
+        if (zero) ck(cudaMemset(p, 0, bytes), "cudaMemset");
+        return static_cast<T*>(p);
+    }
+    template <typename T>
+    T* halloc(size_t n) {
+        void* p = nullptr;
+        const size_t bytes = std::max<size_t>(n * sizeof(T), 16);
+        ck(cudaHostAlloc(&p, bytes, cudaHostAllocDefault), "cudaHostAlloc");
+        host_allocs.push_back(p);
+        pinned_bytes += bytes;
+        std::memset(p, 0, bytes);
+        return static_cast<T*>(p);
+    }
+
+    uint64_t abs_offset(const GGUFTensorInfo* ti) const {
+        return ld.shard_data_offset(ti->shard) + ti->offset;
+    }
+
+    // ---- resident upload -------------------------------------------------------------------
+    uint8_t* staging = nullptr;
+    size_t staging_bytes = 0;
+
+    // Reads [off, off + len) of file into staging + in_off (returned) with O_DIRECT requests.
+    // The aligned span of a tensor that ends in the file's last partial sector would cross
+    // EOF, which the reader rejects; that tail is read with a buffered pread instead.
+    size_t read_range(int shard, uint64_t off, size_t len) {
+        const int file = shard_file.at(shard);
+        const DioSpan sp = dio_span(off, len, io_align);
+        if (sp.len > staging_bytes) throw std::logic_error("qwen4exp: staging too small");
+        const uint64_t fsize = reader->file_size(file);
+        const uint64_t direct_end = std::min<uint64_t>(sp.offset + sp.len, fsize / io_align * io_align);
+        const size_t direct_len = direct_end > sp.offset ? (size_t)(direct_end - sp.offset) : 0;
+        ReadGroup g;
+        for (size_t p = 0; p < direct_len; p += kLoadSubRead) {
+            ReadRequest r;
+            r.file = file;
+            r.offset = sp.offset + p;
+            r.len = std::min(kLoadSubRead, direct_len - p);
+            r.dst = staging + p;
+            r.prio = ReadPriority::Demand;
+            reader->submit(r, &g);
+        }
+        g.wait();
+        const uint64_t want_end = off + len;
+        if (sp.offset + direct_len < want_end) {
+            const uint64_t t0 = sp.offset + direct_len;
+            const size_t tlen = (size_t)(want_end - t0);
+            const int fd = ::open(ld.shard_path(shard).c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) throw std::runtime_error("qwen4exp: cannot open " + ld.shard_path(shard));
+            size_t done = 0;
+            while (done < tlen) {
+                const ssize_t r = ::pread(fd, staging + direct_len + done, tlen - done, (off_t)(t0 + done));
+                if (r <= 0) {
+                    ::close(fd);
+                    throw std::runtime_error("qwen4exp: tail read failed in " + ld.shard_path(shard));
+                }
+                done += (size_t)r;
+            }
+            ::close(fd);
+        }
+        return sp.in_off;
+    }
+
+    const GGUFTensorInfo* need(const GGUFTensorInfo* ti, const std::string& what) {
+        if (!ti) throw std::runtime_error("qwen4exp: missing tensor " + what);
+        return ti;
+    }
+
+    // Uploads a tensor as stored (Q8_0 / F32), returning its device pointer.
+    void* upload_raw(const GGUFTensorInfo* ti) {
+        uint8_t* dev = dalloc<uint8_t>(ti->nbytes, false);
+        const uint64_t off = abs_offset(ti);
+        for (size_t pos = 0; pos < ti->nbytes; pos += kLoadChunk) {
+            const size_t len = std::min(kLoadChunk, ti->nbytes - pos);
+            const size_t in_off = read_range(ti->shard, off + pos, len);
+            ck(cudaMemcpy(dev + pos, staging + in_off, len, cudaMemcpyHostToDevice), "upload H2D");
+        }
+        resident_bytes += ti->nbytes;
+        return dev;
+    }
+
+    const uint8_t* q8(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
+        need(ti, what);
+        if (ti->ggml_type != GGMLType::Q8_0)
+            throw std::runtime_error("qwen4exp: " + what + " is not Q8_0");
+        if (ti->shape.size() < 2 || ti->shape[0] != cols || ti->shape[1] != rows)
+            throw std::runtime_error("qwen4exp: " + what + " has an unexpected shape");
+        return static_cast<const uint8_t*>(upload_raw(ti));
+    }
+
+    // F32 tensor; BF16 and F16 are converted to F32 on the host (exact).
+    const float* f32(const GGUFTensorInfo* ti, const std::string& what, int64_t n) {
+        need(ti, what);
+        int64_t ne = 1;
+        for (int64_t d : ti->shape) ne *= d;
+        if (ne != n) throw std::runtime_error("qwen4exp: " + what + " has an unexpected size");
+        if (ti->ggml_type == GGMLType::F32) return static_cast<const float*>(upload_raw(ti));
+        if (ti->ggml_type != GGMLType::BF16 && ti->ggml_type != GGMLType::F16)
+            throw std::runtime_error("qwen4exp: " + what + " has an unsupported type");
+        std::vector<float> host((size_t)n);
+        const uint64_t off = abs_offset(ti);
+        for (size_t pos = 0; pos < ti->nbytes; pos += kLoadChunk) {
+            const size_t len = std::min(kLoadChunk, ti->nbytes - pos);
+            const size_t in_off = read_range(ti->shard, off + pos, len);
+            const uint16_t* h = reinterpret_cast<const uint16_t*>(staging + in_off);
+            for (size_t i = 0; i < len / 2; ++i)
+                host[pos / 2 + i] = ti->ggml_type == GGMLType::BF16 ? bf16_to_fp32_host(h[i])
+                                                                     : fp16_to_fp32_host(h[i]);
+        }
+        float* dev = dalloc<float>((size_t)n, false);
+        ck(cudaMemcpy(dev, host.data(), (size_t)n * sizeof(float), cudaMemcpyHostToDevice), "upload H2D");
+        resident_bytes += (size_t)n * sizeof(float);
+        return dev;
+    }
+
+    void check_dims() {
+        auto want = [](bool ok, const char* what) {
+            if (!ok) throw std::runtime_error(std::string("qwen4exp: unsupported hparam: ") + what);
+        };
+        want(cfg.hidden == kHidden, "hidden != 2560");
+        want(cfg.hc_mult == kHc && cfg.hc_low_rank == kLowRank, "hyper-connections != 4 x 320");
+        want(cfg.n_layers > 0 && (int)inv.layers.size() >= cfg.n_layers, "layers");
+        want(cfg.gdn_conv_dim == kGdnConvDim && cfg.ssm_d_state == kGdnHeadDim &&
+                 cfg.ssm_n_group == kGdnKHeads && cfg.ssm_dt_rank == kGdnVHeads && cfg.ssm_d_conv == kGdnConvK,
+             "GDN geometry");
+        want(cfg.head_dim_k == kAttnHeadDim && cfg.head_dim_v == kAttnHeadDim, "attention head dim != 256");
+        want(cfg.n_expert_used > 0 && cfg.n_expert_used <= kMaxExpertUsed, "n_expert_used > 16");
+        want(cfg.n_expert <= kRouterMaxExperts, "n_expert > 1024");
+        want(cfg.n_ff_exp % 64 == 0 && cfg.n_ff_shexp % 64 == 0, "expert ff not a multiple of 64");
+        want(cfg.vocab_size > 0, "vocab");
+        want(cfg.ple_head_dim % 32 == 0, "PLE head dim");
+        want(inv.experts_gate_up == Variant::Separate, "merged ffn_gate_up_exps (not wired in T2.1)");
+        want(inv.hc_down_inject != Variant::Mixed, "mixed hc down/inject layout");
+        want(inv.gdn_qkv_gate == Variant::Separate && inv.gdn_beta_alpha == Variant::Separate &&
+                 inv.attn_qkv == Variant::Separate,
+             "merged GDN/attention projections (not wired in T2.1)");
+        want(inv.ple_table_scale == nullptr, "per_layer_token_embd scale tensor (not wired in T2.1)");
+        want(inv.token_embd && inv.token_embd->ggml_type == GGMLType::Q8_0, "token_embd must be Q8_0");
+        want(inv.output && inv.output->ggml_type == GGMLType::Q8_0, "output.weight must be Q8_0");
+    }
+
+    void init() {
+        const auto t0 = Clock::now();
+        check_dims();
+        act = act_q8_mode_from_env();
+        n_used = cfg.n_expert_used;
+        hd = HcDims{cfg.hidden, cfg.hc_mult, cfg.hc_low_rank, cfg.norm_eps};
+        pd.n_embd = cfg.hidden;
+        pd.hc = cfg.hc_mult;
+        pd.n_heads = cfg.ple_n_heads;
+        pd.head_dim = cfg.ple_head_dim;
+        pd.kernel = cfg.ple_conv_kernel;
+        pd.dilation = cfg.ple_ngram_size;
+        pd.eps = cfg.norm_eps;
+        ashape.n_head = cfg.n_head;
+        ashape.n_head_kv = cfg.n_head_kv;
+        ashape.head_dim = cfg.head_dim_k;
+        ashape.n_rot = cfg.rope_dim;
+        for (int i = 0; i < 4; ++i) ashape.rope_sections[i] = cfg.rope_sections[i];
+        ashape.rope_theta = cfg.rope_theta;
+        ashape.rms_eps = cfg.norm_eps;
+        ashape.kq_scale = 1.0f / std::sqrt((float)cfg.head_dim_k);
+        qshape.n_head = cfg.indexer_n_head;
+        qshape.head_dim = cfg.indexer_head_dim;
+        qshape.kpool = cfg.indexer_kpool;
+        qshape.top_pools = cfg.indexer_top_k / std::max(1, cfg.indexer_kpool);
+        qshape.n_rot = cfg.rope_dim;
+        qshape.rope_theta = cfg.rope_theta;
+        qshape.eps = cfg.norm_eps;
+        rp.n_expert = cfg.n_expert;
+        rp.n_used = cfg.n_expert_used;
+        rp.w_scale = cfg.has_expert_weights_scale ? cfg.expert_weights_scale : 0.0f;
+        xs.hidden = cfg.hidden;
+        xs.ff = cfg.n_ff_exp;
+
+        ck(cudaSetDevice(0), "cudaSetDevice");
+        ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "cudaStreamCreate");
+
+        ReaderConfig rc;
+        rc.threads = opt.readers;
+        reader = std::make_unique<Reader>(rc);
+        shard_file.resize(ld.split_count());
+        for (int i = 0; i < ld.split_count(); ++i) {
+            shard_file[i] = reader->open_file(ld.shard_path(i));
+            io_align = std::max(io_align, reader->dio_align(shard_file[i]));
+            io_align = std::max(io_align, reader->dio_mem_align(shard_file[i]));
+        }
+        staging_bytes = kLoadChunk + 2 * io_align;
+        staging = halloc<uint8_t>(staging_bytes);
+
+        // ---- resident weights ----
+        const int NL = cfg.n_layers;
+        L.resize(NL);
+        const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
+        const int nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
+        for (int l = 0; l < NL; ++l) {
+            LayerW& w = L[l];
+            const LayerTensors& lt = inv.layers.at(l);
+            const std::string p = "blk." + std::to_string(l) + ".";
+            auto T = [&](const char* suf) { return lt.get(suf); };
+            w.recr = cfg.is_recr.at(l) != 0;
+            auto hc = [&](const char* side, HcMixWeights& hw) {
+                const std::string sd = side;
+                hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
+                if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
+                    hw.down_inject = q8(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult);
+                } else {
+                    hw.down = q8(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
+                                 cfg.hc_low_rank);
+                    hw.inject = q8(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
+                                   cfg.hc_mult);
+                }
+                hw.up = q8(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD);
+            };
+            hc("attn", w.hc_attn);
+            hc("ffn", w.hc_ffn);
+            if (w.recr) {
+                w.qkv = q8(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
+                w.zgate = q8(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
+                w.beta = q8(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
+                w.alpha = q8(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
+                w.ssm_out = q8(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
+                w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)kGdnConvK * kGdnConvDim);
+                w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", kGdnVHeads);
+                w.ssm_a = f32(T("ssm_a"), p + "ssm_a", kGdnVHeads);
+                w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", kGdnHeadDim);
+            } else {
+                w.wq = q8(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
+                w.wk = q8(T("attn_k.weight"), p + "attn_k", H, nkv);
+                w.wv = q8(T("attn_v.weight"), p + "attn_v", H, nkv);
+                w.wo = q8(T("attn_output.weight"), p + "attn_output", nq, H);
+                w.q_norm = f32(T("attn_q_norm.weight"), p + "attn_q_norm", cfg.head_dim_k);
+                w.k_norm = f32(T("attn_k_norm.weight"), p + "attn_k_norm", cfg.head_dim_k);
+                const int idn = cfg.indexer_n_head * cfg.indexer_head_dim;
+                w.idx_k = f32(T("indexer.k_proj.weight"), p + "indexer.k_proj", (int64_t)H * cfg.indexer_head_dim);
+                w.idx_q = f32(T("indexer.q_proj.weight"), p + "indexer.q_proj", (int64_t)H * idn);
+                w.idx_k_norm = f32(T("indexer.k_norm.weight"), p + "indexer.k_norm", cfg.indexer_head_dim);
+                w.idx_q_norm = f32(T("indexer.q_norm.weight"), p + "indexer.q_norm", cfg.indexer_head_dim);
+            }
+            w.router = f32(T("ffn_gate_inp.weight"), p + "ffn_gate_inp", (int64_t)H * cfg.n_expert);
+            w.sh_gate_inp = f32(T("ffn_gate_inp_shexp.weight"), p + "ffn_gate_inp_shexp", H);
+            w.sh_gate = q8(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
+            w.sh_up = q8(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
+            w.sh_down = q8(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
+            w.exps[0] = need(T("ffn_gate_exps.weight"), p + "ffn_gate_exps");
+            w.exps[1] = need(T("ffn_up_exps.weight"), p + "ffn_up_exps");
+            w.exps[2] = need(T("ffn_down_exps.weight"), p + "ffn_down_exps");
+            w.ple = cfg.is_ple(l);
+            if (w.ple) {
+                const int ed = pd.emb_dim();
+                w.plew.key = q8(T("ple_key.weight"), p + "ple_key", ed, HD);
+                w.plew.value = q8(T("ple_value.weight"), p + "ple_value", ed, H);
+                w.plew.norm_key = f32(T("ple_norm_key.weight"), p + "ple_norm_key", HD);
+                w.plew.norm_query = f32(T("ple_norm_query.weight"), p + "ple_norm_query", HD);
+                w.plew.norm_conv = f32(T("ple_norm_conv.weight"), p + "ple_norm_conv", HD);
+                w.plew.conv1d = f32(T("ple_conv1d.weight"), p + "ple_conv1d", (int64_t)pd.kernel * HD);
+                w.plew.emb_scale = 1.0f;
+            }
+            if (opt.verbose && (l % 8 == 7 || l == NL - 1))
+                fprintf(stderr, "qwen4exp: resident layers 0..%d uploaded (%.2f GB, %.1f s)\n", l,
+                        resident_bytes / 1e9, secs_since(t0));
+        }
+        head_mix.norm = f32(need(inv.hc_head_norm, "output_hc_norm"), "output_hc_norm", HD);
+        head_mix.down = q8(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
+        head_mix.up = q8(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
+        w_out = q8(inv.output, "output", H, cfg.vocab_size);
+        tok_embd_host = static_cast<const uint8_t*>(ld.tensor_data(inv.token_embd->name));
+        if (!tok_embd_host) throw std::runtime_error("qwen4exp: token_embd not mapped");
+        tok_row_bytes = (size_t)H / 32 * 34;
+        ck(cudaDeviceSynchronize(), "upload sync");
+        st.load_seconds = secs_since(t0);
+        st.resident_bytes = resident_bytes;
+        if (opt.verbose)
+            fprintf(stderr, "qwen4exp: resident weights %.3f GB in %.1f s\n", resident_bytes / 1e9, st.load_seconds);
+
+        // ---- states ----
+        gdn_conv.assign(NL, nullptr);
+        gdn_state.assign(NL, nullptr);
+        kv.assign(NL, AttnKvCache{});
+        qsa.assign(NL, QsaLayerState{});
+        for (int l = 0; l < NL; ++l) {
+            if (L[l].recr) {
+                gdn_conv[l] = dalloc<float>(kGdnConvStateFloats);
+                gdn_state[l] = dalloc<float>(kGdnStateFloats);
+            } else {
+                const size_t n = (size_t)cfg.n_head_kv * opt.ctx * cfg.head_dim_k;
+                kv[l].k = dalloc<__half>(n);
+                kv[l].v = dalloc<__half>(n);
+                kv[l].capacity = opt.ctx;
+                qsa_state_alloc(qsa[l], qshape, opt.ctx);
+                dev_bytes += (size_t)qsa[l].max_pools * qshape.head_dim * sizeof(float) +
+                             (size_t)qshape.kpool * qshape.head_dim * sizeof(float);
+            }
+        }
+        ple_conv = dalloc<float>(ple_conv_state_floats(pd));
+
+        // ---- scratch ----
+        X = dalloc<float>((size_t)HD);
+        emb = dalloc<float>(H);
+        m = dalloc<float>(H);
+        m2 = dalloc<float>(H);
+        inj = dalloc<float>(cfg.hc_mult);
+        inj2 = dalloc<float>(cfg.hc_mult);
+        hcs_base = dalloc<float>(hc_mix_scratch_floats(hd, 1));
+        hcs = hc_mix_scratch_from(hcs_base, hd, 1);
+        qkv = dalloc<float>(kGdnConvDim);
+        z = dalloc<float>(kGdnValueDim);
+        beta = dalloc<float>(kGdnVHeads);
+        alpha = dalloc<float>(kGdnVHeads);
+        conv_out = dalloc<float>(kGdnConvDim);
+        silu_out = dalloc<float>(kGdnConvDim);
+        gdn_out = dalloc<float>(kGdnValueDim);
+        o_raw = dalloc<float>(kGdnValueDim);
+        beta_out = dalloc<float>(kGdnVHeads);
+        g_out = dalloc<float>(kGdnVHeads);
+        y = dalloc<float>(H);
+        qf = dalloc<float>(2 * nq);
+        kr = dalloc<float>(nkv);
+        vr = dalloc<float>(nkv);
+        q_out = dalloc<float>(nq);
+        gate_out = dalloc<float>(nq);
+        k_out = dalloc<float>(nkv);
+        attn_o = dalloc<float>(nq);
+        attn_pre = dalloc<float>(nq);
+        kidx = dalloc<float>(cfg.indexer_head_dim);
+        qidx = dalloc<float>((size_t)cfg.indexer_n_head * cfg.indexer_head_dim);
+        score_cap = ((int64_t)opt.ctx + 255) / 256 * 256 / std::max(1, qshape.kpool) + 1;
+        scores = dalloc<float>((size_t)score_cap);
+        cells = dalloc<int32_t>((size_t)qsa_max_sel(qshape));
+        n_sel = dalloc<int32_t>(1);
+        pos4 = dalloc<int32_t>(4);
+        rlog = dalloc<float>(cfg.n_expert);
+        probs = dalloc<float>(cfg.n_expert);
+        eids = dalloc<int32_t>(n_used);
+        ew = dalloc<float>(n_used);
+        eg = dalloc<float>((size_t)n_used * xs.ff);
+        eu = dalloc<float>((size_t)n_used * xs.ff);
+        eh = dalloc<float>((size_t)n_used * xs.ff);
+        yd = dalloc<float>((size_t)n_used * H);
+        moe = dalloc<float>(H);
+        sg = dalloc<float>(cfg.n_ff_shexp);
+        su = dalloc<float>(cfg.n_ff_shexp);
+        sh_h = dalloc<float>(cfg.n_ff_shexp);
+        sh = dalloc<float>(H);
+        gl = dalloc<float>(1);
+        ffn_out = dalloc<float>(H);
+        shg = dalloc<float>(H);
+        zeros = dalloc<float>(H);
+        tab = dalloc<const uint8_t*>((size_t)NL * 3 * n_used);
+        const size_t aq_n = std::max<size_t>({(size_t)2 * nq, (size_t)n_used * xs.ff, (size_t)HD, (size_t)kGdnValueDim});
+        aq = dalloc<int8_t>(aq_n);
+        ad = dalloc<float>(aq_n / 32 + 1);
+        result_norm = dalloc<float>(H);
+        logits_d = dalloc<float>(cfg.vocab_size);
+        amax_scratch = dalloc<float>(argmax_scratch_floats(cfg.vocab_size));
+        amax_idx = dalloc<int32_t>(1);
+        rows_d = dalloc<uint8_t>((size_t)pd.n_heads * pd.row_bytes());
+        ple_scr_base = dalloc<float>(ple_scratch_floats(pd, 1));
+        ples = ple_scratch_from(ple_scr_base, pd, 1);
+
+        h_ids = halloc<int32_t>(n_used);
+        h_w = halloc<float>(n_used);
+        h_tab = halloc<const uint8_t*>((size_t)NL * 3 * n_used);
+        h_rows = halloc<uint8_t>((size_t)pd.n_heads * pd.row_bytes() + 64);
+        h_emb = halloc<float>(H);
+        h_pos4 = halloc<int32_t>(4);
+        h_small = halloc<int32_t>(4);
+        h_probs.resize(cfg.n_expert);
+
+        // ---- PLE store and hash ----
+        {
+            const GGUFTensorInfo* pt = need(inv.ple_table, "per_layer_token_embd");
+            if (pt->ggml_type != GGMLType::Q8_0) throw std::runtime_error("qwen4exp: PLE table must be Q8_0");
+            PleStoreConfig pc;
+            pc.file = shard_file.at(pt->shard);
+            pc.table_offset = abs_offset(pt);
+            pc.n_rows = (uint64_t)inv.ple_rows;
+            pc.row_bytes = inv.ple_row_bytes;
+            ple_store = std::make_unique<PleRowStore>(*reader, pc);
+            PleHashParams hp;
+            std::string err;
+            if (!ple_hash_params_from_config(cfg, hp, err)) throw std::runtime_error("qwen4exp: PLE hash: " + err);
+            if (hp.n_heads() != pd.n_heads) throw std::runtime_error("qwen4exp: PLE head count mismatch");
+            if (cfg.ple_rows_needed > ple_store->readable_rows())
+                throw std::runtime_error("qwen4exp: PLE hash range exceeds the readable table rows");
+            hasher = std::make_unique<PleHasher>(hp);
+            hasher->reset();
+        }
+
+        // ---- expert streamer ----
+        {
+            StreamerConfig sc;
+            sc.n_layers = NL;
+            sc.n_experts = cfg.n_expert;
+            sc.layers.resize(NL);
+            size_t dev_slot = 0, host_slot = 0;
+            for (int l = 0; l < NL; ++l) {
+                for (int pidx = 0; pidx < 3; ++pidx) {
+                    const GGUFTensorInfo* ti = L[l].exps[pidx];
+                    if (ti->ggml_type != GGMLType::Q8_0 || ti->shape.size() != 3 || ti->shape[2] != cfg.n_expert)
+                        throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
+                    ExpertTensorPart part;
+                    part.file = shard_file.at(ti->shard);
+                    part.base = abs_offset(ti);
+                    part.stride = ti->nbytes / (size_t)cfg.n_expert;
+                    part.len = part.stride;
+                    sc.layers[l].push_back(part);
+                    if (l == 0) {
+                        dev_slot += round_up(part.len, 256);
+                        host_slot += dio_span_max(part.len, 4096);
+                    }
+                }
+            }
+            size_t free_b = 0, total_b = 0;
+            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+            const double used_now = (double)(total_b - free_b);
+            const double device_max = env_double("Q4X_DEVICE_MAX_GB", 14.0) * 1e9;
+            double vram_bytes = opt.vram_tier_gb * 1e9;
+            vram_bytes = std::min(vram_bytes, (double)free_b - opt.device_reserve_gb * 1e9);
+            vram_bytes = std::min(vram_bytes, device_max - used_now);
+            sc.vram_slots = vram_bytes > 0 ? (size_t)(vram_bytes / (double)dev_slot) : 0;
+            sc.ram_slots = (size_t)(opt.ram_tier_gib * 1073741824.0 / (double)host_slot);
+            const size_t min_slots = (size_t)n_used;
+            if (sc.vram_slots < min_slots || sc.ram_slots < min_slots)
+                throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(sc.vram_slots) +
+                                         " slots, ram " + std::to_string(sc.ram_slots) +
+                                         " slots; need >= n_expert_used)");
+            sc.vram_protected_percent = opt.vram_protected_percent;
+            sc.ram_protected_percent = opt.ram_protected_percent;
+            sc.io_align = std::max<size_t>(4096, io_align);
+            streamer = std::make_unique<Streamer>(sc, *reader);
+            dev_bytes += sc.vram_slots * streamer->vram_slot_bytes();
+            pinned_bytes += sc.ram_slots * streamer->ram_slot_bytes();
+            st.vram_tier_slots = sc.vram_slots;
+            st.ram_tier_slots = sc.ram_slots;
+            if (opt.verbose)
+                fprintf(stderr,
+                        "qwen4exp: expert tiers: VRAM %zu slots x %zu B = %.2f GB (SLRU protected %d%%), "
+                        "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB\n",
+                        sc.vram_slots, streamer->vram_slot_bytes(),
+                        sc.vram_slots * (double)streamer->vram_slot_bytes() / 1e9, sc.vram_protected_percent,
+                        sc.ram_slots, streamer->ram_slot_bytes(),
+                        sc.ram_slots * (double)streamer->ram_slot_bytes() / 1073741824.0, sc.ram_protected_percent,
+                        used_now / 1e9);
+        }
+        // the staging buffer is only needed for the upload
+        for (auto it = host_allocs.begin(); it != host_allocs.end(); ++it) {
+            if (*it == staging) {
+                (void)cudaFreeHost(staging);
+                host_allocs.erase(it);
+                break;
+            }
+        }
+        st.pinned_bytes = pinned_bytes;   // peak includes the staging buffer
+        pinned_bytes -= staging_bytes;
+        staging = nullptr;
+
+        dumper.on = !opt.dump_dir.empty();
+        dumper.dir = opt.dump_dir;
+        if (!opt.trace_path.empty()) {
+            trace = fopen(opt.trace_path.c_str(), "w");
+            if (!trace) throw std::runtime_error("qwen4exp: cannot open Q4X_TRACE file " + opt.trace_path);
+            fprintf(trace, "# qwen4exp routing trace: pos token layer ids weights sources(V=vram R=ram N=nvme)\n");
+        }
+        st.engine_vram_bytes = dev_bytes;
+        st_base = streamer->stats();
+        rd_base = reader->stats();
+        poll_device();
+    }
+
+    void poll_device() {
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
+            st.device_used_peak = std::max(st.device_used_peak, total_b - free_b);
+    }
+
+    // ---- GEMV helpers ---------------------------------------------------------------------
+    void gemv(const uint8_t* W, const float* x, float* out, int rows, int cols) {
+        if (act.enabled) {
+            launch_q8_act_quantize(x, cols, aq, ad, act.round, s);
+            const Q8Act a{aq, ad};
+            launch_lm_head(W, nullptr, &a, act.order, out, rows, cols, s);
+        } else {
+            launch_lm_head(W, x, nullptr, act.order, out, rows, cols, s);
+        }
+    }
+
+    // ---- dump helpers -----------------------------------------------------------------------
+    bool dumping = false;
+    void D(const char* name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim, const float* dev) {
+        if (dumping) dumper.put(name, layer, occ, ne, tok_dim, dev, s);
+    }
+
+    // ---- blocks -----------------------------------------------------------------------------
+    void gdn_layer(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden;
+        gemv(w.qkv, m, qkv, kGdnConvDim, H);
+        gemv(w.zgate, m, z, kGdnValueDim, H);
+        gemv(w.beta, m, beta, kGdnVHeads, H);
+        gemv(w.alpha, m, alpha, kGdnVHeads, H);
+        GdnConvArgs ca;
+        ca.qkv = qkv;
+        ca.conv_w = w.conv1d;
+        ca.conv_state = gdn_conv[l];
+        ca.out = conv_out;
+        ca.silu_out = dumping ? silu_out : nullptr;
+        ca.T = 1;
+        ca.eps = cfg.norm_eps;
+        ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
+        GdnDeltaArgs da;
+        da.qkv_conv = conv_out;
+        da.beta_raw = beta;
+        da.alpha_raw = alpha;
+        da.dt_bias = w.dt_bias;
+        da.ssm_a = w.ssm_a;
+        da.z = z;
+        da.norm_w = w.ssm_norm;
+        da.state = gdn_state[l];
+        da.out = gdn_out;
+        if (dumping) {
+            da.o_raw = o_raw;
+            da.beta_out = beta_out;
+            da.g_out = g_out;
+        }
+        da.T = 1;
+        da.eps = cfg.norm_eps;
+        ck(launch_gdn_delta(da, s), "launch_gdn_delta");
+        gemv(w.ssm_out, gdn_out, y, H, kGdnValueDim);
+        if (dumping) {
+            D("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
+            D("conv_output_silu", l, 0, {kGdnConvDim, 1, 1, 1}, 1, silu_out);
+            D("q_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out);
+            D("k_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out + kGdnKeyDim);
+            D("gate", l, 0, {kGdnVHeads, 1, 1, 1}, 1, g_out);
+            D("beta_sigmoid", l, 0, {1, kGdnVHeads, 1, 1}, 2, beta_out);
+            D("attn_output", l, 0, {kGdnHeadDim, kGdnVHeads, 1, 1}, 2, o_raw);
+            D("z", l, 0, {kGdnValueDim, 1, 1, 1}, 1, z);
+            D("final_output", l, 0, {kGdnValueDim, 1, 1, 1}, 1, gdn_out);
+            D("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
+        }
+    }
+
+    void attn_layer(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden, D_ = cfg.head_dim_k;
+        const int nq = cfg.n_head * D_, nkv = cfg.n_head_kv * D_;
+        const int pos = n_past;
+        gemv(w.wq, m, qf, 2 * nq, H);
+        gemv(w.wk, m, kr, nkv, H);
+        gemv(w.wv, m, vr, nkv, H);
+        ck(launch_attn_qk_norm_rope(ashape, qf, kr, w.q_norm, w.k_norm, pos4, 1, q_out, gate_out, k_out, s),
+           "launch_attn_qk_norm_rope");
+        ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
+
+        // QSA indexer: pooled keys are kept for every token; the selection is dense below 2052.
+        launch_f32_gemv(w.idx_k, m, kidx, cfg.indexer_head_dim, H, s);
+        launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
+        launch_f32_gemv(w.idx_q, m, qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, s);
+        launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
+        const bool dense = qsa_is_dense(pos, qshape);
+        const int64_t dump_pools = ((int64_t)std::max(dump_n_kv, pos + 1) + 255) / 256 * 256 / qshape.kpool;
+        int64_t stride = dumping ? dump_pools : std::max<int64_t>(1, qsa_visible_pools(pos, qshape.kpool));
+        stride = std::max<int64_t>(stride, qsa_visible_pools(pos, qshape.kpool));
+        if (stride > score_cap) throw std::runtime_error("qwen4exp: QSA score buffer too small");
+        if (dumping || !dense) launch_qsa_scores(qshape, qidx, qsa[l].pooled, pos, 1, stride, scores, s);
+        int n_cells = pos + 1;
+        const int32_t* cell_list = nullptr;
+        if (!dense) {
+            launch_qsa_select(qshape, scores, stride, pos, 1, cells, qsa_max_sel(qshape), n_sel, s);
+            ck(cudaMemcpyAsync(h_small, n_sel, sizeof(int32_t), cudaMemcpyDeviceToHost, s), "n_sel D2H");
+            ck(cudaStreamSynchronize(s), "n_sel sync");
+            n_cells = h_small[0];
+            cell_list = cells;
+        }
+        ck(launch_attn_decode(ashape, q_out, gate_out, kv[l], cell_list, n_cells, attn_o, s), "launch_attn_decode");
+        if (dumping)
+            ck(launch_attn_decode(ashape, q_out, nullptr, kv[l], cell_list, n_cells, attn_pre, s),
+               "launch_attn_decode (pregate)");
+        gemv(w.wo, attn_o, y, H, nq);
+        if (dumping) {
+            D("Qcur", l, 0, {D_, cfg.n_head, 1, 1}, 2, q_out);
+            D("Vcur", l, 0, {nkv, 1, 1, 1}, 1, vr);
+            D("Vcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, vr);
+            D("Kcur", l, 0, {nkv, 1, 1, 1}, 1, kr);
+            D("Kcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, k_out);
+            D("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
+            dumper.snapshot("indexer_k", l, {cfg.indexer_head_dim, 1, std::min<int64_t>(dump_pools, qsa[l].max_pools), 1},
+                            qsa[l].pooled, s);
+            D("indexer_score", l, 0, {stride, 1, 1, 1}, 1, scores);
+            D("attn_pregate", l, 0, {nq, 1, 1, 1}, 1, attn_pre);
+            D("attn_gated", l, 0, {nq, 1, 1, 1}, 1, attn_o);
+            D("attn_output", l, 0, {H, 1, 1, 1}, 1, y);
+        }
+    }
+
+    void moe_layer(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden;
+        launch_f32_gemv(w.router, m2, rlog, cfg.n_expert, H, s);
+        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
+        ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+        if (trace || dumping)
+            ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
+        if (dumping)
+            ck(cudaMemcpyAsync(h_probs.data(), probs, cfg.n_expert * sizeof(float), cudaMemcpyDeviceToHost, s),
+               "probs D2H");
+        const auto t_io = Clock::now();
+        ck(cudaStreamSynchronize(s), "router sync");
+        for (int k = 0; k < n_used; ++k)
+            if (h_ids[k] < 0 || h_ids[k] >= cfg.n_expert)
+                throw std::runtime_error("qwen4exp: router returned expert id " + std::to_string(h_ids[k]) +
+                                         " at layer " + std::to_string(l) + " (non-finite router logits?)");
+
+        streamer->begin_layer(l, h_ids, n_used);
+        while (streamer->next_ready() >= 0) {
+        }
+        st.io_wait_seconds += secs_since(t_io);
+        const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
+        for (int k = 0; k < n_used; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
+            for (int pidx = 0; pidx < 3; ++pidx) ht[pidx * n_used + k] = r.dev + streamer->part_offset(pidx);
+        }
+        const uint8_t** dt = tab + (size_t)l * 3 * n_used;
+        ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
+        if (act.enabled) {
+            launch_q8_act_quantize(m2, H, aq, ad, act.round, s);
+            const Q8Act a{aq, ad};
+            launch_expert_gate_up(dt, n_used, 0, n_used, m2, &a, act.order, eg, eu, xs, s);
+            launch_expert_silu_glu(eg, eu, eh, n_used * xs.ff, s);
+            launch_q8_act_quantize(eh, n_used * xs.ff, aq, ad, act.round, s);
+            launch_expert_down(dt, n_used, 0, n_used, eh, &a, act.order, yd, xs, s);
+        } else {
+            launch_expert_gate_up(dt, n_used, 0, n_used, m2, nullptr, act.order, eg, eu, xs, s);
+            launch_expert_silu_glu(eg, eu, eh, n_used * xs.ff, s);
+            launch_expert_down(dt, n_used, 0, n_used, eh, nullptr, act.order, yd, xs, s);
+        }
+        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
+        streamer->end_layer(s);
+
+        if (trace) {
+            fprintf(trace, "%d\t%d\t", n_past, l);
+            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%d", k ? "," : "", h_ids[k]);
+            fprintf(trace, "\t");
+            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%.6g", k ? "," : "", h_w[k]);
+            fprintf(trace, "\t");
+            for (int k = 0; k < n_used; ++k) {
+                const ExpertSource src = streamer->ref(k).source;
+                fputc(src == ExpertSource::Vram ? 'V' : src == ExpertSource::Ram ? 'R' : 'N', trace);
+            }
+            fputc('\n', trace);
+        }
+
+        // shared expert with its sigmoid gate
+        const int ffs = cfg.n_ff_shexp;
+        gemv(w.sh_gate, m2, sg, ffs, H);
+        gemv(w.sh_up, m2, su, ffs, H);
+        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
+        gemv(w.sh_down, sh_h, sh, H, ffs);
+        launch_f32_gemv(w.sh_gate_inp, m2, gl, 1, H, s);
+        launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
+
+        if (dumping) {
+            std::vector<float> order(cfg.n_expert), ids_f(n_used);
+            std::vector<int> idx(cfg.n_expert);
+            for (int i = 0; i < cfg.n_expert; ++i) idx[i] = i;
+            std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return h_probs[a] > h_probs[b]; });
+            for (int i = 0; i < cfg.n_expert; ++i) order[i] = (float)idx[i];
+            for (int k = 0; k < n_used; ++k) ids_f[k] = (float)h_ids[k];
+            dumper.put_host("ffn_moe_argsort", l, 0, {cfg.n_expert, 1, 1, 1}, 1, order.data());
+            dumper.put_host("ffn_moe_topk", l, 0, {n_used, 1, 1, 1}, 1, ids_f.data());
+            dumper.put_host("ffn_moe_weights_norm", l, 0, {n_used, 1, 1, 1}, 1, h_w);
+            D("ffn_moe_out", l, 0, {H, 1, 1, 1}, 1, moe);
+            launch_shared_gate_add(zeros, sh, gl, shg, H, s);
+            D("ffn_shexp_gated", l, 0, {H, 1, 1, 1}, 1, shg);
+            D("ffn_out", l, 0, {H, 1, 1, 1}, 1, ffn_out);
+        }
+    }
+
+    void step(int32_t token, bool dump) {
+        const auto t0 = Clock::now();
+        if (n_past >= opt.ctx) throw std::runtime_error("qwen4exp: context full");
+        if (token < 0 || token >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+        dumping = dump && dumper.on;
+        const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
+        const int hc = cfg.hc_mult;
+
+        // PLE rows of this token (needed at the first PLE layer)
+        {
+            const auto tp = Clock::now();
+            int32_t rows32[kPleMaxHeads];
+            hasher->hash(&token, 1, rows32);
+            uint64_t rows64[kPleMaxHeads];
+            for (int h = 0; h < pd.n_heads; ++h) rows64[h] = (uint64_t)(uint32_t)rows32[h];
+            const PleBatchStats bs = ple_store->fetch_rows(rows64, (size_t)pd.n_heads, h_rows);
+            st.ple_rows += bs.rows;
+            st.ple_lru_hits += bs.lru_hits;
+            st.ple_seconds += secs_since(tp);
+        }
+        // embedding row: Q8_0 dequant on the host (ggml dequantize_row_q8_0)
+        {
+            const uint8_t* row = tok_embd_host + (size_t)token * tok_row_bytes;
+            for (int b = 0; b < H / 32; ++b) {
+                const uint8_t* blk = row + (size_t)b * 34;
+                uint16_t dbits;
+                std::memcpy(&dbits, blk, 2);
+                const float d = fp16_to_fp32_host(dbits);
+                const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
+                for (int j = 0; j < 32; ++j) h_emb[b * 32 + j] = (float)q[j] * d;
+            }
+        }
+        int32_t pos = n_past;
+        attn_text_positions(&pos, 1, h_pos4);
+        ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
+        ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
+           "PLE rows H2D");
+        launch_hc_init(X, emb, H, hc, 1, s);
+        D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
+
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            const LayerW& w = L[l];
+            if (w.ple) {
+                ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s), "launch_ple_block");
+                if (dumping) {
+                    D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
+                    D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
+                    D("ple_gated_value", l, 0, {H, hc, 1, 1}, 2, ples.gated);
+                    D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
+                }
+            }
+            ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s), "launch_hc_mix (attn)");
+            D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+            D("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
+            if (w.recr) gdn_layer(l);
+            else attn_layer(l);
+            D("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
+            launch_hc_combine(X, y, inj, H, hc, 1, s);
+            D("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
+
+            ckb(launch_hc_mix(X, w.hc_ffn, hd, 1, hcs, m2, inj2, s), "launch_hc_mix (ffn)");
+            D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
+            D("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
+            moe_layer(l);
+            D("hc_inject", l, 1, {hc, 1, 1, 1}, 1, inj2);
+            launch_hc_combine(X, ffn_out, inj2, H, hc, 1, s);
+            D("l_last", l, 0, {H, hc, 1, 1}, 2, X);
+        }
+        ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s), "launch_hc_mix (head)");
+        D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+        D("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
+        if (act.enabled) {
+            launch_q8_act_quantize(result_norm, H, aq, ad, act.round, s);
+            const Q8Act a{aq, ad};
+            launch_lm_head(w_out, nullptr, &a, act.order, logits_d, cfg.vocab_size, H, s);
+        } else {
+            launch_lm_head(w_out, result_norm, nullptr, act.order, logits_d, cfg.vocab_size, H, s);
+        }
+        D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
+        ck(cudaGetLastError(), "forward launch");
+        ck(cudaStreamSynchronize(s), "forward sync");
+        n_past++;
+        st.tokens++;
+        st.step_seconds += secs_since(t0);
+        poll_device();
+    }
+};
+
+Engine::Engine(const GGUFLoader& loader, const Config& cfg, const Inventory& inv, const EngineOptions& opt)
+    : impl_(std::make_unique<Impl>(loader, cfg, inv, opt)) {
+    impl_->init();
+}
+
+Engine::~Engine() = default;
+
+void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
+int Engine::n_past() const { return impl_->n_past; }
+int Engine::vocab() const { return impl_->cfg.vocab_size; }
+
+void Engine::logits(float* host) const {
+    ck(cudaMemcpy(host, impl_->logits_d, (size_t)impl_->cfg.vocab_size * sizeof(float), cudaMemcpyDeviceToHost),
+       "logits D2H");
+}
+
+int32_t Engine::argmax() const {
+    Impl& I = *impl_;
+    launch_argmax(I.logits_d, I.cfg.vocab_size, I.amax_scratch, I.amax_idx, I.s);
+    ck(cudaMemcpyAsync(I.h_small, I.amax_idx, sizeof(int32_t), cudaMemcpyDeviceToHost, I.s), "argmax D2H");
+    ck(cudaStreamSynchronize(I.s), "argmax sync");
+    return I.h_small[0];
+}
+
+void Engine::dump_end_chunk() {
+    if (impl_->dumper.on) impl_->dumper.end_chunk();
+}
+
+void Engine::dump_finish(const std::vector<int>& prompt_ids, const std::vector<int>& gen_ids) {
+    Impl& I = *impl_;
+    if (!I.dumper.on) return;
+    const char* mode = !I.act.enabled ? "off" : I.act.order == Q8DotOrder::Avx2 ? "avx2" : "generic";
+    I.dumper.finish(I.ld.shard_path(0), I.opt.ctx, prompt_ids, gen_ids, mode);
+}
+
+EngineStats Engine::stats() const {
+    Impl& I = *impl_;
+    EngineStats e = I.st;
+    const StreamerStats ss = I.streamer->stats();
+    const ReaderStats rs = I.reader->stats();
+    e.vram_hits = ss.vram_hits - I.st_base.vram_hits;
+    e.ram_hits = ss.ram_hits - I.st_base.ram_hits;
+    e.nvme_misses = ss.nvme_misses - I.st_base.nvme_misses;
+    e.h2d_bytes = ss.h2d_bytes - I.st_base.h2d_bytes;
+    e.read_bytes = rs.bytes - I.rd_base.bytes;
+    e.reader_busy_seconds = rs.busy_seconds - I.rd_base.busy_seconds;
+    e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
+    e.engine_vram_bytes = I.dev_bytes;
+    return e;
+}
+
+std::string Engine::stats_line() const {
+    const EngineStats e = stats();
+    const double acc = (double)(e.vram_hits + e.ram_hits + e.nvme_misses);
+    auto pct = [&](uint64_t v) { return acc > 0 ? 100.0 * (double)v / acc : 0.0; };
+    const double sp_tok = e.tokens ? e.step_seconds / (double)e.tokens : 0.0;
+    const int threads = impl_->reader->threads();
+    const double gbps_wall = e.step_seconds > 0 ? e.read_bytes / 1e9 / e.step_seconds : 0.0;
+    const double gbps_busy = e.reader_busy_seconds > 0 ? e.read_bytes / 1e9 / (e.reader_busy_seconds / threads) : 0.0;
+    const long hwm_kb = proc_status_kb("VmHWM");
+    char buf[1024];
+    snprintf(buf, sizeof(buf),
+             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | "
+             "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
+             "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
+             "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
+             "VRAM: engine %.2f GB (resident %.2f GB, expert tier %zu slots), device used peak %.2f GB | "
+             "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
+             (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
+             e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
+             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, pct(e.vram_hits), pct(e.ram_hits),
+             pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
+             e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
+             e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,
+             e.pinned_bytes / 1073741824.0, e.ram_tier_slots, hwm_kb > 0 ? hwm_kb / 1048576.0 : -1.0);
+    return buf;
+}
+
+} // namespace nt::q4x
