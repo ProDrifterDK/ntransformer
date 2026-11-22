@@ -54,9 +54,12 @@ experts and in GB at 5,222,400 B per expert. A uniform-random routing control
 
 ## Results (RX 9070 XT box, Q8_0)
 
-Arithmetic of DESIGN.md 3.2: `t = max(E*m/4.3 GB/s, E*(1-h_v)/14.4 GB/s) + 45 ms`,
+Arithmetic of DESIGN.md 3.2 with the per-box link constants of its section
+3.1: `t = max(E*m/Bnvme, E*(1-h_v)/Bpcie) + 45 ms`,
 `E = 48 x 10 x 5,222,400 B = 2.507 GB`; h_v = VRAM hit fraction, m = both-tier miss
-fraction.
+fraction. Bnvme/Bpcie are 4.3/14.4 GB/s on the 9070 box and 3.4/24 GB/s on
+the 3090 box; every box-dependent number below uses its own box's constants
+and DESIGN.md 2.1 capacities.
 
 - The uniform control reproduces the design's uniform row: at the 9070 design tiers
   (VRAM 1,666 experts = 8.70 GB, RAM 2,466 = 12.88 GB) it gives h_v + h_r = 0.118,
@@ -65,8 +68,9 @@ fraction.
 - The real trace is strongly skewed: the same tiers give h_v + h_r = 0.73, **4.35x
   the 16.8 % capacity fraction** (the design's "skewed" guess was 1.5x). The top 32
   experts of a layer cover 37.1 % of its accesses (uniform: 6-8 %), top 64 cover
-  53.3 %. Expected decode: **~5.0 tok/s at the 9070 tiers and ~10.5 tok/s at the
-  3090 tiers** (3,217 + 7,400 experts), still NVMe-bound.
+  53.3 %. Expected decode: **~5.0 tok/s at the 9070 tiers and ~9.2 tok/s at
+  the 3090 tiers** (3,217 + 7,400 experts, at the 3090 box's own 3.4 GB/s
+  NVMe / 24 GB/s PCIe), still NVMe-bound.
 - Consecutive tokens share **36.5 %** of their expert sets (mean
   |set(t-1) ∩ set(t)| / 480; LRU at a one-token-footprint capacity of 492 slots
   reproduces it exactly, 0.3647 vs 0.3645). There is real prefetch signal for the

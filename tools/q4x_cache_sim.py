@@ -6,7 +6,9 @@ produced by tools/qwen4exp_oracle (the llama.cpp dump tool, tensor
 ffn_moe_topk, optionally ffn_moe_weights_norm) and replays it in decode
 order - one token at a time, layer by layer, 10 experts per layer - over
 simulated expert caches, then translates the best policy's hit rates into an
-expected decode tok/s with the DESIGN.md section 3.2 arithmetic.
+expected decode tok/s with the DESIGN.md section 3.2 arithmetic, using each
+box's own link constants from DESIGN.md section 3.1 (the sweeps and the 9070
+design point use the RX 9070 XT box; the 3090 rows use the 3090 box).
 
 Policies:
   lru        SLRU with protected_percent 0 (single segment, pure LRU)
@@ -73,9 +75,13 @@ assert np is not None, "numpy is required (venv: gguf-convert)"
 N_EXPERTS = 512
 TOPK = 10
 GB = 1e9
-# DESIGN.md section 3.2, RX 9070 XT box.
+# DESIGN.md section 3.1 link table, RX 9070 XT box. Defaults for every 9070
+# sweep below; the 3090 rows pass their own box constants.
 B_NVME = 4.3 * GB          # O_DIRECT, 4+ threads
 B_PCIE = 14.4 * GB         # PCIe 4.0 x8 H2D
+# DESIGN.md section 3.1 link table, RTX 3090 box.
+B_NVME_3090 = 3.4 * GB     # O_DIRECT (GLM5 docs SN5000S, unmeasured, Q4)
+B_PCIE_3090 = 24.0 * GB    # PCIe Gen4 x16 assumed
 T_FIXED = 0.045            # s per token, non-I/O
 # DESIGN.md section 2.1 tier points, converted to experts at 5222400 B each.
 VRAM_9070 = 1666           # 8.70 GB, 6.8 % of 24576 experts
@@ -673,13 +679,15 @@ def main():
         print(f"uniform {policy} done", file=sys.stderr)
 
     # ---- two-tier sweep (DESIGN 2.4) ---------------------------------------
-    def two_row(trace, flat, vc, vp, rc, rp, dm):
+    def two_row(trace, flat, vc, vp, rc, rp, dm,
+                b_nvme=B_NVME, b_pcie=B_PCIE):
         hv, hr, miss = replay_two(flat, vc, vp, rc, rp, dm, n_accesses)
         r = dict(trace=trace, policy=f"slru{vp}-vram/slru{rp}-ram",
                  vram=vc, ram=rc, demote=dm or "none",
                  h_vram=hv / n_accesses, h_ram=hr / n_accesses,
                  miss=miss / n_accesses)
-        r["tok_s"] = tok_s(r["h_vram"], r["h_ram"], args.expert_bytes, L)
+        r["tok_s"] = tok_s(r["h_vram"], r["h_ram"], args.expert_bytes, L,
+                           b_nvme=b_nvme, b_pcie=b_pcie)
         rows.append(r)
         return r
 
@@ -705,14 +713,16 @@ def main():
                else [1666, 3217]):
         vram_sweep.append(two_row("real", real_flat, vc, 50, RAM_9070, 50,
                                   "protected"))
-    # uniform control at the design points (both boxes)
+    # uniform control at the design points (both boxes, each box's own
+    # link constants from DESIGN.md 3.1)
     uni_design = [
         two_row("uniform", uni_flat, VRAM_9070, 50, RAM_9070, 50, "protected"),
-        two_row("uniform", uni_flat, VRAM_3090, 50, RAM_3090, 50, "protected"),
+        two_row("uniform", uni_flat, VRAM_3090, 50, RAM_3090, 50, "protected",
+                b_nvme=B_NVME_3090, b_pcie=B_PCIE_3090),
     ]
-    # 3090 design point, real
+    # 3090 design point, real: 3.4 GB/s NVMe, ~24 GB/s PCIe (DESIGN.md 3.1)
     two_3090 = two_row("real", real_flat, VRAM_3090, 50, RAM_3090, 50,
-                       "protected")
+                       "protected", b_nvme=B_NVME_3090, b_pcie=B_PCIE_3090)
 
     # ---- recommendation ----------------------------------------------------
     best = max(two_runs, key=lambda r: r["tok_s"])
@@ -953,8 +963,10 @@ def main():
         },
         "expected_decode_tok_s": {
             "arithmetic": ("t = max(E*m/Bnvme, E*(1-hv)/Bpcie) + 45 ms; "
-                           f"E = {L} x {TOPK} x {exp_b} B; Bnvme 4.3 GB/s; "
-                           "Bpcie 14.4 GB/s (DESIGN.md 3.2)"),
+                           f"E = {L} x {TOPK} x {exp_b} B; 9070 box: "
+                           "Bnvme 4.3 GB/s, Bpcie 14.4 GB/s; 3090 box: "
+                           "Bnvme 3.4 GB/s, Bpcie 24 GB/s "
+                           "(DESIGN.md 3.1 links, 3.2 formula)"),
             "design_9070_real": round(d_real["tok_s"], 3),
             "design_9070_uniform": round(d_uni["tok_s"], 3),
             "design_3090_real": round(two_3090["tok_s"], 3),
