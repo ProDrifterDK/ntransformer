@@ -18,11 +18,14 @@
 //   Q4X_DEVICE_RESERVE_GB  device memory left free when sizing the VRAM tier (default 1)
 //   Q4X_READERS      reader threads (default 6)
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
-//   Q4X_ACT_Q8       activation-quantized parity mode for the forward's own Q8_0 GEMVs,
-//                    the routed experts and the LM head (q4x_moe.h); hc_mix and the PLE
-//                    block keep their f32 projections
+//   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
+//                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
+//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does
 //   Q4X_DUMP=<dir>   oracle-format activation dump of the prompt pass (qwen4exp-dump-v1)
 //   Q4X_DUMP_GEN=1   also dump the generated tokens (one chunk per token)
+//   Q4X_FORCE=<dir>  with Q4X_DUMP: after each dumped tensor of the prompt pass, the oracle
+//                    dump's value replaces ours, so each tensor checks one op on the
+//                    reference's inputs (DESIGN 5.3); not with Q4X_DUMP_GEN
 //   Q4X_TRACE=<file> routing trace: one line per (token, layer)
 
 #include <cstdint>
