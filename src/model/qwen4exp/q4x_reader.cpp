@@ -1,3 +1,291 @@
 // qwen4exp O_DIRECT reader pool. Owner: T1.5.
 
 #include "q4x_reader.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <deque>
+#include <stdexcept>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+namespace nt::q4x {
+
+DioSpan dio_span(uint64_t off, size_t len, size_t align) {
+    if (!align || (align & (align - 1)))
+        throw std::invalid_argument("dio_span: alignment must be a power of two");
+    DioSpan s;
+    s.offset = off & ~(uint64_t)(align - 1);
+    const uint64_t end = (off + len + align - 1) & ~(uint64_t)(align - 1);
+    s.len = (size_t)(end - s.offset);
+    s.in_off = (size_t)(off - s.offset);
+    return s;
+}
+
+int reader_threads_from_env(int fallback) {
+    const char* v = std::getenv("Q4X_READERS");
+    if (!v || !*v) return fallback;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end == v || *end || n < 1 || n > 64) return fallback;
+    return (int)n;
+}
+
+// ---------------------------------------------------------------- ReadGroup
+
+void ReadGroup::add() { pending_.fetch_add(1, std::memory_order_acq_rel); }
+
+void ReadGroup::finish(std::exception_ptr err) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (err && !err_) err_ = err;
+    if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1) cv_.notify_all();
+}
+
+void ReadGroup::wait() {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&] { return pending_.load(std::memory_order_acquire) == 0; });
+    if (err_) {
+        auto e = err_;
+        err_ = nullptr;
+        std::rethrow_exception(e);
+    }
+}
+
+std::exception_ptr ReadGroup::error() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return err_;
+}
+
+// ------------------------------------------------------------------- Reader
+
+namespace {
+
+struct File {
+    int fd = -1;
+    bool direct = false;
+    size_t align = kDioFallbackAlign;
+    size_t mem_align = kDioFallbackAlign;
+    uint64_t size = 0;
+    std::string path;
+};
+
+struct Pending {
+    ReadRequest req;
+    ReadGroup* group = nullptr;
+};
+
+void query_dio_alignment(File& f) {
+    struct statx stx {};
+    if (statx(f.fd, "", AT_EMPTY_PATH, STATX_DIOALIGN | STATX_SIZE, &stx) == 0) {
+        if (stx.stx_mask & STATX_SIZE) f.size = stx.stx_size;
+        if ((stx.stx_mask & STATX_DIOALIGN) && stx.stx_dio_offset_align) {
+            f.align = std::max<size_t>(stx.stx_dio_offset_align, 512);
+            // The kernel may accept buffers aligned to as little as 4 B; I5 keeps
+            // buffers on the offset alignment so code stays portable across devices.
+            f.mem_align = std::max<size_t>(stx.stx_dio_mem_align, f.align);
+            return;
+        }
+    }
+    struct stat st {};
+    if (fstat(f.fd, &st) == 0) f.size = (uint64_t)st.st_size;
+    f.align = kDioFallbackAlign;
+    f.mem_align = kDioFallbackAlign;
+}
+
+// Reads exactly len bytes or throws. Retries on EINTR and partial reads.
+void pread_full(const File& f, uint64_t offset, size_t len, void* dst) {
+    auto* p = static_cast<uint8_t*>(dst);
+    size_t done = 0;
+    while (done < len) {
+        const ssize_t r = ::pread(f.fd, p + done, len - done, (off_t)(offset + done));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            throw std::system_error(errno, std::generic_category(),
+                                    "q4x reader: pread " + f.path + " @" + std::to_string(offset + done));
+        }
+        if (r == 0)
+            throw std::runtime_error("q4x reader: short read (EOF) " + f.path + " @" +
+                                     std::to_string(offset + done) + " len " + std::to_string(len));
+        done += (size_t)r;
+        // O_DIRECT partial reads end on an aligned boundary; a buffered one may not,
+        // and the retry below stays correct either way.
+    }
+    if (!f.direct) posix_fadvise(f.fd, (off_t)offset, (off_t)len, POSIX_FADV_DONTNEED);
+}
+
+} // namespace
+
+struct Reader::Impl {
+    ReaderConfig cfg;
+    std::vector<File> files;
+    std::vector<std::thread> workers;
+
+    mutable std::mutex mu;
+    std::condition_variable cv;
+    std::deque<Pending> queues[kReadPriorityCount];
+    bool stop = false;
+
+    std::atomic<uint64_t> requests{0}, bytes{0}, errors{0};
+    std::atomic<uint64_t> by_prio[kReadPriorityCount] = {};
+    std::atomic<uint64_t> busy_ns{0};
+
+    const File& file(int id) const {
+        if (id < 0 || id >= (int)files.size()) throw std::out_of_range("q4x reader: bad file id");
+        return files[(size_t)id];
+    }
+
+    // Invariant I5: every O_DIRECT buffer address, offset and length is a
+    // multiple of the DIO alignment. Checked in every build: the kernel answers
+    // EINVAL otherwise, and on a buffered fallback file a bug would go unseen.
+    void check_i5(const File& f, uint64_t offset, size_t len, const void* dst) const {
+        if (!len) throw std::invalid_argument("q4x reader: zero-length read");
+        if (!dst) throw std::invalid_argument("q4x reader: null destination");
+        if ((offset % f.align) || (len % f.align) || ((uintptr_t)dst % f.mem_align))
+            throw std::invalid_argument("q4x reader: I5 violated: offset " + std::to_string(offset) +
+                                        " len " + std::to_string(len) + " dst%" +
+                                        std::to_string((uintptr_t)dst % f.mem_align) + " vs align " +
+                                        std::to_string(f.align) + "/" + std::to_string(f.mem_align));
+        if (offset + len > f.size)
+            throw std::invalid_argument("q4x reader: read past EOF of " + f.path);
+    }
+
+    void worker() {
+        for (;;) {
+            Pending job;
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait(lk, [&] {
+                    if (stop) return true;
+                    for (auto& q : queues) if (!q.empty()) return true;
+                    return false;
+                });
+                bool got = false;
+                for (auto& q : queues) {
+                    if (!q.empty()) {
+                        job = std::move(q.front());
+                        q.pop_front();
+                        got = true;
+                        break;
+                    }
+                }
+                if (!got) return;   // stop requested and every queue drained
+            }
+            run(job);
+        }
+    }
+
+    void run(Pending& job) {
+        std::exception_ptr err;
+        try {
+            if (cfg.test_hook) cfg.test_hook(job.req);
+            const File& f = file(job.req.file);
+            const auto t0 = std::chrono::steady_clock::now();
+            pread_full(f, job.req.offset, job.req.len, job.req.dst);
+            const auto t1 = std::chrono::steady_clock::now();
+            busy_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count(),
+                              std::memory_order_relaxed);
+            bytes.fetch_add(job.req.len, std::memory_order_relaxed);
+        } catch (...) {
+            err = std::current_exception();
+        }
+        if (job.req.on_done) {
+            try {
+                job.req.on_done(job.req, err);
+            } catch (...) {
+                if (!err) err = std::current_exception();
+            }
+        }
+        if (err) errors.fetch_add(1, std::memory_order_relaxed);
+        requests.fetch_add(1, std::memory_order_relaxed);
+        by_prio[(int)job.req.prio].fetch_add(1, std::memory_order_relaxed);
+        if (job.group) job.group->finish(err);
+    }
+};
+
+Reader::Reader(const ReaderConfig& cfg) : impl_(std::make_unique<Impl>()) {
+    impl_->cfg = cfg;
+    const int n = std::clamp(cfg.threads, 1, 64);
+    impl_->workers.reserve((size_t)n);
+    for (int i = 0; i < n; ++i) impl_->workers.emplace_back([this] { impl_->worker(); });
+}
+
+Reader::~Reader() {
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->stop = true;
+    }
+    impl_->cv.notify_all();
+    for (auto& t : impl_->workers) t.join();
+    for (auto& f : impl_->files) if (f.fd >= 0) ::close(f.fd);
+}
+
+int Reader::open_file(const std::string& path) {
+    File f;
+    f.path = path;
+    if (!impl_->cfg.force_buffered) {
+        f.fd = ::open(path.c_str(), O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (f.fd >= 0) f.direct = true;
+        else if (errno != EINVAL)
+            throw std::system_error(errno, std::generic_category(), "q4x reader: open " + path);
+    }
+    if (f.fd < 0) {
+        f.fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (f.fd < 0) throw std::system_error(errno, std::generic_category(), "q4x reader: open " + path);
+    }
+    query_dio_alignment(f);
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->files.push_back(std::move(f));
+    return (int)impl_->files.size() - 1;
+}
+
+bool Reader::is_direct(int file) const { return impl_->file(file).direct; }
+size_t Reader::dio_align(int file) const { return impl_->file(file).align; }
+size_t Reader::dio_mem_align(int file) const { return impl_->file(file).mem_align; }
+uint64_t Reader::file_size(int file) const { return impl_->file(file).size; }
+int Reader::file_count() const { return (int)impl_->files.size(); }
+int Reader::threads() const { return (int)impl_->workers.size(); }
+
+void Reader::submit(const ReadRequest& req, ReadGroup* group) {
+    const File& f = impl_->file(req.file);
+    impl_->check_i5(f, req.offset, req.len, req.dst);
+    const int p = (int)req.prio;
+    if (p < 0 || p >= kReadPriorityCount) throw std::invalid_argument("q4x reader: bad priority");
+    if (group) group->add();
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->queues[p].push_back(Pending{req, group});
+    }
+    impl_->cv.notify_one();
+}
+
+void Reader::read_now(int file, uint64_t offset, size_t len, void* dst) {
+    const File& f = impl_->file(file);
+    impl_->check_i5(f, offset, len, dst);
+    pread_full(f, offset, len, dst);
+}
+
+ReaderStats Reader::stats() const {
+    ReaderStats s;
+    s.requests = impl_->requests.load();
+    s.bytes = impl_->bytes.load();
+    s.errors = impl_->errors.load();
+    for (int i = 0; i < kReadPriorityCount; ++i) s.by_prio[i] = impl_->by_prio[i].load();
+    s.busy_seconds = (double)impl_->busy_ns.load() * 1e-9;
+    return s;
+}
+
+size_t Reader::queued() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    size_t n = 0;
+    for (auto& q : impl_->queues) n += q.size();
+    return n;
+}
+
+} // namespace nt::q4x

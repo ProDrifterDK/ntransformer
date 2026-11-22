@@ -123,7 +123,7 @@ public:
     int open_file(const std::string& path);
     bool is_direct(int file) const;
     size_t dio_align(int file) const;       // offset/length alignment (>= 512)
-    size_t dio_mem_align(int file) const;   // buffer address alignment
+    size_t dio_mem_align(int file) const;   // buffer address alignment (>= dio_align)
     uint64_t file_size(int file) const;
     int file_count() const;
     int threads() const;
