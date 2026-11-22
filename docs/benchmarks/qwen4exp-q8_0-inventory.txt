@@ -1,0 +1,1434 @@
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+qwen4exp --inspect
+  split 1: Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
+  split 2: Qwen3.8-Flash-Next-Q8_0-00002-of-00006.gguf
+  split 3: Qwen3.8-Flash-Next-Q8_0-00003-of-00006.gguf
+  split 4: Qwen3.8-Flash-Next-Q8_0-00004-of-00006.gguf
+  split 5: Qwen3.8-Flash-Next-Q8_0-00005-of-00006.gguf
+  split 6: Qwen3.8-Flash-Next-Q8_0-00006-of-00006.gguf
+  general.name: Qwen3.8 Flash Next; general.file_type: 7; quantized_by: Unsloth
+
+== hyperparameters (DESIGN 1.1) ==
+trunk
+  n_layer_all                  48             [qwen4exp.block_count u32]
+  n_nextn (MTP blocks)         0              [qwen4exp.nextn_predict_layers: absent]
+  n_layers (trunk)             48             (derived: block_count - nextn_predict_layers)
+  hidden                       2560           [qwen4exp.embedding_length u32]
+  n_ctx_train                  262144         [qwen4exp.context_length u32]
+  vocab_size                   248320         [tokenizer.ggml.tokens length]
+  rms_eps                      9.99999997e-07 [qwen4exp.attention.layer_norm_rms_epsilon f32]
+full attention
+  n_head                       24             [qwen4exp.attention.head_count u32]
+  n_head_kv                    2              [qwen4exp.attention.head_count_kv u32]
+  head_dim_k                   256            [qwen4exp.attention.key_length u32]
+  head_dim_v                   256            [qwen4exp.attention.value_length u32]
+  full_attention_interval      4              [qwen4exp.full_attention_interval u32]
+  recurrent_layers key         [qwen4exp.attention.recurrent_layers: absent]
+  full-attention layers        12 [3, 7, 11, 15, 19, 23, 27, 31, 35, 39, 43, 47]
+  linear (GDN) layers          36 (all other layers)
+rope
+  rope_dim                     64             [qwen4exp.rope.dimension_count u32]
+  rope_sections                [11, 11, 10, 0] [qwen4exp.rope.dimension_sections arr<i32>]
+  rope_theta                   10000000       [qwen4exp.rope.freq_base f32]
+gated DeltaNet
+  conv_kernel                  4              [qwen4exp.ssm.conv_kernel u32]
+  head_dim (state_size)        128            [qwen4exp.ssm.state_size u32]
+  k heads (group_count)        16             [qwen4exp.ssm.group_count u32]
+  v heads (time_step_rank)     48             [qwen4exp.ssm.time_step_rank u32]
+  inner_size                   6144           [qwen4exp.ssm.inner_size u32]
+  key_dim                      2048           (derived: state_size * group_count)
+  value_dim                    6144           (derived: state_size * time_step_rank)
+  conv_dim                     10240          (derived: 2 * key_dim + value_dim)
+hyper-connections
+  hc_mult                      4              [qwen4exp.hyper_connection.count u32]
+  hc_low_rank                  320            [qwen4exp.hyper_connection.low_rank u32]
+QSA indexer
+  indexer_n_head               4              [qwen4exp.attention.indexer.head_count u32]
+  indexer_head_dim             128            [qwen4exp.attention.indexer.key_length u32]
+  indexer_top_k                2048           [qwen4exp.attention.indexer.top_k u32]
+  compress_ratios              [0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4] [qwen4exp.attention.compress_ratios arr<i32>]
+  indexer_kpool                4              (derived: the single non-zero compress ratio)
+PLE
+  ple_layers                   [1] [qwen4exp.ple.layers arr<i32>]
+  ngram_size                   3              [qwen4exp.ple.ngram_size u32]
+  heads_per_ngram              8              [qwen4exp.ple.heads_per_ngram u32]
+  ple_conv_kernel              4              [qwen4exp.ple.conv_kernel u32]
+  ple_eos_token_id             248044         [qwen4exp.ple.eos_token_id u32]
+  ple_image_token_id           248056         [qwen4exp.ple.image_token_id u32]
+  ple_head_dim                 160            [qwen4exp.embedding_length_per_layer_input u32]
+  ple_n_heads                  16             (derived: (ngram_size - 1) * heads_per_ngram)
+  ple floats per token         2560           (derived: ple_n_heads * ple_head_dim)
+  layer_multipliers            [23703573157769, 20109073645365, 8052911324071] [qwen4exp.ple.layer_multipliers arr<u64>]
+  head_offsets                 [0, 20000003, 40000026, 60000059, 80000106, 100000165, 120000228, 140000297, 160000374, 180000455, 200000548, 220000655, 240000802, 260000955, 280001114, 300001275] [qwen4exp.ple.head_offsets arr<u64>]
+  head_vocab_sizes             [20000003, 20000023, 20000033, 20000047, 20000059, 20000063, 20000069, 20000077, 20000081, 20000093, 20000107, 20000147, 20000153, 20000159, 20000161, 20000171] [qwen4exp.ple.head_vocab_sizes arr<u64>]
+  ple rows needed              320001446      (derived: max(head_offset + head_vocab_size))
+  ngram_vocab_size_base key    [qwen4exp.ple.ngram_vocab_size_base: absent]
+MoE
+  n_expert                     512            [qwen4exp.expert_count u32]
+  n_expert_used                10             [qwen4exp.expert_used_count u32]
+  n_ff_exp                     640            [qwen4exp.expert_feed_forward_length u32]
+  n_ff_shexp                   640            [qwen4exp.expert_shared_feed_forward_length u32]
+  expert_weights_scale         0              [qwen4exp.expert_weights_scale: absent]
+  expert_weights_norm key      [qwen4exp.expert_weights_norm: absent]
+  expert_gating_func key       [qwen4exp.expert_gating_func: absent]
+  expert_shared_count key      [qwen4exp.expert_shared_count: absent]
+  gating used by llama.cpp     softmax, renormalized top-k (qwen4exp.cpp build_moe_ffn call)
+tokenizer
+  bos_id                       248044         [tokenizer.ggml.bos_token_id u32]
+  eos_id                       248046         [tokenizer.ggml.eos_token_id u32]
+  pad_id                       248044         [tokenizer.ggml.padding_token_id u32]
+  pre                          qwen35         [tokenizer.ggml.pre str]
+hadamard folding
+  prism.hadamard.version       [prism.hadamard.version: absent]
+  prism.hadamard.weight_names  [prism.hadamard.weight_names: absent]
+
+== splits (header only: tensor data is never read) ==
+  split file_bytes     header_bytes tensors   tensor_bytes       data_section       pad_bytes
+  1     10946624       10946624     0         0                  0                  0
+  2     682434912      352          4         682434560          682434560          0
+  3     54400261312    192          1         54400261120        54400261120        0
+  4     49446841216    28160        444       49446813056        49446813056        0
+  5     49668930400    29280        458       49668901120        49668901120        0
+  6     34015618784    20320        317       34015598464        34015598464        0
+  total files 188225033248 B (188.225 GB), tensors 1224, tensor bytes 188214008320 B (188.214 GB)
+  split.tensors.count = 1224
+
+== bytes by class and type ==
+  class           type    tensors              bytes             elements      share
+  routed_experts  Q8_0        144       128345702400         120795955200   68.1914%
+  shared_expert   F32          48             491520               122880    0.0003%
+  shared_expert   Q8_0        144          250675200            235929600    0.1332%
+  ple_table       Q8_0          1        54400261120          51200245760   28.9034%
+  token_embd      Q8_0          1          675430400            635699200    0.3589%
+  output_head     Q8_0          1          675430400            635699200    0.3589%
+  dense_other     BF16         24           39321600             19660800    0.0209%
+  dense_other     F32         341          261885440             65471360    0.1391%
+  dense_other     Q8_0        520         3564810240           3355115520    1.8940%
+  ---- class totals
+  routed_experts        128345702400 B  128.346 GB
+  shared_expert            251166720 B  251.167 MB
+  ple_table              54400261120 B  54.400 GB
+  token_embd               675430400 B  675.430 MB
+  output_head              675430400 B  675.430 MB
+  dense_other             3866017280 B  3.866 GB
+  mtp                              0 B  0.000 KB
+  TOTAL                 188214008320 B  188.214 GB
+
+== tensor roles (blk.N = any block) ==
+     n class                       bytes  name type shape
+    36 dense_other             601620480  blk.N.attn_gate.weight Q8_0 [2560, 6144]
+    12 dense_other              16711680  blk.N.attn_k.weight Q8_0 [2560, 512]
+    12 dense_other                 12288  blk.N.attn_k_norm.weight F32 [256]
+    12 dense_other             200540160  blk.N.attn_output.weight Q8_0 [6144, 2560]
+    12 dense_other             401080320  blk.N.attn_q.weight Q8_0 [2560, 12288]
+    12 dense_other                 12288  blk.N.attn_q_norm.weight F32 [256]
+    36 dense_other            1002700800  blk.N.attn_qkv.weight Q8_0 [2560, 10240]
+    12 dense_other              16711680  blk.N.attn_v.weight Q8_0 [2560, 512]
+    48 routed_experts        42781900800  blk.N.ffn_down_exps.weight Q8_0 [640, 2560, 512]
+    48 shared_expert            83558400  blk.N.ffn_down_shexp.weight Q8_0 [640, 2560]
+    48 routed_experts        42781900800  blk.N.ffn_gate_exps.weight Q8_0 [2560, 640, 512]
+    48 dense_other             251658240  blk.N.ffn_gate_inp.weight F32 [2560, 512]
+    48 shared_expert              491520  blk.N.ffn_gate_inp_shexp.weight F32 [2560]
+    48 shared_expert            83558400  blk.N.ffn_gate_shexp.weight Q8_0 [2560, 640]
+    48 routed_experts        42781900800  blk.N.ffn_up_exps.weight Q8_0 [2560, 640, 512]
+    48 shared_expert            83558400  blk.N.ffn_up_shexp.weight Q8_0 [2560, 640]
+    48 dense_other             167116800  blk.N.hc_attn_down.weight Q8_0 [10240, 320]
+    48 dense_other               2088960  blk.N.hc_attn_inject.weight Q8_0 [10240, 4]
+    48 dense_other               1966080  blk.N.hc_attn_norm.weight F32 [10240]
+    48 dense_other             167116800  blk.N.hc_attn_up.weight Q8_0 [320, 10240]
+    48 dense_other             167116800  blk.N.hc_ffn_down.weight Q8_0 [10240, 320]
+    48 dense_other               2088960  blk.N.hc_ffn_inject.weight Q8_0 [10240, 4]
+    48 dense_other               1966080  blk.N.hc_ffn_norm.weight F32 [10240]
+    48 dense_other             167116800  blk.N.hc_ffn_up.weight Q8_0 [320, 10240]
+    12 dense_other                  6144  blk.N.indexer.k_norm.weight F32 [128]
+    12 dense_other               7864320  blk.N.indexer.k_proj.weight BF16 [2560, 128]
+    12 dense_other                  6144  blk.N.indexer.q_norm.weight F32 [128]
+    12 dense_other              31457280  blk.N.indexer.q_proj.weight BF16 [2560, 512]
+     1 dense_other                163840  blk.N.ple_conv1d.weight F32 [4, 10240]
+     1 dense_other              27852800  blk.N.ple_key.weight Q8_0 [2560, 10240]
+     1 dense_other                 40960  blk.N.ple_norm_conv.weight F32 [10240]
+     1 dense_other                 40960  blk.N.ple_norm_key.weight F32 [10240]
+     1 dense_other                 40960  blk.N.ple_norm_query.weight F32 [10240]
+     1 dense_other               6963200  blk.N.ple_value.weight Q8_0 [2560, 2560]
+    36 dense_other                  6912  blk.N.ssm_a F32 [48]
+    36 dense_other               4700160  blk.N.ssm_alpha.weight Q8_0 [2560, 48]
+    36 dense_other               4700160  blk.N.ssm_beta.weight Q8_0 [2560, 48]
+    36 dense_other               5898240  blk.N.ssm_conv1d.weight F32 [4, 10240]
+    36 dense_other                  6912  blk.N.ssm_dt.bias F32 [48]
+    36 dense_other                 18432  blk.N.ssm_norm.weight F32 [128]
+    36 dense_other             601620480  blk.N.ssm_out.weight Q8_0 [6144, 2560]
+     1 output_head             675430400  output.weight Q8_0 [2560, 248320]
+     1 dense_other               3481600  output_hc_down.weight Q8_0 [10240, 320]
+     1 dense_other                 40960  output_hc_norm.weight F32 [10240]
+     1 dense_other               3481600  output_hc_up.weight Q8_0 [320, 10240]
+     1 ple_table             54400261120  per_layer_token_embd.weight Q8_0 [160, 320001536]
+     1 token_embd              675430400  token_embd.weight Q8_0 [2560, 248320]
+
+== file offset alignment (absolute offset in the split file) ==
+  class            tensors  off%4096==0  off%512==0  residues  offset % 4096 values (value x count)
+  routed_experts       144            2          15        58  0x2 96x2 128x2 224x3 256x1 352x2 384x1 480x5 512x1 608x1 736x3 768x4 ...
+  shared_expert        192            4          20        59  0x4 96x2 128x4 224x6 256x2 352x4 384x2 480x6 512x2 608x1 736x4 768x4 ...
+  ple_table              1            0           0         1  192x1
+  token_embd             1            0           1         1  3584x1
+  output_head            1            0           0         1  352x1
+  dense_other          885           14          73       123  0x14 32x4 96x19 128x14 160x4 192x3 224x13 256x7 288x1 320x3 352x18 384x7 ...
+  mtp                    0
+  routed expert per-expert strides (gate, up, down): 1740800, 1740800, 1740800 B; % 4096 = 0, 0, 0
+  per-expert slices 4096-aligned: 1024 of 73728 (stride is a page multiple, so each slice has its tensor's residue)
+  one expert (gate + up + down): 5222400 B; routed bytes per token: 48 layers x 10 x 5222400 = 2506752000 B
+
+== storage variants ==
+  routed experts gate/up (ffn_gate_up_exps)    separate
+  HC down/inject (hc_*_down_inject)            separate
+  GDN qkv/gate (attn_qkv_gate)                 separate
+  GDN beta/alpha (ssm_beta_alpha)              separate
+  full-attention q/k/v (attn_qkv)              separate
+  output head                                  output.weight present
+
+== MTP ==
+  nextn_predict_layers key: absent; MTP tensors: 0 (0 B); MTP present: no
+
+== .scale tensors ==
+  count: 0
+
+== PLE table ==
+  per_layer_token_embd.weight Q8_0 [160, 320001536], 54400261120 B, split 3, file offset 192 (% 4096 = 192, % 512 = 192)
+  rows 320001536 (needed by head ranges 320001446, padding 90), row bytes 170, scale tensor: absent
+
+== unexpected tensors (not read by the qwen4exp loader) ==
+  count: 0
+
+== tensors (file order) ==
+  idx   split    file_offset  %4096 type   shape                           bytes class           name
+  0     2                352    352 Q8_0   [2560, 248320]              675430400 output_head     output.weight
+  1     2          675430752    352 Q8_0   [10240, 320]                  3481600 dense_other     output_hc_down.weight
+  2     2          678912352    352 F32    [10240]                         40960 dense_other     output_hc_norm.weight
+  3     2          678953312    352 Q8_0   [320, 10240]                  3481600 dense_other     output_hc_up.weight
+  4     3                192    192 Q8_0   [160, 320001536]          54400261120 ple_table       per_layer_token_embd.weight
+  5     4              28160   3584 Q8_0   [2560, 248320]              675430400 token_embd      token_embd.weight
+  6     4          675458560   3584 Q8_0   [2560, 6144]                 16711680 dense_other     blk.0.attn_gate.weight
+  7     4          692170240   3584 Q8_0   [2560, 10240]                27852800 dense_other     blk.0.attn_qkv.weight
+  8     4          720023040   3584 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.0.ffn_down_exps.weight
+  9     4         1611312640   3584 Q8_0   [640, 2560]                   1740800 shared_expert   blk.0.ffn_down_shexp.weight
+  10    4         1613053440   3584 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.0.ffn_gate_exps.weight
+  11    4         2504343040   3584 F32    [2560, 512]                   5242880 dense_other     blk.0.ffn_gate_inp.weight
+  12    4         2509585920   3584 F32    [2560]                          10240 shared_expert   blk.0.ffn_gate_inp_shexp.weight
+  13    4         2509596160   1536 Q8_0   [2560, 640]                   1740800 shared_expert   blk.0.ffn_gate_shexp.weight
+  14    4         2511336960   1536 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.0.ffn_up_exps.weight
+  15    4         3402626560   1536 Q8_0   [2560, 640]                   1740800 shared_expert   blk.0.ffn_up_shexp.weight
+  16    4         3404367360   1536 Q8_0   [10240, 320]                  3481600 dense_other     blk.0.hc_attn_down.weight
+  17    4         3407848960   1536 Q8_0   [10240, 4]                      43520 dense_other     blk.0.hc_attn_inject.weight
+  18    4         3407892480      0 F32    [10240]                         40960 dense_other     blk.0.hc_attn_norm.weight
+  19    4         3407933440      0 Q8_0   [320, 10240]                  3481600 dense_other     blk.0.hc_attn_up.weight
+  20    4         3411415040      0 Q8_0   [10240, 320]                  3481600 dense_other     blk.0.hc_ffn_down.weight
+  21    4         3414896640      0 Q8_0   [10240, 4]                      43520 dense_other     blk.0.hc_ffn_inject.weight
+  22    4         3414940160   2560 F32    [10240]                         40960 dense_other     blk.0.hc_ffn_norm.weight
+  23    4         3414981120   2560 Q8_0   [320, 10240]                  3481600 dense_other     blk.0.hc_ffn_up.weight
+  24    4         3418462720   2560 F32    [48]                              192 dense_other     blk.0.ssm_a
+  25    4         3418462912   2752 Q8_0   [2560, 48]                     130560 dense_other     blk.0.ssm_alpha.weight
+  26    4         3418593472   2240 Q8_0   [2560, 48]                     130560 dense_other     blk.0.ssm_beta.weight
+  27    4         3418724032   1728 F32    [4, 10240]                     163840 dense_other     blk.0.ssm_conv1d.weight
+  28    4         3418887872   1728 F32    [48]                              192 dense_other     blk.0.ssm_dt.bias
+  29    4         3418888064   1920 F32    [128]                             512 dense_other     blk.0.ssm_norm.weight
+  30    4         3418888576   2432 Q8_0   [6144, 2560]                 16711680 dense_other     blk.0.ssm_out.weight
+  31    4         3435600256   2432 Q8_0   [2560, 6144]                 16711680 dense_other     blk.1.attn_gate.weight
+  32    4         3452311936   2432 Q8_0   [2560, 10240]                27852800 dense_other     blk.1.attn_qkv.weight
+  33    4         3480164736   2432 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.1.ffn_down_exps.weight
+  34    4         4371454336   2432 Q8_0   [640, 2560]                   1740800 shared_expert   blk.1.ffn_down_shexp.weight
+  35    4         4373195136   2432 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.1.ffn_gate_exps.weight
+  36    4         5264484736   2432 F32    [2560, 512]                   5242880 dense_other     blk.1.ffn_gate_inp.weight
+  37    4         5269727616   2432 F32    [2560]                          10240 shared_expert   blk.1.ffn_gate_inp_shexp.weight
+  38    4         5269737856    384 Q8_0   [2560, 640]                   1740800 shared_expert   blk.1.ffn_gate_shexp.weight
+  39    4         5271478656    384 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.1.ffn_up_exps.weight
+  40    4         6162768256    384 Q8_0   [2560, 640]                   1740800 shared_expert   blk.1.ffn_up_shexp.weight
+  41    4         6164509056    384 Q8_0   [10240, 320]                  3481600 dense_other     blk.1.hc_attn_down.weight
+  42    4         6167990656    384 Q8_0   [10240, 4]                      43520 dense_other     blk.1.hc_attn_inject.weight
+  43    4         6168034176   2944 F32    [10240]                         40960 dense_other     blk.1.hc_attn_norm.weight
+  44    4         6168075136   2944 Q8_0   [320, 10240]                  3481600 dense_other     blk.1.hc_attn_up.weight
+  45    4         6171556736   2944 Q8_0   [10240, 320]                  3481600 dense_other     blk.1.hc_ffn_down.weight
+  46    4         6175038336   2944 Q8_0   [10240, 4]                      43520 dense_other     blk.1.hc_ffn_inject.weight
+  47    4         6175081856   1408 F32    [10240]                         40960 dense_other     blk.1.hc_ffn_norm.weight
+  48    4         6175122816   1408 Q8_0   [320, 10240]                  3481600 dense_other     blk.1.hc_ffn_up.weight
+  49    4         6178604416   1408 F32    [4, 10240]                     163840 dense_other     blk.1.ple_conv1d.weight
+  50    4         6178768256   1408 Q8_0   [2560, 10240]                27852800 dense_other     blk.1.ple_key.weight
+  51    4         6206621056   1408 F32    [10240]                         40960 dense_other     blk.1.ple_norm_conv.weight
+  52    4         6206662016   1408 F32    [10240]                         40960 dense_other     blk.1.ple_norm_key.weight
+  53    4         6206702976   1408 F32    [10240]                         40960 dense_other     blk.1.ple_norm_query.weight
+  54    4         6206743936   1408 Q8_0   [2560, 2560]                  6963200 dense_other     blk.1.ple_value.weight
+  55    4         6213707136   1408 F32    [48]                              192 dense_other     blk.1.ssm_a
+  56    4         6213707328   1600 Q8_0   [2560, 48]                     130560 dense_other     blk.1.ssm_alpha.weight
+  57    4         6213837888   1088 Q8_0   [2560, 48]                     130560 dense_other     blk.1.ssm_beta.weight
+  58    4         6213968448    576 F32    [4, 10240]                     163840 dense_other     blk.1.ssm_conv1d.weight
+  59    4         6214132288    576 F32    [48]                              192 dense_other     blk.1.ssm_dt.bias
+  60    4         6214132480    768 F32    [128]                             512 dense_other     blk.1.ssm_norm.weight
+  61    4         6214132992   1280 Q8_0   [6144, 2560]                 16711680 dense_other     blk.1.ssm_out.weight
+  62    4         6230844672   1280 Q8_0   [2560, 6144]                 16711680 dense_other     blk.2.attn_gate.weight
+  63    4         6247556352   1280 Q8_0   [2560, 10240]                27852800 dense_other     blk.2.attn_qkv.weight
+  64    4         6275409152   1280 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.2.ffn_down_exps.weight
+  65    4         7166698752   1280 Q8_0   [640, 2560]                   1740800 shared_expert   blk.2.ffn_down_shexp.weight
+  66    4         7168439552   1280 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.2.ffn_gate_exps.weight
+  67    4         8059729152   1280 F32    [2560, 512]                   5242880 dense_other     blk.2.ffn_gate_inp.weight
+  68    4         8064972032   1280 F32    [2560]                          10240 shared_expert   blk.2.ffn_gate_inp_shexp.weight
+  69    4         8064982272   3328 Q8_0   [2560, 640]                   1740800 shared_expert   blk.2.ffn_gate_shexp.weight
+  70    4         8066723072   3328 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.2.ffn_up_exps.weight
+  71    4         8958012672   3328 Q8_0   [2560, 640]                   1740800 shared_expert   blk.2.ffn_up_shexp.weight
+  72    4         8959753472   3328 Q8_0   [10240, 320]                  3481600 dense_other     blk.2.hc_attn_down.weight
+  73    4         8963235072   3328 Q8_0   [10240, 4]                      43520 dense_other     blk.2.hc_attn_inject.weight
+  74    4         8963278592   1792 F32    [10240]                         40960 dense_other     blk.2.hc_attn_norm.weight
+  75    4         8963319552   1792 Q8_0   [320, 10240]                  3481600 dense_other     blk.2.hc_attn_up.weight
+  76    4         8966801152   1792 Q8_0   [10240, 320]                  3481600 dense_other     blk.2.hc_ffn_down.weight
+  77    4         8970282752   1792 Q8_0   [10240, 4]                      43520 dense_other     blk.2.hc_ffn_inject.weight
+  78    4         8970326272    256 F32    [10240]                         40960 dense_other     blk.2.hc_ffn_norm.weight
+  79    4         8970367232    256 Q8_0   [320, 10240]                  3481600 dense_other     blk.2.hc_ffn_up.weight
+  80    4         8973848832    256 F32    [48]                              192 dense_other     blk.2.ssm_a
+  81    4         8973849024    448 Q8_0   [2560, 48]                     130560 dense_other     blk.2.ssm_alpha.weight
+  82    4         8973979584   4032 Q8_0   [2560, 48]                     130560 dense_other     blk.2.ssm_beta.weight
+  83    4         8974110144   3520 F32    [4, 10240]                     163840 dense_other     blk.2.ssm_conv1d.weight
+  84    4         8974273984   3520 F32    [48]                              192 dense_other     blk.2.ssm_dt.bias
+  85    4         8974274176   3712 F32    [128]                             512 dense_other     blk.2.ssm_norm.weight
+  86    4         8974274688    128 Q8_0   [6144, 2560]                 16711680 dense_other     blk.2.ssm_out.weight
+  87    4         8990986368    128 Q8_0   [2560, 512]                   1392640 dense_other     blk.3.attn_k.weight
+  88    4         8992379008    128 F32    [256]                            1024 dense_other     blk.3.attn_k_norm.weight
+  89    4         8992380032   1152 Q8_0   [6144, 2560]                 16711680 dense_other     blk.3.attn_output.weight
+  90    4         9009091712   1152 Q8_0   [2560, 12288]                33423360 dense_other     blk.3.attn_q.weight
+  91    4         9042515072   1152 F32    [256]                            1024 dense_other     blk.3.attn_q_norm.weight
+  92    4         9042516096   2176 Q8_0   [2560, 512]                   1392640 dense_other     blk.3.attn_v.weight
+  93    4         9043908736   2176 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.3.ffn_down_exps.weight
+  94    4         9935198336   2176 Q8_0   [640, 2560]                   1740800 shared_expert   blk.3.ffn_down_shexp.weight
+  95    4         9936939136   2176 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.3.ffn_gate_exps.weight
+  96    4        10828228736   2176 F32    [2560, 512]                   5242880 dense_other     blk.3.ffn_gate_inp.weight
+  97    4        10833471616   2176 F32    [2560]                          10240 shared_expert   blk.3.ffn_gate_inp_shexp.weight
+  98    4        10833481856    128 Q8_0   [2560, 640]                   1740800 shared_expert   blk.3.ffn_gate_shexp.weight
+  99    4        10835222656    128 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.3.ffn_up_exps.weight
+  100   4        11726512256    128 Q8_0   [2560, 640]                   1740800 shared_expert   blk.3.ffn_up_shexp.weight
+  101   4        11728253056    128 Q8_0   [10240, 320]                  3481600 dense_other     blk.3.hc_attn_down.weight
+  102   4        11731734656    128 Q8_0   [10240, 4]                      43520 dense_other     blk.3.hc_attn_inject.weight
+  103   4        11731778176   2688 F32    [10240]                         40960 dense_other     blk.3.hc_attn_norm.weight
+  104   4        11731819136   2688 Q8_0   [320, 10240]                  3481600 dense_other     blk.3.hc_attn_up.weight
+  105   4        11735300736   2688 Q8_0   [10240, 320]                  3481600 dense_other     blk.3.hc_ffn_down.weight
+  106   4        11738782336   2688 Q8_0   [10240, 4]                      43520 dense_other     blk.3.hc_ffn_inject.weight
+  107   4        11738825856   1152 F32    [10240]                         40960 dense_other     blk.3.hc_ffn_norm.weight
+  108   4        11738866816   1152 Q8_0   [320, 10240]                  3481600 dense_other     blk.3.hc_ffn_up.weight
+  109   4        11742348416   1152 F32    [128]                             512 dense_other     blk.3.indexer.k_norm.weight
+  110   4        11742348928   1664 BF16   [2560, 128]                    655360 dense_other     blk.3.indexer.k_proj.weight
+  111   4        11743004288   1664 F32    [128]                             512 dense_other     blk.3.indexer.q_norm.weight
+  112   4        11743004800   2176 BF16   [2560, 512]                   2621440 dense_other     blk.3.indexer.q_proj.weight
+  113   4        11745626240   2176 Q8_0   [2560, 6144]                 16711680 dense_other     blk.4.attn_gate.weight
+  114   4        11762337920   2176 Q8_0   [2560, 10240]                27852800 dense_other     blk.4.attn_qkv.weight
+  115   4        11790190720   2176 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.4.ffn_down_exps.weight
+  116   4        12681480320   2176 Q8_0   [640, 2560]                   1740800 shared_expert   blk.4.ffn_down_shexp.weight
+  117   4        12683221120   2176 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.4.ffn_gate_exps.weight
+  118   4        13574510720   2176 F32    [2560, 512]                   5242880 dense_other     blk.4.ffn_gate_inp.weight
+  119   4        13579753600   2176 F32    [2560]                          10240 shared_expert   blk.4.ffn_gate_inp_shexp.weight
+  120   4        13579763840    128 Q8_0   [2560, 640]                   1740800 shared_expert   blk.4.ffn_gate_shexp.weight
+  121   4        13581504640    128 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.4.ffn_up_exps.weight
+  122   4        14472794240    128 Q8_0   [2560, 640]                   1740800 shared_expert   blk.4.ffn_up_shexp.weight
+  123   4        14474535040    128 Q8_0   [10240, 320]                  3481600 dense_other     blk.4.hc_attn_down.weight
+  124   4        14478016640    128 Q8_0   [10240, 4]                      43520 dense_other     blk.4.hc_attn_inject.weight
+  125   4        14478060160   2688 F32    [10240]                         40960 dense_other     blk.4.hc_attn_norm.weight
+  126   4        14478101120   2688 Q8_0   [320, 10240]                  3481600 dense_other     blk.4.hc_attn_up.weight
+  127   4        14481582720   2688 Q8_0   [10240, 320]                  3481600 dense_other     blk.4.hc_ffn_down.weight
+  128   4        14485064320   2688 Q8_0   [10240, 4]                      43520 dense_other     blk.4.hc_ffn_inject.weight
+  129   4        14485107840   1152 F32    [10240]                         40960 dense_other     blk.4.hc_ffn_norm.weight
+  130   4        14485148800   1152 Q8_0   [320, 10240]                  3481600 dense_other     blk.4.hc_ffn_up.weight
+  131   4        14488630400   1152 F32    [48]                              192 dense_other     blk.4.ssm_a
+  132   4        14488630592   1344 Q8_0   [2560, 48]                     130560 dense_other     blk.4.ssm_alpha.weight
+  133   4        14488761152    832 Q8_0   [2560, 48]                     130560 dense_other     blk.4.ssm_beta.weight
+  134   4        14488891712    320 F32    [4, 10240]                     163840 dense_other     blk.4.ssm_conv1d.weight
+  135   4        14489055552    320 F32    [48]                              192 dense_other     blk.4.ssm_dt.bias
+  136   4        14489055744    512 F32    [128]                             512 dense_other     blk.4.ssm_norm.weight
+  137   4        14489056256   1024 Q8_0   [6144, 2560]                 16711680 dense_other     blk.4.ssm_out.weight
+  138   4        14505767936   1024 Q8_0   [2560, 6144]                 16711680 dense_other     blk.5.attn_gate.weight
+  139   4        14522479616   1024 Q8_0   [2560, 10240]                27852800 dense_other     blk.5.attn_qkv.weight
+  140   4        14550332416   1024 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.5.ffn_down_exps.weight
+  141   4        15441622016   1024 Q8_0   [640, 2560]                   1740800 shared_expert   blk.5.ffn_down_shexp.weight
+  142   4        15443362816   1024 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.5.ffn_gate_exps.weight
+  143   4        16334652416   1024 F32    [2560, 512]                   5242880 dense_other     blk.5.ffn_gate_inp.weight
+  144   4        16339895296   1024 F32    [2560]                          10240 shared_expert   blk.5.ffn_gate_inp_shexp.weight
+  145   4        16339905536   3072 Q8_0   [2560, 640]                   1740800 shared_expert   blk.5.ffn_gate_shexp.weight
+  146   4        16341646336   3072 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.5.ffn_up_exps.weight
+  147   4        17232935936   3072 Q8_0   [2560, 640]                   1740800 shared_expert   blk.5.ffn_up_shexp.weight
+  148   4        17234676736   3072 Q8_0   [10240, 320]                  3481600 dense_other     blk.5.hc_attn_down.weight
+  149   4        17238158336   3072 Q8_0   [10240, 4]                      43520 dense_other     blk.5.hc_attn_inject.weight
+  150   4        17238201856   1536 F32    [10240]                         40960 dense_other     blk.5.hc_attn_norm.weight
+  151   4        17238242816   1536 Q8_0   [320, 10240]                  3481600 dense_other     blk.5.hc_attn_up.weight
+  152   4        17241724416   1536 Q8_0   [10240, 320]                  3481600 dense_other     blk.5.hc_ffn_down.weight
+  153   4        17245206016   1536 Q8_0   [10240, 4]                      43520 dense_other     blk.5.hc_ffn_inject.weight
+  154   4        17245249536      0 F32    [10240]                         40960 dense_other     blk.5.hc_ffn_norm.weight
+  155   4        17245290496      0 Q8_0   [320, 10240]                  3481600 dense_other     blk.5.hc_ffn_up.weight
+  156   4        17248772096      0 F32    [48]                              192 dense_other     blk.5.ssm_a
+  157   4        17248772288    192 Q8_0   [2560, 48]                     130560 dense_other     blk.5.ssm_alpha.weight
+  158   4        17248902848   3776 Q8_0   [2560, 48]                     130560 dense_other     blk.5.ssm_beta.weight
+  159   4        17249033408   3264 F32    [4, 10240]                     163840 dense_other     blk.5.ssm_conv1d.weight
+  160   4        17249197248   3264 F32    [48]                              192 dense_other     blk.5.ssm_dt.bias
+  161   4        17249197440   3456 F32    [128]                             512 dense_other     blk.5.ssm_norm.weight
+  162   4        17249197952   3968 Q8_0   [6144, 2560]                 16711680 dense_other     blk.5.ssm_out.weight
+  163   4        17265909632   3968 Q8_0   [2560, 6144]                 16711680 dense_other     blk.6.attn_gate.weight
+  164   4        17282621312   3968 Q8_0   [2560, 10240]                27852800 dense_other     blk.6.attn_qkv.weight
+  165   4        17310474112   3968 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.6.ffn_down_exps.weight
+  166   4        18201763712   3968 Q8_0   [640, 2560]                   1740800 shared_expert   blk.6.ffn_down_shexp.weight
+  167   4        18203504512   3968 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.6.ffn_gate_exps.weight
+  168   4        19094794112   3968 F32    [2560, 512]                   5242880 dense_other     blk.6.ffn_gate_inp.weight
+  169   4        19100036992   3968 F32    [2560]                          10240 shared_expert   blk.6.ffn_gate_inp_shexp.weight
+  170   4        19100047232   1920 Q8_0   [2560, 640]                   1740800 shared_expert   blk.6.ffn_gate_shexp.weight
+  171   4        19101788032   1920 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.6.ffn_up_exps.weight
+  172   4        19993077632   1920 Q8_0   [2560, 640]                   1740800 shared_expert   blk.6.ffn_up_shexp.weight
+  173   4        19994818432   1920 Q8_0   [10240, 320]                  3481600 dense_other     blk.6.hc_attn_down.weight
+  174   4        19998300032   1920 Q8_0   [10240, 4]                      43520 dense_other     blk.6.hc_attn_inject.weight
+  175   4        19998343552    384 F32    [10240]                         40960 dense_other     blk.6.hc_attn_norm.weight
+  176   4        19998384512    384 Q8_0   [320, 10240]                  3481600 dense_other     blk.6.hc_attn_up.weight
+  177   4        20001866112    384 Q8_0   [10240, 320]                  3481600 dense_other     blk.6.hc_ffn_down.weight
+  178   4        20005347712    384 Q8_0   [10240, 4]                      43520 dense_other     blk.6.hc_ffn_inject.weight
+  179   4        20005391232   2944 F32    [10240]                         40960 dense_other     blk.6.hc_ffn_norm.weight
+  180   4        20005432192   2944 Q8_0   [320, 10240]                  3481600 dense_other     blk.6.hc_ffn_up.weight
+  181   4        20008913792   2944 F32    [48]                              192 dense_other     blk.6.ssm_a
+  182   4        20008913984   3136 Q8_0   [2560, 48]                     130560 dense_other     blk.6.ssm_alpha.weight
+  183   4        20009044544   2624 Q8_0   [2560, 48]                     130560 dense_other     blk.6.ssm_beta.weight
+  184   4        20009175104   2112 F32    [4, 10240]                     163840 dense_other     blk.6.ssm_conv1d.weight
+  185   4        20009338944   2112 F32    [48]                              192 dense_other     blk.6.ssm_dt.bias
+  186   4        20009339136   2304 F32    [128]                             512 dense_other     blk.6.ssm_norm.weight
+  187   4        20009339648   2816 Q8_0   [6144, 2560]                 16711680 dense_other     blk.6.ssm_out.weight
+  188   4        20026051328   2816 Q8_0   [2560, 512]                   1392640 dense_other     blk.7.attn_k.weight
+  189   4        20027443968   2816 F32    [256]                            1024 dense_other     blk.7.attn_k_norm.weight
+  190   4        20027444992   3840 Q8_0   [6144, 2560]                 16711680 dense_other     blk.7.attn_output.weight
+  191   4        20044156672   3840 Q8_0   [2560, 12288]                33423360 dense_other     blk.7.attn_q.weight
+  192   4        20077580032   3840 F32    [256]                            1024 dense_other     blk.7.attn_q_norm.weight
+  193   4        20077581056    768 Q8_0   [2560, 512]                   1392640 dense_other     blk.7.attn_v.weight
+  194   4        20078973696    768 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.7.ffn_down_exps.weight
+  195   4        20970263296    768 Q8_0   [640, 2560]                   1740800 shared_expert   blk.7.ffn_down_shexp.weight
+  196   4        20972004096    768 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.7.ffn_gate_exps.weight
+  197   4        21863293696    768 F32    [2560, 512]                   5242880 dense_other     blk.7.ffn_gate_inp.weight
+  198   4        21868536576    768 F32    [2560]                          10240 shared_expert   blk.7.ffn_gate_inp_shexp.weight
+  199   4        21868546816   2816 Q8_0   [2560, 640]                   1740800 shared_expert   blk.7.ffn_gate_shexp.weight
+  200   4        21870287616   2816 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.7.ffn_up_exps.weight
+  201   4        22761577216   2816 Q8_0   [2560, 640]                   1740800 shared_expert   blk.7.ffn_up_shexp.weight
+  202   4        22763318016   2816 Q8_0   [10240, 320]                  3481600 dense_other     blk.7.hc_attn_down.weight
+  203   4        22766799616   2816 Q8_0   [10240, 4]                      43520 dense_other     blk.7.hc_attn_inject.weight
+  204   4        22766843136   1280 F32    [10240]                         40960 dense_other     blk.7.hc_attn_norm.weight
+  205   4        22766884096   1280 Q8_0   [320, 10240]                  3481600 dense_other     blk.7.hc_attn_up.weight
+  206   4        22770365696   1280 Q8_0   [10240, 320]                  3481600 dense_other     blk.7.hc_ffn_down.weight
+  207   4        22773847296   1280 Q8_0   [10240, 4]                      43520 dense_other     blk.7.hc_ffn_inject.weight
+  208   4        22773890816   3840 F32    [10240]                         40960 dense_other     blk.7.hc_ffn_norm.weight
+  209   4        22773931776   3840 Q8_0   [320, 10240]                  3481600 dense_other     blk.7.hc_ffn_up.weight
+  210   4        22777413376   3840 F32    [128]                             512 dense_other     blk.7.indexer.k_norm.weight
+  211   4        22777413888    256 BF16   [2560, 128]                    655360 dense_other     blk.7.indexer.k_proj.weight
+  212   4        22778069248    256 F32    [128]                             512 dense_other     blk.7.indexer.q_norm.weight
+  213   4        22778069760    768 BF16   [2560, 512]                   2621440 dense_other     blk.7.indexer.q_proj.weight
+  214   4        22780691200    768 Q8_0   [2560, 6144]                 16711680 dense_other     blk.8.attn_gate.weight
+  215   4        22797402880    768 Q8_0   [2560, 10240]                27852800 dense_other     blk.8.attn_qkv.weight
+  216   4        22825255680    768 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.8.ffn_down_exps.weight
+  217   4        23716545280    768 Q8_0   [640, 2560]                   1740800 shared_expert   blk.8.ffn_down_shexp.weight
+  218   4        23718286080    768 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.8.ffn_gate_exps.weight
+  219   4        24609575680    768 F32    [2560, 512]                   5242880 dense_other     blk.8.ffn_gate_inp.weight
+  220   4        24614818560    768 F32    [2560]                          10240 shared_expert   blk.8.ffn_gate_inp_shexp.weight
+  221   4        24614828800   2816 Q8_0   [2560, 640]                   1740800 shared_expert   blk.8.ffn_gate_shexp.weight
+  222   4        24616569600   2816 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.8.ffn_up_exps.weight
+  223   4        25507859200   2816 Q8_0   [2560, 640]                   1740800 shared_expert   blk.8.ffn_up_shexp.weight
+  224   4        25509600000   2816 Q8_0   [10240, 320]                  3481600 dense_other     blk.8.hc_attn_down.weight
+  225   4        25513081600   2816 Q8_0   [10240, 4]                      43520 dense_other     blk.8.hc_attn_inject.weight
+  226   4        25513125120   1280 F32    [10240]                         40960 dense_other     blk.8.hc_attn_norm.weight
+  227   4        25513166080   1280 Q8_0   [320, 10240]                  3481600 dense_other     blk.8.hc_attn_up.weight
+  228   4        25516647680   1280 Q8_0   [10240, 320]                  3481600 dense_other     blk.8.hc_ffn_down.weight
+  229   4        25520129280   1280 Q8_0   [10240, 4]                      43520 dense_other     blk.8.hc_ffn_inject.weight
+  230   4        25520172800   3840 F32    [10240]                         40960 dense_other     blk.8.hc_ffn_norm.weight
+  231   4        25520213760   3840 Q8_0   [320, 10240]                  3481600 dense_other     blk.8.hc_ffn_up.weight
+  232   4        25523695360   3840 F32    [48]                              192 dense_other     blk.8.ssm_a
+  233   4        25523695552   4032 Q8_0   [2560, 48]                     130560 dense_other     blk.8.ssm_alpha.weight
+  234   4        25523826112   3520 Q8_0   [2560, 48]                     130560 dense_other     blk.8.ssm_beta.weight
+  235   4        25523956672   3008 F32    [4, 10240]                     163840 dense_other     blk.8.ssm_conv1d.weight
+  236   4        25524120512   3008 F32    [48]                              192 dense_other     blk.8.ssm_dt.bias
+  237   4        25524120704   3200 F32    [128]                             512 dense_other     blk.8.ssm_norm.weight
+  238   4        25524121216   3712 Q8_0   [6144, 2560]                 16711680 dense_other     blk.8.ssm_out.weight
+  239   4        25540832896   3712 Q8_0   [2560, 6144]                 16711680 dense_other     blk.9.attn_gate.weight
+  240   4        25557544576   3712 Q8_0   [2560, 10240]                27852800 dense_other     blk.9.attn_qkv.weight
+  241   4        25585397376   3712 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.9.ffn_down_exps.weight
+  242   4        26476686976   3712 Q8_0   [640, 2560]                   1740800 shared_expert   blk.9.ffn_down_shexp.weight
+  243   4        26478427776   3712 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.9.ffn_gate_exps.weight
+  244   4        27369717376   3712 F32    [2560, 512]                   5242880 dense_other     blk.9.ffn_gate_inp.weight
+  245   4        27374960256   3712 F32    [2560]                          10240 shared_expert   blk.9.ffn_gate_inp_shexp.weight
+  246   4        27374970496   1664 Q8_0   [2560, 640]                   1740800 shared_expert   blk.9.ffn_gate_shexp.weight
+  247   4        27376711296   1664 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.9.ffn_up_exps.weight
+  248   4        28268000896   1664 Q8_0   [2560, 640]                   1740800 shared_expert   blk.9.ffn_up_shexp.weight
+  249   4        28269741696   1664 Q8_0   [10240, 320]                  3481600 dense_other     blk.9.hc_attn_down.weight
+  250   4        28273223296   1664 Q8_0   [10240, 4]                      43520 dense_other     blk.9.hc_attn_inject.weight
+  251   4        28273266816    128 F32    [10240]                         40960 dense_other     blk.9.hc_attn_norm.weight
+  252   4        28273307776    128 Q8_0   [320, 10240]                  3481600 dense_other     blk.9.hc_attn_up.weight
+  253   4        28276789376    128 Q8_0   [10240, 320]                  3481600 dense_other     blk.9.hc_ffn_down.weight
+  254   4        28280270976    128 Q8_0   [10240, 4]                      43520 dense_other     blk.9.hc_ffn_inject.weight
+  255   4        28280314496   2688 F32    [10240]                         40960 dense_other     blk.9.hc_ffn_norm.weight
+  256   4        28280355456   2688 Q8_0   [320, 10240]                  3481600 dense_other     blk.9.hc_ffn_up.weight
+  257   4        28283837056   2688 F32    [48]                              192 dense_other     blk.9.ssm_a
+  258   4        28283837248   2880 Q8_0   [2560, 48]                     130560 dense_other     blk.9.ssm_alpha.weight
+  259   4        28283967808   2368 Q8_0   [2560, 48]                     130560 dense_other     blk.9.ssm_beta.weight
+  260   4        28284098368   1856 F32    [4, 10240]                     163840 dense_other     blk.9.ssm_conv1d.weight
+  261   4        28284262208   1856 F32    [48]                              192 dense_other     blk.9.ssm_dt.bias
+  262   4        28284262400   2048 F32    [128]                             512 dense_other     blk.9.ssm_norm.weight
+  263   4        28284262912   2560 Q8_0   [6144, 2560]                 16711680 dense_other     blk.9.ssm_out.weight
+  264   4        28300974592   2560 Q8_0   [2560, 6144]                 16711680 dense_other     blk.10.attn_gate.weight
+  265   4        28317686272   2560 Q8_0   [2560, 10240]                27852800 dense_other     blk.10.attn_qkv.weight
+  266   4        28345539072   2560 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.10.ffn_down_exps.weight
+  267   4        29236828672   2560 Q8_0   [640, 2560]                   1740800 shared_expert   blk.10.ffn_down_shexp.weight
+  268   4        29238569472   2560 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.10.ffn_gate_exps.weight
+  269   4        30129859072   2560 F32    [2560, 512]                   5242880 dense_other     blk.10.ffn_gate_inp.weight
+  270   4        30135101952   2560 F32    [2560]                          10240 shared_expert   blk.10.ffn_gate_inp_shexp.weight
+  271   4        30135112192    512 Q8_0   [2560, 640]                   1740800 shared_expert   blk.10.ffn_gate_shexp.weight
+  272   4        30136852992    512 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.10.ffn_up_exps.weight
+  273   4        31028142592    512 Q8_0   [2560, 640]                   1740800 shared_expert   blk.10.ffn_up_shexp.weight
+  274   4        31029883392    512 Q8_0   [10240, 320]                  3481600 dense_other     blk.10.hc_attn_down.weight
+  275   4        31033364992    512 Q8_0   [10240, 4]                      43520 dense_other     blk.10.hc_attn_inject.weight
+  276   4        31033408512   3072 F32    [10240]                         40960 dense_other     blk.10.hc_attn_norm.weight
+  277   4        31033449472   3072 Q8_0   [320, 10240]                  3481600 dense_other     blk.10.hc_attn_up.weight
+  278   4        31036931072   3072 Q8_0   [10240, 320]                  3481600 dense_other     blk.10.hc_ffn_down.weight
+  279   4        31040412672   3072 Q8_0   [10240, 4]                      43520 dense_other     blk.10.hc_ffn_inject.weight
+  280   4        31040456192   1536 F32    [10240]                         40960 dense_other     blk.10.hc_ffn_norm.weight
+  281   4        31040497152   1536 Q8_0   [320, 10240]                  3481600 dense_other     blk.10.hc_ffn_up.weight
+  282   4        31043978752   1536 F32    [48]                              192 dense_other     blk.10.ssm_a
+  283   4        31043978944   1728 Q8_0   [2560, 48]                     130560 dense_other     blk.10.ssm_alpha.weight
+  284   4        31044109504   1216 Q8_0   [2560, 48]                     130560 dense_other     blk.10.ssm_beta.weight
+  285   4        31044240064    704 F32    [4, 10240]                     163840 dense_other     blk.10.ssm_conv1d.weight
+  286   4        31044403904    704 F32    [48]                              192 dense_other     blk.10.ssm_dt.bias
+  287   4        31044404096    896 F32    [128]                             512 dense_other     blk.10.ssm_norm.weight
+  288   4        31044404608   1408 Q8_0   [6144, 2560]                 16711680 dense_other     blk.10.ssm_out.weight
+  289   4        31061116288   1408 Q8_0   [2560, 512]                   1392640 dense_other     blk.11.attn_k.weight
+  290   4        31062508928   1408 F32    [256]                            1024 dense_other     blk.11.attn_k_norm.weight
+  291   4        31062509952   2432 Q8_0   [6144, 2560]                 16711680 dense_other     blk.11.attn_output.weight
+  292   4        31079221632   2432 Q8_0   [2560, 12288]                33423360 dense_other     blk.11.attn_q.weight
+  293   4        31112644992   2432 F32    [256]                            1024 dense_other     blk.11.attn_q_norm.weight
+  294   4        31112646016   3456 Q8_0   [2560, 512]                   1392640 dense_other     blk.11.attn_v.weight
+  295   4        31114038656   3456 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.11.ffn_down_exps.weight
+  296   4        32005328256   3456 Q8_0   [640, 2560]                   1740800 shared_expert   blk.11.ffn_down_shexp.weight
+  297   4        32007069056   3456 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.11.ffn_gate_exps.weight
+  298   4        32898358656   3456 F32    [2560, 512]                   5242880 dense_other     blk.11.ffn_gate_inp.weight
+  299   4        32903601536   3456 F32    [2560]                          10240 shared_expert   blk.11.ffn_gate_inp_shexp.weight
+  300   4        32903611776   1408 Q8_0   [2560, 640]                   1740800 shared_expert   blk.11.ffn_gate_shexp.weight
+  301   4        32905352576   1408 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.11.ffn_up_exps.weight
+  302   4        33796642176   1408 Q8_0   [2560, 640]                   1740800 shared_expert   blk.11.ffn_up_shexp.weight
+  303   4        33798382976   1408 Q8_0   [10240, 320]                  3481600 dense_other     blk.11.hc_attn_down.weight
+  304   4        33801864576   1408 Q8_0   [10240, 4]                      43520 dense_other     blk.11.hc_attn_inject.weight
+  305   4        33801908096   3968 F32    [10240]                         40960 dense_other     blk.11.hc_attn_norm.weight
+  306   4        33801949056   3968 Q8_0   [320, 10240]                  3481600 dense_other     blk.11.hc_attn_up.weight
+  307   4        33805430656   3968 Q8_0   [10240, 320]                  3481600 dense_other     blk.11.hc_ffn_down.weight
+  308   4        33808912256   3968 Q8_0   [10240, 4]                      43520 dense_other     blk.11.hc_ffn_inject.weight
+  309   4        33808955776   2432 F32    [10240]                         40960 dense_other     blk.11.hc_ffn_norm.weight
+  310   4        33808996736   2432 Q8_0   [320, 10240]                  3481600 dense_other     blk.11.hc_ffn_up.weight
+  311   4        33812478336   2432 F32    [128]                             512 dense_other     blk.11.indexer.k_norm.weight
+  312   4        33812478848   2944 BF16   [2560, 128]                    655360 dense_other     blk.11.indexer.k_proj.weight
+  313   4        33813134208   2944 F32    [128]                             512 dense_other     blk.11.indexer.q_norm.weight
+  314   4        33813134720   3456 BF16   [2560, 512]                   2621440 dense_other     blk.11.indexer.q_proj.weight
+  315   4        33815756160   3456 Q8_0   [2560, 6144]                 16711680 dense_other     blk.12.attn_gate.weight
+  316   4        33832467840   3456 Q8_0   [2560, 10240]                27852800 dense_other     blk.12.attn_qkv.weight
+  317   4        33860320640   3456 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.12.ffn_down_exps.weight
+  318   4        34751610240   3456 Q8_0   [640, 2560]                   1740800 shared_expert   blk.12.ffn_down_shexp.weight
+  319   4        34753351040   3456 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.12.ffn_gate_exps.weight
+  320   4        35644640640   3456 F32    [2560, 512]                   5242880 dense_other     blk.12.ffn_gate_inp.weight
+  321   4        35649883520   3456 F32    [2560]                          10240 shared_expert   blk.12.ffn_gate_inp_shexp.weight
+  322   4        35649893760   1408 Q8_0   [2560, 640]                   1740800 shared_expert   blk.12.ffn_gate_shexp.weight
+  323   4        35651634560   1408 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.12.ffn_up_exps.weight
+  324   4        36542924160   1408 Q8_0   [2560, 640]                   1740800 shared_expert   blk.12.ffn_up_shexp.weight
+  325   4        36544664960   1408 Q8_0   [10240, 320]                  3481600 dense_other     blk.12.hc_attn_down.weight
+  326   4        36548146560   1408 Q8_0   [10240, 4]                      43520 dense_other     blk.12.hc_attn_inject.weight
+  327   4        36548190080   3968 F32    [10240]                         40960 dense_other     blk.12.hc_attn_norm.weight
+  328   4        36548231040   3968 Q8_0   [320, 10240]                  3481600 dense_other     blk.12.hc_attn_up.weight
+  329   4        36551712640   3968 Q8_0   [10240, 320]                  3481600 dense_other     blk.12.hc_ffn_down.weight
+  330   4        36555194240   3968 Q8_0   [10240, 4]                      43520 dense_other     blk.12.hc_ffn_inject.weight
+  331   4        36555237760   2432 F32    [10240]                         40960 dense_other     blk.12.hc_ffn_norm.weight
+  332   4        36555278720   2432 Q8_0   [320, 10240]                  3481600 dense_other     blk.12.hc_ffn_up.weight
+  333   4        36558760320   2432 F32    [48]                              192 dense_other     blk.12.ssm_a
+  334   4        36558760512   2624 Q8_0   [2560, 48]                     130560 dense_other     blk.12.ssm_alpha.weight
+  335   4        36558891072   2112 Q8_0   [2560, 48]                     130560 dense_other     blk.12.ssm_beta.weight
+  336   4        36559021632   1600 F32    [4, 10240]                     163840 dense_other     blk.12.ssm_conv1d.weight
+  337   4        36559185472   1600 F32    [48]                              192 dense_other     blk.12.ssm_dt.bias
+  338   4        36559185664   1792 F32    [128]                             512 dense_other     blk.12.ssm_norm.weight
+  339   4        36559186176   2304 Q8_0   [6144, 2560]                 16711680 dense_other     blk.12.ssm_out.weight
+  340   4        36575897856   2304 Q8_0   [2560, 6144]                 16711680 dense_other     blk.13.attn_gate.weight
+  341   4        36592609536   2304 Q8_0   [2560, 10240]                27852800 dense_other     blk.13.attn_qkv.weight
+  342   4        36620462336   2304 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.13.ffn_down_exps.weight
+  343   4        37511751936   2304 Q8_0   [640, 2560]                   1740800 shared_expert   blk.13.ffn_down_shexp.weight
+  344   4        37513492736   2304 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.13.ffn_gate_exps.weight
+  345   4        38404782336   2304 F32    [2560, 512]                   5242880 dense_other     blk.13.ffn_gate_inp.weight
+  346   4        38410025216   2304 F32    [2560]                          10240 shared_expert   blk.13.ffn_gate_inp_shexp.weight
+  347   4        38410035456    256 Q8_0   [2560, 640]                   1740800 shared_expert   blk.13.ffn_gate_shexp.weight
+  348   4        38411776256    256 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.13.ffn_up_exps.weight
+  349   4        39303065856    256 Q8_0   [2560, 640]                   1740800 shared_expert   blk.13.ffn_up_shexp.weight
+  350   4        39304806656    256 Q8_0   [10240, 320]                  3481600 dense_other     blk.13.hc_attn_down.weight
+  351   4        39308288256    256 Q8_0   [10240, 4]                      43520 dense_other     blk.13.hc_attn_inject.weight
+  352   4        39308331776   2816 F32    [10240]                         40960 dense_other     blk.13.hc_attn_norm.weight
+  353   4        39308372736   2816 Q8_0   [320, 10240]                  3481600 dense_other     blk.13.hc_attn_up.weight
+  354   4        39311854336   2816 Q8_0   [10240, 320]                  3481600 dense_other     blk.13.hc_ffn_down.weight
+  355   4        39315335936   2816 Q8_0   [10240, 4]                      43520 dense_other     blk.13.hc_ffn_inject.weight
+  356   4        39315379456   1280 F32    [10240]                         40960 dense_other     blk.13.hc_ffn_norm.weight
+  357   4        39315420416   1280 Q8_0   [320, 10240]                  3481600 dense_other     blk.13.hc_ffn_up.weight
+  358   4        39318902016   1280 F32    [48]                              192 dense_other     blk.13.ssm_a
+  359   4        39318902208   1472 Q8_0   [2560, 48]                     130560 dense_other     blk.13.ssm_alpha.weight
+  360   4        39319032768    960 Q8_0   [2560, 48]                     130560 dense_other     blk.13.ssm_beta.weight
+  361   4        39319163328    448 F32    [4, 10240]                     163840 dense_other     blk.13.ssm_conv1d.weight
+  362   4        39319327168    448 F32    [48]                              192 dense_other     blk.13.ssm_dt.bias
+  363   4        39319327360    640 F32    [128]                             512 dense_other     blk.13.ssm_norm.weight
+  364   4        39319327872   1152 Q8_0   [6144, 2560]                 16711680 dense_other     blk.13.ssm_out.weight
+  365   4        39336039552   1152 Q8_0   [2560, 6144]                 16711680 dense_other     blk.14.attn_gate.weight
+  366   4        39352751232   1152 Q8_0   [2560, 10240]                27852800 dense_other     blk.14.attn_qkv.weight
+  367   4        39380604032   1152 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.14.ffn_down_exps.weight
+  368   4        40271893632   1152 Q8_0   [640, 2560]                   1740800 shared_expert   blk.14.ffn_down_shexp.weight
+  369   4        40273634432   1152 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.14.ffn_gate_exps.weight
+  370   4        41164924032   1152 F32    [2560, 512]                   5242880 dense_other     blk.14.ffn_gate_inp.weight
+  371   4        41170166912   1152 F32    [2560]                          10240 shared_expert   blk.14.ffn_gate_inp_shexp.weight
+  372   4        41170177152   3200 Q8_0   [2560, 640]                   1740800 shared_expert   blk.14.ffn_gate_shexp.weight
+  373   4        41171917952   3200 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.14.ffn_up_exps.weight
+  374   4        42063207552   3200 Q8_0   [2560, 640]                   1740800 shared_expert   blk.14.ffn_up_shexp.weight
+  375   4        42064948352   3200 Q8_0   [10240, 320]                  3481600 dense_other     blk.14.hc_attn_down.weight
+  376   4        42068429952   3200 Q8_0   [10240, 4]                      43520 dense_other     blk.14.hc_attn_inject.weight
+  377   4        42068473472   1664 F32    [10240]                         40960 dense_other     blk.14.hc_attn_norm.weight
+  378   4        42068514432   1664 Q8_0   [320, 10240]                  3481600 dense_other     blk.14.hc_attn_up.weight
+  379   4        42071996032   1664 Q8_0   [10240, 320]                  3481600 dense_other     blk.14.hc_ffn_down.weight
+  380   4        42075477632   1664 Q8_0   [10240, 4]                      43520 dense_other     blk.14.hc_ffn_inject.weight
+  381   4        42075521152    128 F32    [10240]                         40960 dense_other     blk.14.hc_ffn_norm.weight
+  382   4        42075562112    128 Q8_0   [320, 10240]                  3481600 dense_other     blk.14.hc_ffn_up.weight
+  383   4        42079043712    128 F32    [48]                              192 dense_other     blk.14.ssm_a
+  384   4        42079043904    320 Q8_0   [2560, 48]                     130560 dense_other     blk.14.ssm_alpha.weight
+  385   4        42079174464   3904 Q8_0   [2560, 48]                     130560 dense_other     blk.14.ssm_beta.weight
+  386   4        42079305024   3392 F32    [4, 10240]                     163840 dense_other     blk.14.ssm_conv1d.weight
+  387   4        42079468864   3392 F32    [48]                              192 dense_other     blk.14.ssm_dt.bias
+  388   4        42079469056   3584 F32    [128]                             512 dense_other     blk.14.ssm_norm.weight
+  389   4        42079469568      0 Q8_0   [6144, 2560]                 16711680 dense_other     blk.14.ssm_out.weight
+  390   4        42096181248      0 Q8_0   [2560, 512]                   1392640 dense_other     blk.15.attn_k.weight
+  391   4        42097573888      0 F32    [256]                            1024 dense_other     blk.15.attn_k_norm.weight
+  392   4        42097574912   1024 Q8_0   [6144, 2560]                 16711680 dense_other     blk.15.attn_output.weight
+  393   4        42114286592   1024 Q8_0   [2560, 12288]                33423360 dense_other     blk.15.attn_q.weight
+  394   4        42147709952   1024 F32    [256]                            1024 dense_other     blk.15.attn_q_norm.weight
+  395   4        42147710976   2048 Q8_0   [2560, 512]                   1392640 dense_other     blk.15.attn_v.weight
+  396   4        42149103616   2048 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.15.ffn_down_exps.weight
+  397   4        43040393216   2048 Q8_0   [640, 2560]                   1740800 shared_expert   blk.15.ffn_down_shexp.weight
+  398   4        43042134016   2048 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.15.ffn_gate_exps.weight
+  399   4        43933423616   2048 F32    [2560, 512]                   5242880 dense_other     blk.15.ffn_gate_inp.weight
+  400   4        43938666496   2048 F32    [2560]                          10240 shared_expert   blk.15.ffn_gate_inp_shexp.weight
+  401   4        43938676736      0 Q8_0   [2560, 640]                   1740800 shared_expert   blk.15.ffn_gate_shexp.weight
+  402   4        43940417536      0 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.15.ffn_up_exps.weight
+  403   4        44831707136      0 Q8_0   [2560, 640]                   1740800 shared_expert   blk.15.ffn_up_shexp.weight
+  404   4        44833447936      0 Q8_0   [10240, 320]                  3481600 dense_other     blk.15.hc_attn_down.weight
+  405   4        44836929536      0 Q8_0   [10240, 4]                      43520 dense_other     blk.15.hc_attn_inject.weight
+  406   4        44836973056   2560 F32    [10240]                         40960 dense_other     blk.15.hc_attn_norm.weight
+  407   4        44837014016   2560 Q8_0   [320, 10240]                  3481600 dense_other     blk.15.hc_attn_up.weight
+  408   4        44840495616   2560 Q8_0   [10240, 320]                  3481600 dense_other     blk.15.hc_ffn_down.weight
+  409   4        44843977216   2560 Q8_0   [10240, 4]                      43520 dense_other     blk.15.hc_ffn_inject.weight
+  410   4        44844020736   1024 F32    [10240]                         40960 dense_other     blk.15.hc_ffn_norm.weight
+  411   4        44844061696   1024 Q8_0   [320, 10240]                  3481600 dense_other     blk.15.hc_ffn_up.weight
+  412   4        44847543296   1024 F32    [128]                             512 dense_other     blk.15.indexer.k_norm.weight
+  413   4        44847543808   1536 BF16   [2560, 128]                    655360 dense_other     blk.15.indexer.k_proj.weight
+  414   4        44848199168   1536 F32    [128]                             512 dense_other     blk.15.indexer.q_norm.weight
+  415   4        44848199680   2048 BF16   [2560, 512]                   2621440 dense_other     blk.15.indexer.q_proj.weight
+  416   4        44850821120   2048 Q8_0   [2560, 6144]                 16711680 dense_other     blk.16.attn_gate.weight
+  417   4        44867532800   2048 Q8_0   [2560, 10240]                27852800 dense_other     blk.16.attn_qkv.weight
+  418   4        44895385600   2048 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.16.ffn_down_exps.weight
+  419   4        45786675200   2048 Q8_0   [640, 2560]                   1740800 shared_expert   blk.16.ffn_down_shexp.weight
+  420   4        45788416000   2048 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.16.ffn_gate_exps.weight
+  421   4        46679705600   2048 F32    [2560, 512]                   5242880 dense_other     blk.16.ffn_gate_inp.weight
+  422   4        46684948480   2048 F32    [2560]                          10240 shared_expert   blk.16.ffn_gate_inp_shexp.weight
+  423   4        46684958720      0 Q8_0   [2560, 640]                   1740800 shared_expert   blk.16.ffn_gate_shexp.weight
+  424   4        46686699520      0 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.16.ffn_up_exps.weight
+  425   4        47577989120      0 Q8_0   [2560, 640]                   1740800 shared_expert   blk.16.ffn_up_shexp.weight
+  426   4        47579729920      0 Q8_0   [10240, 320]                  3481600 dense_other     blk.16.hc_attn_down.weight
+  427   4        47583211520      0 Q8_0   [10240, 4]                      43520 dense_other     blk.16.hc_attn_inject.weight
+  428   4        47583255040   2560 F32    [10240]                         40960 dense_other     blk.16.hc_attn_norm.weight
+  429   4        47583296000   2560 Q8_0   [320, 10240]                  3481600 dense_other     blk.16.hc_attn_up.weight
+  430   4        47586777600   2560 Q8_0   [10240, 320]                  3481600 dense_other     blk.16.hc_ffn_down.weight
+  431   4        47590259200   2560 Q8_0   [10240, 4]                      43520 dense_other     blk.16.hc_ffn_inject.weight
+  432   4        47590302720   1024 F32    [10240]                         40960 dense_other     blk.16.hc_ffn_norm.weight
+  433   4        47590343680   1024 Q8_0   [320, 10240]                  3481600 dense_other     blk.16.hc_ffn_up.weight
+  434   4        47593825280   1024 F32    [48]                              192 dense_other     blk.16.ssm_a
+  435   4        47593825472   1216 Q8_0   [2560, 48]                     130560 dense_other     blk.16.ssm_alpha.weight
+  436   4        47593956032    704 Q8_0   [2560, 48]                     130560 dense_other     blk.16.ssm_beta.weight
+  437   4        47594086592    192 F32    [4, 10240]                     163840 dense_other     blk.16.ssm_conv1d.weight
+  438   4        47594250432    192 F32    [48]                              192 dense_other     blk.16.ssm_dt.bias
+  439   4        47594250624    384 F32    [128]                             512 dense_other     blk.16.ssm_norm.weight
+  440   4        47594251136    896 Q8_0   [6144, 2560]                 16711680 dense_other     blk.16.ssm_out.weight
+  441   4        47610962816    896 Q8_0   [2560, 6144]                 16711680 dense_other     blk.17.attn_gate.weight
+  442   4        47627674496    896 Q8_0   [2560, 10240]                27852800 dense_other     blk.17.attn_qkv.weight
+  443   4        47655527296    896 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.17.ffn_down_exps.weight
+  444   4        48546816896    896 Q8_0   [640, 2560]                   1740800 shared_expert   blk.17.ffn_down_shexp.weight
+  445   4        48548557696    896 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.17.ffn_gate_exps.weight
+  446   4        49439847296    896 F32    [2560, 512]                   5242880 dense_other     blk.17.ffn_gate_inp.weight
+  447   4        49445090176    896 F32    [2560]                          10240 shared_expert   blk.17.ffn_gate_inp_shexp.weight
+  448   4        49445100416   2944 Q8_0   [2560, 640]                   1740800 shared_expert   blk.17.ffn_gate_shexp.weight
+  449   5              29280    608 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.17.ffn_up_exps.weight
+  450   5          891318880    608 Q8_0   [2560, 640]                   1740800 shared_expert   blk.17.ffn_up_shexp.weight
+  451   5          893059680    608 Q8_0   [10240, 320]                  3481600 dense_other     blk.17.hc_attn_down.weight
+  452   5          896541280    608 Q8_0   [10240, 4]                      43520 dense_other     blk.17.hc_attn_inject.weight
+  453   5          896584800   3168 F32    [10240]                         40960 dense_other     blk.17.hc_attn_norm.weight
+  454   5          896625760   3168 Q8_0   [320, 10240]                  3481600 dense_other     blk.17.hc_attn_up.weight
+  455   5          900107360   3168 Q8_0   [10240, 320]                  3481600 dense_other     blk.17.hc_ffn_down.weight
+  456   5          903588960   3168 Q8_0   [10240, 4]                      43520 dense_other     blk.17.hc_ffn_inject.weight
+  457   5          903632480   1632 F32    [10240]                         40960 dense_other     blk.17.hc_ffn_norm.weight
+  458   5          903673440   1632 Q8_0   [320, 10240]                  3481600 dense_other     blk.17.hc_ffn_up.weight
+  459   5          907155040   1632 F32    [48]                              192 dense_other     blk.17.ssm_a
+  460   5          907155232   1824 Q8_0   [2560, 48]                     130560 dense_other     blk.17.ssm_alpha.weight
+  461   5          907285792   1312 Q8_0   [2560, 48]                     130560 dense_other     blk.17.ssm_beta.weight
+  462   5          907416352    800 F32    [4, 10240]                     163840 dense_other     blk.17.ssm_conv1d.weight
+  463   5          907580192    800 F32    [48]                              192 dense_other     blk.17.ssm_dt.bias
+  464   5          907580384    992 F32    [128]                             512 dense_other     blk.17.ssm_norm.weight
+  465   5          907580896   1504 Q8_0   [6144, 2560]                 16711680 dense_other     blk.17.ssm_out.weight
+  466   5          924292576   1504 Q8_0   [2560, 6144]                 16711680 dense_other     blk.18.attn_gate.weight
+  467   5          941004256   1504 Q8_0   [2560, 10240]                27852800 dense_other     blk.18.attn_qkv.weight
+  468   5          968857056   1504 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.18.ffn_down_exps.weight
+  469   5         1860146656   1504 Q8_0   [640, 2560]                   1740800 shared_expert   blk.18.ffn_down_shexp.weight
+  470   5         1861887456   1504 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.18.ffn_gate_exps.weight
+  471   5         2753177056   1504 F32    [2560, 512]                   5242880 dense_other     blk.18.ffn_gate_inp.weight
+  472   5         2758419936   1504 F32    [2560]                          10240 shared_expert   blk.18.ffn_gate_inp_shexp.weight
+  473   5         2758430176   3552 Q8_0   [2560, 640]                   1740800 shared_expert   blk.18.ffn_gate_shexp.weight
+  474   5         2760170976   3552 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.18.ffn_up_exps.weight
+  475   5         3651460576   3552 Q8_0   [2560, 640]                   1740800 shared_expert   blk.18.ffn_up_shexp.weight
+  476   5         3653201376   3552 Q8_0   [10240, 320]                  3481600 dense_other     blk.18.hc_attn_down.weight
+  477   5         3656682976   3552 Q8_0   [10240, 4]                      43520 dense_other     blk.18.hc_attn_inject.weight
+  478   5         3656726496   2016 F32    [10240]                         40960 dense_other     blk.18.hc_attn_norm.weight
+  479   5         3656767456   2016 Q8_0   [320, 10240]                  3481600 dense_other     blk.18.hc_attn_up.weight
+  480   5         3660249056   2016 Q8_0   [10240, 320]                  3481600 dense_other     blk.18.hc_ffn_down.weight
+  481   5         3663730656   2016 Q8_0   [10240, 4]                      43520 dense_other     blk.18.hc_ffn_inject.weight
+  482   5         3663774176    480 F32    [10240]                         40960 dense_other     blk.18.hc_ffn_norm.weight
+  483   5         3663815136    480 Q8_0   [320, 10240]                  3481600 dense_other     blk.18.hc_ffn_up.weight
+  484   5         3667296736    480 F32    [48]                              192 dense_other     blk.18.ssm_a
+  485   5         3667296928    672 Q8_0   [2560, 48]                     130560 dense_other     blk.18.ssm_alpha.weight
+  486   5         3667427488    160 Q8_0   [2560, 48]                     130560 dense_other     blk.18.ssm_beta.weight
+  487   5         3667558048   3744 F32    [4, 10240]                     163840 dense_other     blk.18.ssm_conv1d.weight
+  488   5         3667721888   3744 F32    [48]                              192 dense_other     blk.18.ssm_dt.bias
+  489   5         3667722080   3936 F32    [128]                             512 dense_other     blk.18.ssm_norm.weight
+  490   5         3667722592    352 Q8_0   [6144, 2560]                 16711680 dense_other     blk.18.ssm_out.weight
+  491   5         3684434272    352 Q8_0   [2560, 512]                   1392640 dense_other     blk.19.attn_k.weight
+  492   5         3685826912    352 F32    [256]                            1024 dense_other     blk.19.attn_k_norm.weight
+  493   5         3685827936   1376 Q8_0   [6144, 2560]                 16711680 dense_other     blk.19.attn_output.weight
+  494   5         3702539616   1376 Q8_0   [2560, 12288]                33423360 dense_other     blk.19.attn_q.weight
+  495   5         3735962976   1376 F32    [256]                            1024 dense_other     blk.19.attn_q_norm.weight
+  496   5         3735964000   2400 Q8_0   [2560, 512]                   1392640 dense_other     blk.19.attn_v.weight
+  497   5         3737356640   2400 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.19.ffn_down_exps.weight
+  498   5         4628646240   2400 Q8_0   [640, 2560]                   1740800 shared_expert   blk.19.ffn_down_shexp.weight
+  499   5         4630387040   2400 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.19.ffn_gate_exps.weight
+  500   5         5521676640   2400 F32    [2560, 512]                   5242880 dense_other     blk.19.ffn_gate_inp.weight
+  501   5         5526919520   2400 F32    [2560]                          10240 shared_expert   blk.19.ffn_gate_inp_shexp.weight
+  502   5         5526929760    352 Q8_0   [2560, 640]                   1740800 shared_expert   blk.19.ffn_gate_shexp.weight
+  503   5         5528670560    352 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.19.ffn_up_exps.weight
+  504   5         6419960160    352 Q8_0   [2560, 640]                   1740800 shared_expert   blk.19.ffn_up_shexp.weight
+  505   5         6421700960    352 Q8_0   [10240, 320]                  3481600 dense_other     blk.19.hc_attn_down.weight
+  506   5         6425182560    352 Q8_0   [10240, 4]                      43520 dense_other     blk.19.hc_attn_inject.weight
+  507   5         6425226080   2912 F32    [10240]                         40960 dense_other     blk.19.hc_attn_norm.weight
+  508   5         6425267040   2912 Q8_0   [320, 10240]                  3481600 dense_other     blk.19.hc_attn_up.weight
+  509   5         6428748640   2912 Q8_0   [10240, 320]                  3481600 dense_other     blk.19.hc_ffn_down.weight
+  510   5         6432230240   2912 Q8_0   [10240, 4]                      43520 dense_other     blk.19.hc_ffn_inject.weight
+  511   5         6432273760   1376 F32    [10240]                         40960 dense_other     blk.19.hc_ffn_norm.weight
+  512   5         6432314720   1376 Q8_0   [320, 10240]                  3481600 dense_other     blk.19.hc_ffn_up.weight
+  513   5         6435796320   1376 F32    [128]                             512 dense_other     blk.19.indexer.k_norm.weight
+  514   5         6435796832   1888 BF16   [2560, 128]                    655360 dense_other     blk.19.indexer.k_proj.weight
+  515   5         6436452192   1888 F32    [128]                             512 dense_other     blk.19.indexer.q_norm.weight
+  516   5         6436452704   2400 BF16   [2560, 512]                   2621440 dense_other     blk.19.indexer.q_proj.weight
+  517   5         6439074144   2400 Q8_0   [2560, 6144]                 16711680 dense_other     blk.20.attn_gate.weight
+  518   5         6455785824   2400 Q8_0   [2560, 10240]                27852800 dense_other     blk.20.attn_qkv.weight
+  519   5         6483638624   2400 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.20.ffn_down_exps.weight
+  520   5         7374928224   2400 Q8_0   [640, 2560]                   1740800 shared_expert   blk.20.ffn_down_shexp.weight
+  521   5         7376669024   2400 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.20.ffn_gate_exps.weight
+  522   5         8267958624   2400 F32    [2560, 512]                   5242880 dense_other     blk.20.ffn_gate_inp.weight
+  523   5         8273201504   2400 F32    [2560]                          10240 shared_expert   blk.20.ffn_gate_inp_shexp.weight
+  524   5         8273211744    352 Q8_0   [2560, 640]                   1740800 shared_expert   blk.20.ffn_gate_shexp.weight
+  525   5         8274952544    352 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.20.ffn_up_exps.weight
+  526   5         9166242144    352 Q8_0   [2560, 640]                   1740800 shared_expert   blk.20.ffn_up_shexp.weight
+  527   5         9167982944    352 Q8_0   [10240, 320]                  3481600 dense_other     blk.20.hc_attn_down.weight
+  528   5         9171464544    352 Q8_0   [10240, 4]                      43520 dense_other     blk.20.hc_attn_inject.weight
+  529   5         9171508064   2912 F32    [10240]                         40960 dense_other     blk.20.hc_attn_norm.weight
+  530   5         9171549024   2912 Q8_0   [320, 10240]                  3481600 dense_other     blk.20.hc_attn_up.weight
+  531   5         9175030624   2912 Q8_0   [10240, 320]                  3481600 dense_other     blk.20.hc_ffn_down.weight
+  532   5         9178512224   2912 Q8_0   [10240, 4]                      43520 dense_other     blk.20.hc_ffn_inject.weight
+  533   5         9178555744   1376 F32    [10240]                         40960 dense_other     blk.20.hc_ffn_norm.weight
+  534   5         9178596704   1376 Q8_0   [320, 10240]                  3481600 dense_other     blk.20.hc_ffn_up.weight
+  535   5         9182078304   1376 F32    [48]                              192 dense_other     blk.20.ssm_a
+  536   5         9182078496   1568 Q8_0   [2560, 48]                     130560 dense_other     blk.20.ssm_alpha.weight
+  537   5         9182209056   1056 Q8_0   [2560, 48]                     130560 dense_other     blk.20.ssm_beta.weight
+  538   5         9182339616    544 F32    [4, 10240]                     163840 dense_other     blk.20.ssm_conv1d.weight
+  539   5         9182503456    544 F32    [48]                              192 dense_other     blk.20.ssm_dt.bias
+  540   5         9182503648    736 F32    [128]                             512 dense_other     blk.20.ssm_norm.weight
+  541   5         9182504160   1248 Q8_0   [6144, 2560]                 16711680 dense_other     blk.20.ssm_out.weight
+  542   5         9199215840   1248 Q8_0   [2560, 6144]                 16711680 dense_other     blk.21.attn_gate.weight
+  543   5         9215927520   1248 Q8_0   [2560, 10240]                27852800 dense_other     blk.21.attn_qkv.weight
+  544   5         9243780320   1248 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.21.ffn_down_exps.weight
+  545   5        10135069920   1248 Q8_0   [640, 2560]                   1740800 shared_expert   blk.21.ffn_down_shexp.weight
+  546   5        10136810720   1248 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.21.ffn_gate_exps.weight
+  547   5        11028100320   1248 F32    [2560, 512]                   5242880 dense_other     blk.21.ffn_gate_inp.weight
+  548   5        11033343200   1248 F32    [2560]                          10240 shared_expert   blk.21.ffn_gate_inp_shexp.weight
+  549   5        11033353440   3296 Q8_0   [2560, 640]                   1740800 shared_expert   blk.21.ffn_gate_shexp.weight
+  550   5        11035094240   3296 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.21.ffn_up_exps.weight
+  551   5        11926383840   3296 Q8_0   [2560, 640]                   1740800 shared_expert   blk.21.ffn_up_shexp.weight
+  552   5        11928124640   3296 Q8_0   [10240, 320]                  3481600 dense_other     blk.21.hc_attn_down.weight
+  553   5        11931606240   3296 Q8_0   [10240, 4]                      43520 dense_other     blk.21.hc_attn_inject.weight
+  554   5        11931649760   1760 F32    [10240]                         40960 dense_other     blk.21.hc_attn_norm.weight
+  555   5        11931690720   1760 Q8_0   [320, 10240]                  3481600 dense_other     blk.21.hc_attn_up.weight
+  556   5        11935172320   1760 Q8_0   [10240, 320]                  3481600 dense_other     blk.21.hc_ffn_down.weight
+  557   5        11938653920   1760 Q8_0   [10240, 4]                      43520 dense_other     blk.21.hc_ffn_inject.weight
+  558   5        11938697440    224 F32    [10240]                         40960 dense_other     blk.21.hc_ffn_norm.weight
+  559   5        11938738400    224 Q8_0   [320, 10240]                  3481600 dense_other     blk.21.hc_ffn_up.weight
+  560   5        11942220000    224 F32    [48]                              192 dense_other     blk.21.ssm_a
+  561   5        11942220192    416 Q8_0   [2560, 48]                     130560 dense_other     blk.21.ssm_alpha.weight
+  562   5        11942350752   4000 Q8_0   [2560, 48]                     130560 dense_other     blk.21.ssm_beta.weight
+  563   5        11942481312   3488 F32    [4, 10240]                     163840 dense_other     blk.21.ssm_conv1d.weight
+  564   5        11942645152   3488 F32    [48]                              192 dense_other     blk.21.ssm_dt.bias
+  565   5        11942645344   3680 F32    [128]                             512 dense_other     blk.21.ssm_norm.weight
+  566   5        11942645856     96 Q8_0   [6144, 2560]                 16711680 dense_other     blk.21.ssm_out.weight
+  567   5        11959357536     96 Q8_0   [2560, 6144]                 16711680 dense_other     blk.22.attn_gate.weight
+  568   5        11976069216     96 Q8_0   [2560, 10240]                27852800 dense_other     blk.22.attn_qkv.weight
+  569   5        12003922016     96 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.22.ffn_down_exps.weight
+  570   5        12895211616     96 Q8_0   [640, 2560]                   1740800 shared_expert   blk.22.ffn_down_shexp.weight
+  571   5        12896952416     96 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.22.ffn_gate_exps.weight
+  572   5        13788242016     96 F32    [2560, 512]                   5242880 dense_other     blk.22.ffn_gate_inp.weight
+  573   5        13793484896     96 F32    [2560]                          10240 shared_expert   blk.22.ffn_gate_inp_shexp.weight
+  574   5        13793495136   2144 Q8_0   [2560, 640]                   1740800 shared_expert   blk.22.ffn_gate_shexp.weight
+  575   5        13795235936   2144 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.22.ffn_up_exps.weight
+  576   5        14686525536   2144 Q8_0   [2560, 640]                   1740800 shared_expert   blk.22.ffn_up_shexp.weight
+  577   5        14688266336   2144 Q8_0   [10240, 320]                  3481600 dense_other     blk.22.hc_attn_down.weight
+  578   5        14691747936   2144 Q8_0   [10240, 4]                      43520 dense_other     blk.22.hc_attn_inject.weight
+  579   5        14691791456    608 F32    [10240]                         40960 dense_other     blk.22.hc_attn_norm.weight
+  580   5        14691832416    608 Q8_0   [320, 10240]                  3481600 dense_other     blk.22.hc_attn_up.weight
+  581   5        14695314016    608 Q8_0   [10240, 320]                  3481600 dense_other     blk.22.hc_ffn_down.weight
+  582   5        14698795616    608 Q8_0   [10240, 4]                      43520 dense_other     blk.22.hc_ffn_inject.weight
+  583   5        14698839136   3168 F32    [10240]                         40960 dense_other     blk.22.hc_ffn_norm.weight
+  584   5        14698880096   3168 Q8_0   [320, 10240]                  3481600 dense_other     blk.22.hc_ffn_up.weight
+  585   5        14702361696   3168 F32    [48]                              192 dense_other     blk.22.ssm_a
+  586   5        14702361888   3360 Q8_0   [2560, 48]                     130560 dense_other     blk.22.ssm_alpha.weight
+  587   5        14702492448   2848 Q8_0   [2560, 48]                     130560 dense_other     blk.22.ssm_beta.weight
+  588   5        14702623008   2336 F32    [4, 10240]                     163840 dense_other     blk.22.ssm_conv1d.weight
+  589   5        14702786848   2336 F32    [48]                              192 dense_other     blk.22.ssm_dt.bias
+  590   5        14702787040   2528 F32    [128]                             512 dense_other     blk.22.ssm_norm.weight
+  591   5        14702787552   3040 Q8_0   [6144, 2560]                 16711680 dense_other     blk.22.ssm_out.weight
+  592   5        14719499232   3040 Q8_0   [2560, 512]                   1392640 dense_other     blk.23.attn_k.weight
+  593   5        14720891872   3040 F32    [256]                            1024 dense_other     blk.23.attn_k_norm.weight
+  594   5        14720892896   4064 Q8_0   [6144, 2560]                 16711680 dense_other     blk.23.attn_output.weight
+  595   5        14737604576   4064 Q8_0   [2560, 12288]                33423360 dense_other     blk.23.attn_q.weight
+  596   5        14771027936   4064 F32    [256]                            1024 dense_other     blk.23.attn_q_norm.weight
+  597   5        14771028960    992 Q8_0   [2560, 512]                   1392640 dense_other     blk.23.attn_v.weight
+  598   5        14772421600    992 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.23.ffn_down_exps.weight
+  599   5        15663711200    992 Q8_0   [640, 2560]                   1740800 shared_expert   blk.23.ffn_down_shexp.weight
+  600   5        15665452000    992 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.23.ffn_gate_exps.weight
+  601   5        16556741600    992 F32    [2560, 512]                   5242880 dense_other     blk.23.ffn_gate_inp.weight
+  602   5        16561984480    992 F32    [2560]                          10240 shared_expert   blk.23.ffn_gate_inp_shexp.weight
+  603   5        16561994720   3040 Q8_0   [2560, 640]                   1740800 shared_expert   blk.23.ffn_gate_shexp.weight
+  604   5        16563735520   3040 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.23.ffn_up_exps.weight
+  605   5        17455025120   3040 Q8_0   [2560, 640]                   1740800 shared_expert   blk.23.ffn_up_shexp.weight
+  606   5        17456765920   3040 Q8_0   [10240, 320]                  3481600 dense_other     blk.23.hc_attn_down.weight
+  607   5        17460247520   3040 Q8_0   [10240, 4]                      43520 dense_other     blk.23.hc_attn_inject.weight
+  608   5        17460291040   1504 F32    [10240]                         40960 dense_other     blk.23.hc_attn_norm.weight
+  609   5        17460332000   1504 Q8_0   [320, 10240]                  3481600 dense_other     blk.23.hc_attn_up.weight
+  610   5        17463813600   1504 Q8_0   [10240, 320]                  3481600 dense_other     blk.23.hc_ffn_down.weight
+  611   5        17467295200   1504 Q8_0   [10240, 4]                      43520 dense_other     blk.23.hc_ffn_inject.weight
+  612   5        17467338720   4064 F32    [10240]                         40960 dense_other     blk.23.hc_ffn_norm.weight
+  613   5        17467379680   4064 Q8_0   [320, 10240]                  3481600 dense_other     blk.23.hc_ffn_up.weight
+  614   5        17470861280   4064 F32    [128]                             512 dense_other     blk.23.indexer.k_norm.weight
+  615   5        17470861792    480 BF16   [2560, 128]                    655360 dense_other     blk.23.indexer.k_proj.weight
+  616   5        17471517152    480 F32    [128]                             512 dense_other     blk.23.indexer.q_norm.weight
+  617   5        17471517664    992 BF16   [2560, 512]                   2621440 dense_other     blk.23.indexer.q_proj.weight
+  618   5        17474139104    992 Q8_0   [2560, 6144]                 16711680 dense_other     blk.24.attn_gate.weight
+  619   5        17490850784    992 Q8_0   [2560, 10240]                27852800 dense_other     blk.24.attn_qkv.weight
+  620   5        17518703584    992 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.24.ffn_down_exps.weight
+  621   5        18409993184    992 Q8_0   [640, 2560]                   1740800 shared_expert   blk.24.ffn_down_shexp.weight
+  622   5        18411733984    992 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.24.ffn_gate_exps.weight
+  623   5        19303023584    992 F32    [2560, 512]                   5242880 dense_other     blk.24.ffn_gate_inp.weight
+  624   5        19308266464    992 F32    [2560]                          10240 shared_expert   blk.24.ffn_gate_inp_shexp.weight
+  625   5        19308276704   3040 Q8_0   [2560, 640]                   1740800 shared_expert   blk.24.ffn_gate_shexp.weight
+  626   5        19310017504   3040 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.24.ffn_up_exps.weight
+  627   5        20201307104   3040 Q8_0   [2560, 640]                   1740800 shared_expert   blk.24.ffn_up_shexp.weight
+  628   5        20203047904   3040 Q8_0   [10240, 320]                  3481600 dense_other     blk.24.hc_attn_down.weight
+  629   5        20206529504   3040 Q8_0   [10240, 4]                      43520 dense_other     blk.24.hc_attn_inject.weight
+  630   5        20206573024   1504 F32    [10240]                         40960 dense_other     blk.24.hc_attn_norm.weight
+  631   5        20206613984   1504 Q8_0   [320, 10240]                  3481600 dense_other     blk.24.hc_attn_up.weight
+  632   5        20210095584   1504 Q8_0   [10240, 320]                  3481600 dense_other     blk.24.hc_ffn_down.weight
+  633   5        20213577184   1504 Q8_0   [10240, 4]                      43520 dense_other     blk.24.hc_ffn_inject.weight
+  634   5        20213620704   4064 F32    [10240]                         40960 dense_other     blk.24.hc_ffn_norm.weight
+  635   5        20213661664   4064 Q8_0   [320, 10240]                  3481600 dense_other     blk.24.hc_ffn_up.weight
+  636   5        20217143264   4064 F32    [48]                              192 dense_other     blk.24.ssm_a
+  637   5        20217143456    160 Q8_0   [2560, 48]                     130560 dense_other     blk.24.ssm_alpha.weight
+  638   5        20217274016   3744 Q8_0   [2560, 48]                     130560 dense_other     blk.24.ssm_beta.weight
+  639   5        20217404576   3232 F32    [4, 10240]                     163840 dense_other     blk.24.ssm_conv1d.weight
+  640   5        20217568416   3232 F32    [48]                              192 dense_other     blk.24.ssm_dt.bias
+  641   5        20217568608   3424 F32    [128]                             512 dense_other     blk.24.ssm_norm.weight
+  642   5        20217569120   3936 Q8_0   [6144, 2560]                 16711680 dense_other     blk.24.ssm_out.weight
+  643   5        20234280800   3936 Q8_0   [2560, 6144]                 16711680 dense_other     blk.25.attn_gate.weight
+  644   5        20250992480   3936 Q8_0   [2560, 10240]                27852800 dense_other     blk.25.attn_qkv.weight
+  645   5        20278845280   3936 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.25.ffn_down_exps.weight
+  646   5        21170134880   3936 Q8_0   [640, 2560]                   1740800 shared_expert   blk.25.ffn_down_shexp.weight
+  647   5        21171875680   3936 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.25.ffn_gate_exps.weight
+  648   5        22063165280   3936 F32    [2560, 512]                   5242880 dense_other     blk.25.ffn_gate_inp.weight
+  649   5        22068408160   3936 F32    [2560]                          10240 shared_expert   blk.25.ffn_gate_inp_shexp.weight
+  650   5        22068418400   1888 Q8_0   [2560, 640]                   1740800 shared_expert   blk.25.ffn_gate_shexp.weight
+  651   5        22070159200   1888 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.25.ffn_up_exps.weight
+  652   5        22961448800   1888 Q8_0   [2560, 640]                   1740800 shared_expert   blk.25.ffn_up_shexp.weight
+  653   5        22963189600   1888 Q8_0   [10240, 320]                  3481600 dense_other     blk.25.hc_attn_down.weight
+  654   5        22966671200   1888 Q8_0   [10240, 4]                      43520 dense_other     blk.25.hc_attn_inject.weight
+  655   5        22966714720    352 F32    [10240]                         40960 dense_other     blk.25.hc_attn_norm.weight
+  656   5        22966755680    352 Q8_0   [320, 10240]                  3481600 dense_other     blk.25.hc_attn_up.weight
+  657   5        22970237280    352 Q8_0   [10240, 320]                  3481600 dense_other     blk.25.hc_ffn_down.weight
+  658   5        22973718880    352 Q8_0   [10240, 4]                      43520 dense_other     blk.25.hc_ffn_inject.weight
+  659   5        22973762400   2912 F32    [10240]                         40960 dense_other     blk.25.hc_ffn_norm.weight
+  660   5        22973803360   2912 Q8_0   [320, 10240]                  3481600 dense_other     blk.25.hc_ffn_up.weight
+  661   5        22977284960   2912 F32    [48]                              192 dense_other     blk.25.ssm_a
+  662   5        22977285152   3104 Q8_0   [2560, 48]                     130560 dense_other     blk.25.ssm_alpha.weight
+  663   5        22977415712   2592 Q8_0   [2560, 48]                     130560 dense_other     blk.25.ssm_beta.weight
+  664   5        22977546272   2080 F32    [4, 10240]                     163840 dense_other     blk.25.ssm_conv1d.weight
+  665   5        22977710112   2080 F32    [48]                              192 dense_other     blk.25.ssm_dt.bias
+  666   5        22977710304   2272 F32    [128]                             512 dense_other     blk.25.ssm_norm.weight
+  667   5        22977710816   2784 Q8_0   [6144, 2560]                 16711680 dense_other     blk.25.ssm_out.weight
+  668   5        22994422496   2784 Q8_0   [2560, 6144]                 16711680 dense_other     blk.26.attn_gate.weight
+  669   5        23011134176   2784 Q8_0   [2560, 10240]                27852800 dense_other     blk.26.attn_qkv.weight
+  670   5        23038986976   2784 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.26.ffn_down_exps.weight
+  671   5        23930276576   2784 Q8_0   [640, 2560]                   1740800 shared_expert   blk.26.ffn_down_shexp.weight
+  672   5        23932017376   2784 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.26.ffn_gate_exps.weight
+  673   5        24823306976   2784 F32    [2560, 512]                   5242880 dense_other     blk.26.ffn_gate_inp.weight
+  674   5        24828549856   2784 F32    [2560]                          10240 shared_expert   blk.26.ffn_gate_inp_shexp.weight
+  675   5        24828560096    736 Q8_0   [2560, 640]                   1740800 shared_expert   blk.26.ffn_gate_shexp.weight
+  676   5        24830300896    736 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.26.ffn_up_exps.weight
+  677   5        25721590496    736 Q8_0   [2560, 640]                   1740800 shared_expert   blk.26.ffn_up_shexp.weight
+  678   5        25723331296    736 Q8_0   [10240, 320]                  3481600 dense_other     blk.26.hc_attn_down.weight
+  679   5        25726812896    736 Q8_0   [10240, 4]                      43520 dense_other     blk.26.hc_attn_inject.weight
+  680   5        25726856416   3296 F32    [10240]                         40960 dense_other     blk.26.hc_attn_norm.weight
+  681   5        25726897376   3296 Q8_0   [320, 10240]                  3481600 dense_other     blk.26.hc_attn_up.weight
+  682   5        25730378976   3296 Q8_0   [10240, 320]                  3481600 dense_other     blk.26.hc_ffn_down.weight
+  683   5        25733860576   3296 Q8_0   [10240, 4]                      43520 dense_other     blk.26.hc_ffn_inject.weight
+  684   5        25733904096   1760 F32    [10240]                         40960 dense_other     blk.26.hc_ffn_norm.weight
+  685   5        25733945056   1760 Q8_0   [320, 10240]                  3481600 dense_other     blk.26.hc_ffn_up.weight
+  686   5        25737426656   1760 F32    [48]                              192 dense_other     blk.26.ssm_a
+  687   5        25737426848   1952 Q8_0   [2560, 48]                     130560 dense_other     blk.26.ssm_alpha.weight
+  688   5        25737557408   1440 Q8_0   [2560, 48]                     130560 dense_other     blk.26.ssm_beta.weight
+  689   5        25737687968    928 F32    [4, 10240]                     163840 dense_other     blk.26.ssm_conv1d.weight
+  690   5        25737851808    928 F32    [48]                              192 dense_other     blk.26.ssm_dt.bias
+  691   5        25737852000   1120 F32    [128]                             512 dense_other     blk.26.ssm_norm.weight
+  692   5        25737852512   1632 Q8_0   [6144, 2560]                 16711680 dense_other     blk.26.ssm_out.weight
+  693   5        25754564192   1632 Q8_0   [2560, 512]                   1392640 dense_other     blk.27.attn_k.weight
+  694   5        25755956832   1632 F32    [256]                            1024 dense_other     blk.27.attn_k_norm.weight
+  695   5        25755957856   2656 Q8_0   [6144, 2560]                 16711680 dense_other     blk.27.attn_output.weight
+  696   5        25772669536   2656 Q8_0   [2560, 12288]                33423360 dense_other     blk.27.attn_q.weight
+  697   5        25806092896   2656 F32    [256]                            1024 dense_other     blk.27.attn_q_norm.weight
+  698   5        25806093920   3680 Q8_0   [2560, 512]                   1392640 dense_other     blk.27.attn_v.weight
+  699   5        25807486560   3680 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.27.ffn_down_exps.weight
+  700   5        26698776160   3680 Q8_0   [640, 2560]                   1740800 shared_expert   blk.27.ffn_down_shexp.weight
+  701   5        26700516960   3680 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.27.ffn_gate_exps.weight
+  702   5        27591806560   3680 F32    [2560, 512]                   5242880 dense_other     blk.27.ffn_gate_inp.weight
+  703   5        27597049440   3680 F32    [2560]                          10240 shared_expert   blk.27.ffn_gate_inp_shexp.weight
+  704   5        27597059680   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.27.ffn_gate_shexp.weight
+  705   5        27598800480   1632 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.27.ffn_up_exps.weight
+  706   5        28490090080   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.27.ffn_up_shexp.weight
+  707   5        28491830880   1632 Q8_0   [10240, 320]                  3481600 dense_other     blk.27.hc_attn_down.weight
+  708   5        28495312480   1632 Q8_0   [10240, 4]                      43520 dense_other     blk.27.hc_attn_inject.weight
+  709   5        28495356000     96 F32    [10240]                         40960 dense_other     blk.27.hc_attn_norm.weight
+  710   5        28495396960     96 Q8_0   [320, 10240]                  3481600 dense_other     blk.27.hc_attn_up.weight
+  711   5        28498878560     96 Q8_0   [10240, 320]                  3481600 dense_other     blk.27.hc_ffn_down.weight
+  712   5        28502360160     96 Q8_0   [10240, 4]                      43520 dense_other     blk.27.hc_ffn_inject.weight
+  713   5        28502403680   2656 F32    [10240]                         40960 dense_other     blk.27.hc_ffn_norm.weight
+  714   5        28502444640   2656 Q8_0   [320, 10240]                  3481600 dense_other     blk.27.hc_ffn_up.weight
+  715   5        28505926240   2656 F32    [128]                             512 dense_other     blk.27.indexer.k_norm.weight
+  716   5        28505926752   3168 BF16   [2560, 128]                    655360 dense_other     blk.27.indexer.k_proj.weight
+  717   5        28506582112   3168 F32    [128]                             512 dense_other     blk.27.indexer.q_norm.weight
+  718   5        28506582624   3680 BF16   [2560, 512]                   2621440 dense_other     blk.27.indexer.q_proj.weight
+  719   5        28509204064   3680 Q8_0   [2560, 6144]                 16711680 dense_other     blk.28.attn_gate.weight
+  720   5        28525915744   3680 Q8_0   [2560, 10240]                27852800 dense_other     blk.28.attn_qkv.weight
+  721   5        28553768544   3680 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.28.ffn_down_exps.weight
+  722   5        29445058144   3680 Q8_0   [640, 2560]                   1740800 shared_expert   blk.28.ffn_down_shexp.weight
+  723   5        29446798944   3680 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.28.ffn_gate_exps.weight
+  724   5        30338088544   3680 F32    [2560, 512]                   5242880 dense_other     blk.28.ffn_gate_inp.weight
+  725   5        30343331424   3680 F32    [2560]                          10240 shared_expert   blk.28.ffn_gate_inp_shexp.weight
+  726   5        30343341664   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.28.ffn_gate_shexp.weight
+  727   5        30345082464   1632 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.28.ffn_up_exps.weight
+  728   5        31236372064   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.28.ffn_up_shexp.weight
+  729   5        31238112864   1632 Q8_0   [10240, 320]                  3481600 dense_other     blk.28.hc_attn_down.weight
+  730   5        31241594464   1632 Q8_0   [10240, 4]                      43520 dense_other     blk.28.hc_attn_inject.weight
+  731   5        31241637984     96 F32    [10240]                         40960 dense_other     blk.28.hc_attn_norm.weight
+  732   5        31241678944     96 Q8_0   [320, 10240]                  3481600 dense_other     blk.28.hc_attn_up.weight
+  733   5        31245160544     96 Q8_0   [10240, 320]                  3481600 dense_other     blk.28.hc_ffn_down.weight
+  734   5        31248642144     96 Q8_0   [10240, 4]                      43520 dense_other     blk.28.hc_ffn_inject.weight
+  735   5        31248685664   2656 F32    [10240]                         40960 dense_other     blk.28.hc_ffn_norm.weight
+  736   5        31248726624   2656 Q8_0   [320, 10240]                  3481600 dense_other     blk.28.hc_ffn_up.weight
+  737   5        31252208224   2656 F32    [48]                              192 dense_other     blk.28.ssm_a
+  738   5        31252208416   2848 Q8_0   [2560, 48]                     130560 dense_other     blk.28.ssm_alpha.weight
+  739   5        31252338976   2336 Q8_0   [2560, 48]                     130560 dense_other     blk.28.ssm_beta.weight
+  740   5        31252469536   1824 F32    [4, 10240]                     163840 dense_other     blk.28.ssm_conv1d.weight
+  741   5        31252633376   1824 F32    [48]                              192 dense_other     blk.28.ssm_dt.bias
+  742   5        31252633568   2016 F32    [128]                             512 dense_other     blk.28.ssm_norm.weight
+  743   5        31252634080   2528 Q8_0   [6144, 2560]                 16711680 dense_other     blk.28.ssm_out.weight
+  744   5        31269345760   2528 Q8_0   [2560, 6144]                 16711680 dense_other     blk.29.attn_gate.weight
+  745   5        31286057440   2528 Q8_0   [2560, 10240]                27852800 dense_other     blk.29.attn_qkv.weight
+  746   5        31313910240   2528 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.29.ffn_down_exps.weight
+  747   5        32205199840   2528 Q8_0   [640, 2560]                   1740800 shared_expert   blk.29.ffn_down_shexp.weight
+  748   5        32206940640   2528 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.29.ffn_gate_exps.weight
+  749   5        33098230240   2528 F32    [2560, 512]                   5242880 dense_other     blk.29.ffn_gate_inp.weight
+  750   5        33103473120   2528 F32    [2560]                          10240 shared_expert   blk.29.ffn_gate_inp_shexp.weight
+  751   5        33103483360    480 Q8_0   [2560, 640]                   1740800 shared_expert   blk.29.ffn_gate_shexp.weight
+  752   5        33105224160    480 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.29.ffn_up_exps.weight
+  753   5        33996513760    480 Q8_0   [2560, 640]                   1740800 shared_expert   blk.29.ffn_up_shexp.weight
+  754   5        33998254560    480 Q8_0   [10240, 320]                  3481600 dense_other     blk.29.hc_attn_down.weight
+  755   5        34001736160    480 Q8_0   [10240, 4]                      43520 dense_other     blk.29.hc_attn_inject.weight
+  756   5        34001779680   3040 F32    [10240]                         40960 dense_other     blk.29.hc_attn_norm.weight
+  757   5        34001820640   3040 Q8_0   [320, 10240]                  3481600 dense_other     blk.29.hc_attn_up.weight
+  758   5        34005302240   3040 Q8_0   [10240, 320]                  3481600 dense_other     blk.29.hc_ffn_down.weight
+  759   5        34008783840   3040 Q8_0   [10240, 4]                      43520 dense_other     blk.29.hc_ffn_inject.weight
+  760   5        34008827360   1504 F32    [10240]                         40960 dense_other     blk.29.hc_ffn_norm.weight
+  761   5        34008868320   1504 Q8_0   [320, 10240]                  3481600 dense_other     blk.29.hc_ffn_up.weight
+  762   5        34012349920   1504 F32    [48]                              192 dense_other     blk.29.ssm_a
+  763   5        34012350112   1696 Q8_0   [2560, 48]                     130560 dense_other     blk.29.ssm_alpha.weight
+  764   5        34012480672   1184 Q8_0   [2560, 48]                     130560 dense_other     blk.29.ssm_beta.weight
+  765   5        34012611232    672 F32    [4, 10240]                     163840 dense_other     blk.29.ssm_conv1d.weight
+  766   5        34012775072    672 F32    [48]                              192 dense_other     blk.29.ssm_dt.bias
+  767   5        34012775264    864 F32    [128]                             512 dense_other     blk.29.ssm_norm.weight
+  768   5        34012775776   1376 Q8_0   [6144, 2560]                 16711680 dense_other     blk.29.ssm_out.weight
+  769   5        34029487456   1376 Q8_0   [2560, 6144]                 16711680 dense_other     blk.30.attn_gate.weight
+  770   5        34046199136   1376 Q8_0   [2560, 10240]                27852800 dense_other     blk.30.attn_qkv.weight
+  771   5        34074051936   1376 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.30.ffn_down_exps.weight
+  772   5        34965341536   1376 Q8_0   [640, 2560]                   1740800 shared_expert   blk.30.ffn_down_shexp.weight
+  773   5        34967082336   1376 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.30.ffn_gate_exps.weight
+  774   5        35858371936   1376 F32    [2560, 512]                   5242880 dense_other     blk.30.ffn_gate_inp.weight
+  775   5        35863614816   1376 F32    [2560]                          10240 shared_expert   blk.30.ffn_gate_inp_shexp.weight
+  776   5        35863625056   3424 Q8_0   [2560, 640]                   1740800 shared_expert   blk.30.ffn_gate_shexp.weight
+  777   5        35865365856   3424 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.30.ffn_up_exps.weight
+  778   5        36756655456   3424 Q8_0   [2560, 640]                   1740800 shared_expert   blk.30.ffn_up_shexp.weight
+  779   5        36758396256   3424 Q8_0   [10240, 320]                  3481600 dense_other     blk.30.hc_attn_down.weight
+  780   5        36761877856   3424 Q8_0   [10240, 4]                      43520 dense_other     blk.30.hc_attn_inject.weight
+  781   5        36761921376   1888 F32    [10240]                         40960 dense_other     blk.30.hc_attn_norm.weight
+  782   5        36761962336   1888 Q8_0   [320, 10240]                  3481600 dense_other     blk.30.hc_attn_up.weight
+  783   5        36765443936   1888 Q8_0   [10240, 320]                  3481600 dense_other     blk.30.hc_ffn_down.weight
+  784   5        36768925536   1888 Q8_0   [10240, 4]                      43520 dense_other     blk.30.hc_ffn_inject.weight
+  785   5        36768969056    352 F32    [10240]                         40960 dense_other     blk.30.hc_ffn_norm.weight
+  786   5        36769010016    352 Q8_0   [320, 10240]                  3481600 dense_other     blk.30.hc_ffn_up.weight
+  787   5        36772491616    352 F32    [48]                              192 dense_other     blk.30.ssm_a
+  788   5        36772491808    544 Q8_0   [2560, 48]                     130560 dense_other     blk.30.ssm_alpha.weight
+  789   5        36772622368     32 Q8_0   [2560, 48]                     130560 dense_other     blk.30.ssm_beta.weight
+  790   5        36772752928   3616 F32    [4, 10240]                     163840 dense_other     blk.30.ssm_conv1d.weight
+  791   5        36772916768   3616 F32    [48]                              192 dense_other     blk.30.ssm_dt.bias
+  792   5        36772916960   3808 F32    [128]                             512 dense_other     blk.30.ssm_norm.weight
+  793   5        36772917472    224 Q8_0   [6144, 2560]                 16711680 dense_other     blk.30.ssm_out.weight
+  794   5        36789629152    224 Q8_0   [2560, 512]                   1392640 dense_other     blk.31.attn_k.weight
+  795   5        36791021792    224 F32    [256]                            1024 dense_other     blk.31.attn_k_norm.weight
+  796   5        36791022816   1248 Q8_0   [6144, 2560]                 16711680 dense_other     blk.31.attn_output.weight
+  797   5        36807734496   1248 Q8_0   [2560, 12288]                33423360 dense_other     blk.31.attn_q.weight
+  798   5        36841157856   1248 F32    [256]                            1024 dense_other     blk.31.attn_q_norm.weight
+  799   5        36841158880   2272 Q8_0   [2560, 512]                   1392640 dense_other     blk.31.attn_v.weight
+  800   5        36842551520   2272 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.31.ffn_down_exps.weight
+  801   5        37733841120   2272 Q8_0   [640, 2560]                   1740800 shared_expert   blk.31.ffn_down_shexp.weight
+  802   5        37735581920   2272 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.31.ffn_gate_exps.weight
+  803   5        38626871520   2272 F32    [2560, 512]                   5242880 dense_other     blk.31.ffn_gate_inp.weight
+  804   5        38632114400   2272 F32    [2560]                          10240 shared_expert   blk.31.ffn_gate_inp_shexp.weight
+  805   5        38632124640    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.31.ffn_gate_shexp.weight
+  806   5        38633865440    224 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.31.ffn_up_exps.weight
+  807   5        39525155040    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.31.ffn_up_shexp.weight
+  808   5        39526895840    224 Q8_0   [10240, 320]                  3481600 dense_other     blk.31.hc_attn_down.weight
+  809   5        39530377440    224 Q8_0   [10240, 4]                      43520 dense_other     blk.31.hc_attn_inject.weight
+  810   5        39530420960   2784 F32    [10240]                         40960 dense_other     blk.31.hc_attn_norm.weight
+  811   5        39530461920   2784 Q8_0   [320, 10240]                  3481600 dense_other     blk.31.hc_attn_up.weight
+  812   5        39533943520   2784 Q8_0   [10240, 320]                  3481600 dense_other     blk.31.hc_ffn_down.weight
+  813   5        39537425120   2784 Q8_0   [10240, 4]                      43520 dense_other     blk.31.hc_ffn_inject.weight
+  814   5        39537468640   1248 F32    [10240]                         40960 dense_other     blk.31.hc_ffn_norm.weight
+  815   5        39537509600   1248 Q8_0   [320, 10240]                  3481600 dense_other     blk.31.hc_ffn_up.weight
+  816   5        39540991200   1248 F32    [128]                             512 dense_other     blk.31.indexer.k_norm.weight
+  817   5        39540991712   1760 BF16   [2560, 128]                    655360 dense_other     blk.31.indexer.k_proj.weight
+  818   5        39541647072   1760 F32    [128]                             512 dense_other     blk.31.indexer.q_norm.weight
+  819   5        39541647584   2272 BF16   [2560, 512]                   2621440 dense_other     blk.31.indexer.q_proj.weight
+  820   5        39544269024   2272 Q8_0   [2560, 6144]                 16711680 dense_other     blk.32.attn_gate.weight
+  821   5        39560980704   2272 Q8_0   [2560, 10240]                27852800 dense_other     blk.32.attn_qkv.weight
+  822   5        39588833504   2272 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.32.ffn_down_exps.weight
+  823   5        40480123104   2272 Q8_0   [640, 2560]                   1740800 shared_expert   blk.32.ffn_down_shexp.weight
+  824   5        40481863904   2272 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.32.ffn_gate_exps.weight
+  825   5        41373153504   2272 F32    [2560, 512]                   5242880 dense_other     blk.32.ffn_gate_inp.weight
+  826   5        41378396384   2272 F32    [2560]                          10240 shared_expert   blk.32.ffn_gate_inp_shexp.weight
+  827   5        41378406624    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.32.ffn_gate_shexp.weight
+  828   5        41380147424    224 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.32.ffn_up_exps.weight
+  829   5        42271437024    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.32.ffn_up_shexp.weight
+  830   5        42273177824    224 Q8_0   [10240, 320]                  3481600 dense_other     blk.32.hc_attn_down.weight
+  831   5        42276659424    224 Q8_0   [10240, 4]                      43520 dense_other     blk.32.hc_attn_inject.weight
+  832   5        42276702944   2784 F32    [10240]                         40960 dense_other     blk.32.hc_attn_norm.weight
+  833   5        42276743904   2784 Q8_0   [320, 10240]                  3481600 dense_other     blk.32.hc_attn_up.weight
+  834   5        42280225504   2784 Q8_0   [10240, 320]                  3481600 dense_other     blk.32.hc_ffn_down.weight
+  835   5        42283707104   2784 Q8_0   [10240, 4]                      43520 dense_other     blk.32.hc_ffn_inject.weight
+  836   5        42283750624   1248 F32    [10240]                         40960 dense_other     blk.32.hc_ffn_norm.weight
+  837   5        42283791584   1248 Q8_0   [320, 10240]                  3481600 dense_other     blk.32.hc_ffn_up.weight
+  838   5        42287273184   1248 F32    [48]                              192 dense_other     blk.32.ssm_a
+  839   5        42287273376   1440 Q8_0   [2560, 48]                     130560 dense_other     blk.32.ssm_alpha.weight
+  840   5        42287403936    928 Q8_0   [2560, 48]                     130560 dense_other     blk.32.ssm_beta.weight
+  841   5        42287534496    416 F32    [4, 10240]                     163840 dense_other     blk.32.ssm_conv1d.weight
+  842   5        42287698336    416 F32    [48]                              192 dense_other     blk.32.ssm_dt.bias
+  843   5        42287698528    608 F32    [128]                             512 dense_other     blk.32.ssm_norm.weight
+  844   5        42287699040   1120 Q8_0   [6144, 2560]                 16711680 dense_other     blk.32.ssm_out.weight
+  845   5        42304410720   1120 Q8_0   [2560, 6144]                 16711680 dense_other     blk.33.attn_gate.weight
+  846   5        42321122400   1120 Q8_0   [2560, 10240]                27852800 dense_other     blk.33.attn_qkv.weight
+  847   5        42348975200   1120 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.33.ffn_down_exps.weight
+  848   5        43240264800   1120 Q8_0   [640, 2560]                   1740800 shared_expert   blk.33.ffn_down_shexp.weight
+  849   5        43242005600   1120 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.33.ffn_gate_exps.weight
+  850   5        44133295200   1120 F32    [2560, 512]                   5242880 dense_other     blk.33.ffn_gate_inp.weight
+  851   5        44138538080   1120 F32    [2560]                          10240 shared_expert   blk.33.ffn_gate_inp_shexp.weight
+  852   5        44138548320   3168 Q8_0   [2560, 640]                   1740800 shared_expert   blk.33.ffn_gate_shexp.weight
+  853   5        44140289120   3168 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.33.ffn_up_exps.weight
+  854   5        45031578720   3168 Q8_0   [2560, 640]                   1740800 shared_expert   blk.33.ffn_up_shexp.weight
+  855   5        45033319520   3168 Q8_0   [10240, 320]                  3481600 dense_other     blk.33.hc_attn_down.weight
+  856   5        45036801120   3168 Q8_0   [10240, 4]                      43520 dense_other     blk.33.hc_attn_inject.weight
+  857   5        45036844640   1632 F32    [10240]                         40960 dense_other     blk.33.hc_attn_norm.weight
+  858   5        45036885600   1632 Q8_0   [320, 10240]                  3481600 dense_other     blk.33.hc_attn_up.weight
+  859   5        45040367200   1632 Q8_0   [10240, 320]                  3481600 dense_other     blk.33.hc_ffn_down.weight
+  860   5        45043848800   1632 Q8_0   [10240, 4]                      43520 dense_other     blk.33.hc_ffn_inject.weight
+  861   5        45043892320     96 F32    [10240]                         40960 dense_other     blk.33.hc_ffn_norm.weight
+  862   5        45043933280     96 Q8_0   [320, 10240]                  3481600 dense_other     blk.33.hc_ffn_up.weight
+  863   5        45047414880     96 F32    [48]                              192 dense_other     blk.33.ssm_a
+  864   5        45047415072    288 Q8_0   [2560, 48]                     130560 dense_other     blk.33.ssm_alpha.weight
+  865   5        45047545632   3872 Q8_0   [2560, 48]                     130560 dense_other     blk.33.ssm_beta.weight
+  866   5        45047676192   3360 F32    [4, 10240]                     163840 dense_other     blk.33.ssm_conv1d.weight
+  867   5        45047840032   3360 F32    [48]                              192 dense_other     blk.33.ssm_dt.bias
+  868   5        45047840224   3552 F32    [128]                             512 dense_other     blk.33.ssm_norm.weight
+  869   5        45047840736   4064 Q8_0   [6144, 2560]                 16711680 dense_other     blk.33.ssm_out.weight
+  870   5        45064552416   4064 Q8_0   [2560, 6144]                 16711680 dense_other     blk.34.attn_gate.weight
+  871   5        45081264096   4064 Q8_0   [2560, 10240]                27852800 dense_other     blk.34.attn_qkv.weight
+  872   5        45109116896   4064 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.34.ffn_down_exps.weight
+  873   5        46000406496   4064 Q8_0   [640, 2560]                   1740800 shared_expert   blk.34.ffn_down_shexp.weight
+  874   5        46002147296   4064 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.34.ffn_gate_exps.weight
+  875   5        46893436896   4064 F32    [2560, 512]                   5242880 dense_other     blk.34.ffn_gate_inp.weight
+  876   5        46898679776   4064 F32    [2560]                          10240 shared_expert   blk.34.ffn_gate_inp_shexp.weight
+  877   5        46898690016   2016 Q8_0   [2560, 640]                   1740800 shared_expert   blk.34.ffn_gate_shexp.weight
+  878   5        46900430816   2016 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.34.ffn_up_exps.weight
+  879   5        47791720416   2016 Q8_0   [2560, 640]                   1740800 shared_expert   blk.34.ffn_up_shexp.weight
+  880   5        47793461216   2016 Q8_0   [10240, 320]                  3481600 dense_other     blk.34.hc_attn_down.weight
+  881   5        47796942816   2016 Q8_0   [10240, 4]                      43520 dense_other     blk.34.hc_attn_inject.weight
+  882   5        47796986336    480 F32    [10240]                         40960 dense_other     blk.34.hc_attn_norm.weight
+  883   5        47797027296    480 Q8_0   [320, 10240]                  3481600 dense_other     blk.34.hc_attn_up.weight
+  884   5        47800508896    480 Q8_0   [10240, 320]                  3481600 dense_other     blk.34.hc_ffn_down.weight
+  885   5        47803990496    480 Q8_0   [10240, 4]                      43520 dense_other     blk.34.hc_ffn_inject.weight
+  886   5        47804034016   3040 F32    [10240]                         40960 dense_other     blk.34.hc_ffn_norm.weight
+  887   5        47804074976   3040 Q8_0   [320, 10240]                  3481600 dense_other     blk.34.hc_ffn_up.weight
+  888   5        47807556576   3040 F32    [48]                              192 dense_other     blk.34.ssm_a
+  889   5        47807556768   3232 Q8_0   [2560, 48]                     130560 dense_other     blk.34.ssm_alpha.weight
+  890   5        47807687328   2720 Q8_0   [2560, 48]                     130560 dense_other     blk.34.ssm_beta.weight
+  891   5        47807817888   2208 F32    [4, 10240]                     163840 dense_other     blk.34.ssm_conv1d.weight
+  892   5        47807981728   2208 F32    [48]                              192 dense_other     blk.34.ssm_dt.bias
+  893   5        47807981920   2400 F32    [128]                             512 dense_other     blk.34.ssm_norm.weight
+  894   5        47807982432   2912 Q8_0   [6144, 2560]                 16711680 dense_other     blk.34.ssm_out.weight
+  895   5        47824694112   2912 Q8_0   [2560, 512]                   1392640 dense_other     blk.35.attn_k.weight
+  896   5        47826086752   2912 F32    [256]                            1024 dense_other     blk.35.attn_k_norm.weight
+  897   5        47826087776   3936 Q8_0   [6144, 2560]                 16711680 dense_other     blk.35.attn_output.weight
+  898   5        47842799456   3936 Q8_0   [2560, 12288]                33423360 dense_other     blk.35.attn_q.weight
+  899   5        47876222816   3936 F32    [256]                            1024 dense_other     blk.35.attn_q_norm.weight
+  900   5        47876223840    864 Q8_0   [2560, 512]                   1392640 dense_other     blk.35.attn_v.weight
+  901   5        47877616480    864 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.35.ffn_down_exps.weight
+  902   5        48768906080    864 Q8_0   [640, 2560]                   1740800 shared_expert   blk.35.ffn_down_shexp.weight
+  903   5        48770646880    864 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.35.ffn_gate_exps.weight
+  904   5        49661936480    864 F32    [2560, 512]                   5242880 dense_other     blk.35.ffn_gate_inp.weight
+  905   5        49667179360    864 F32    [2560]                          10240 shared_expert   blk.35.ffn_gate_inp_shexp.weight
+  906   5        49667189600   2912 Q8_0   [2560, 640]                   1740800 shared_expert   blk.35.ffn_gate_shexp.weight
+  907   6              20320   3936 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.35.ffn_up_exps.weight
+  908   6          891309920   3936 Q8_0   [2560, 640]                   1740800 shared_expert   blk.35.ffn_up_shexp.weight
+  909   6          893050720   3936 Q8_0   [10240, 320]                  3481600 dense_other     blk.35.hc_attn_down.weight
+  910   6          896532320   3936 Q8_0   [10240, 4]                      43520 dense_other     blk.35.hc_attn_inject.weight
+  911   6          896575840   2400 F32    [10240]                         40960 dense_other     blk.35.hc_attn_norm.weight
+  912   6          896616800   2400 Q8_0   [320, 10240]                  3481600 dense_other     blk.35.hc_attn_up.weight
+  913   6          900098400   2400 Q8_0   [10240, 320]                  3481600 dense_other     blk.35.hc_ffn_down.weight
+  914   6          903580000   2400 Q8_0   [10240, 4]                      43520 dense_other     blk.35.hc_ffn_inject.weight
+  915   6          903623520    864 F32    [10240]                         40960 dense_other     blk.35.hc_ffn_norm.weight
+  916   6          903664480    864 Q8_0   [320, 10240]                  3481600 dense_other     blk.35.hc_ffn_up.weight
+  917   6          907146080    864 F32    [128]                             512 dense_other     blk.35.indexer.k_norm.weight
+  918   6          907146592   1376 BF16   [2560, 128]                    655360 dense_other     blk.35.indexer.k_proj.weight
+  919   6          907801952   1376 F32    [128]                             512 dense_other     blk.35.indexer.q_norm.weight
+  920   6          907802464   1888 BF16   [2560, 512]                   2621440 dense_other     blk.35.indexer.q_proj.weight
+  921   6          910423904   1888 Q8_0   [2560, 6144]                 16711680 dense_other     blk.36.attn_gate.weight
+  922   6          927135584   1888 Q8_0   [2560, 10240]                27852800 dense_other     blk.36.attn_qkv.weight
+  923   6          954988384   1888 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.36.ffn_down_exps.weight
+  924   6         1846277984   1888 Q8_0   [640, 2560]                   1740800 shared_expert   blk.36.ffn_down_shexp.weight
+  925   6         1848018784   1888 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.36.ffn_gate_exps.weight
+  926   6         2739308384   1888 F32    [2560, 512]                   5242880 dense_other     blk.36.ffn_gate_inp.weight
+  927   6         2744551264   1888 F32    [2560]                          10240 shared_expert   blk.36.ffn_gate_inp_shexp.weight
+  928   6         2744561504   3936 Q8_0   [2560, 640]                   1740800 shared_expert   blk.36.ffn_gate_shexp.weight
+  929   6         2746302304   3936 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.36.ffn_up_exps.weight
+  930   6         3637591904   3936 Q8_0   [2560, 640]                   1740800 shared_expert   blk.36.ffn_up_shexp.weight
+  931   6         3639332704   3936 Q8_0   [10240, 320]                  3481600 dense_other     blk.36.hc_attn_down.weight
+  932   6         3642814304   3936 Q8_0   [10240, 4]                      43520 dense_other     blk.36.hc_attn_inject.weight
+  933   6         3642857824   2400 F32    [10240]                         40960 dense_other     blk.36.hc_attn_norm.weight
+  934   6         3642898784   2400 Q8_0   [320, 10240]                  3481600 dense_other     blk.36.hc_attn_up.weight
+  935   6         3646380384   2400 Q8_0   [10240, 320]                  3481600 dense_other     blk.36.hc_ffn_down.weight
+  936   6         3649861984   2400 Q8_0   [10240, 4]                      43520 dense_other     blk.36.hc_ffn_inject.weight
+  937   6         3649905504    864 F32    [10240]                         40960 dense_other     blk.36.hc_ffn_norm.weight
+  938   6         3649946464    864 Q8_0   [320, 10240]                  3481600 dense_other     blk.36.hc_ffn_up.weight
+  939   6         3653428064    864 F32    [48]                              192 dense_other     blk.36.ssm_a
+  940   6         3653428256   1056 Q8_0   [2560, 48]                     130560 dense_other     blk.36.ssm_alpha.weight
+  941   6         3653558816    544 Q8_0   [2560, 48]                     130560 dense_other     blk.36.ssm_beta.weight
+  942   6         3653689376     32 F32    [4, 10240]                     163840 dense_other     blk.36.ssm_conv1d.weight
+  943   6         3653853216     32 F32    [48]                              192 dense_other     blk.36.ssm_dt.bias
+  944   6         3653853408    224 F32    [128]                             512 dense_other     blk.36.ssm_norm.weight
+  945   6         3653853920    736 Q8_0   [6144, 2560]                 16711680 dense_other     blk.36.ssm_out.weight
+  946   6         3670565600    736 Q8_0   [2560, 6144]                 16711680 dense_other     blk.37.attn_gate.weight
+  947   6         3687277280    736 Q8_0   [2560, 10240]                27852800 dense_other     blk.37.attn_qkv.weight
+  948   6         3715130080    736 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.37.ffn_down_exps.weight
+  949   6         4606419680    736 Q8_0   [640, 2560]                   1740800 shared_expert   blk.37.ffn_down_shexp.weight
+  950   6         4608160480    736 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.37.ffn_gate_exps.weight
+  951   6         5499450080    736 F32    [2560, 512]                   5242880 dense_other     blk.37.ffn_gate_inp.weight
+  952   6         5504692960    736 F32    [2560]                          10240 shared_expert   blk.37.ffn_gate_inp_shexp.weight
+  953   6         5504703200   2784 Q8_0   [2560, 640]                   1740800 shared_expert   blk.37.ffn_gate_shexp.weight
+  954   6         5506444000   2784 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.37.ffn_up_exps.weight
+  955   6         6397733600   2784 Q8_0   [2560, 640]                   1740800 shared_expert   blk.37.ffn_up_shexp.weight
+  956   6         6399474400   2784 Q8_0   [10240, 320]                  3481600 dense_other     blk.37.hc_attn_down.weight
+  957   6         6402956000   2784 Q8_0   [10240, 4]                      43520 dense_other     blk.37.hc_attn_inject.weight
+  958   6         6402999520   1248 F32    [10240]                         40960 dense_other     blk.37.hc_attn_norm.weight
+  959   6         6403040480   1248 Q8_0   [320, 10240]                  3481600 dense_other     blk.37.hc_attn_up.weight
+  960   6         6406522080   1248 Q8_0   [10240, 320]                  3481600 dense_other     blk.37.hc_ffn_down.weight
+  961   6         6410003680   1248 Q8_0   [10240, 4]                      43520 dense_other     blk.37.hc_ffn_inject.weight
+  962   6         6410047200   3808 F32    [10240]                         40960 dense_other     blk.37.hc_ffn_norm.weight
+  963   6         6410088160   3808 Q8_0   [320, 10240]                  3481600 dense_other     blk.37.hc_ffn_up.weight
+  964   6         6413569760   3808 F32    [48]                              192 dense_other     blk.37.ssm_a
+  965   6         6413569952   4000 Q8_0   [2560, 48]                     130560 dense_other     blk.37.ssm_alpha.weight
+  966   6         6413700512   3488 Q8_0   [2560, 48]                     130560 dense_other     blk.37.ssm_beta.weight
+  967   6         6413831072   2976 F32    [4, 10240]                     163840 dense_other     blk.37.ssm_conv1d.weight
+  968   6         6413994912   2976 F32    [48]                              192 dense_other     blk.37.ssm_dt.bias
+  969   6         6413995104   3168 F32    [128]                             512 dense_other     blk.37.ssm_norm.weight
+  970   6         6413995616   3680 Q8_0   [6144, 2560]                 16711680 dense_other     blk.37.ssm_out.weight
+  971   6         6430707296   3680 Q8_0   [2560, 6144]                 16711680 dense_other     blk.38.attn_gate.weight
+  972   6         6447418976   3680 Q8_0   [2560, 10240]                27852800 dense_other     blk.38.attn_qkv.weight
+  973   6         6475271776   3680 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.38.ffn_down_exps.weight
+  974   6         7366561376   3680 Q8_0   [640, 2560]                   1740800 shared_expert   blk.38.ffn_down_shexp.weight
+  975   6         7368302176   3680 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.38.ffn_gate_exps.weight
+  976   6         8259591776   3680 F32    [2560, 512]                   5242880 dense_other     blk.38.ffn_gate_inp.weight
+  977   6         8264834656   3680 F32    [2560]                          10240 shared_expert   blk.38.ffn_gate_inp_shexp.weight
+  978   6         8264844896   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.38.ffn_gate_shexp.weight
+  979   6         8266585696   1632 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.38.ffn_up_exps.weight
+  980   6         9157875296   1632 Q8_0   [2560, 640]                   1740800 shared_expert   blk.38.ffn_up_shexp.weight
+  981   6         9159616096   1632 Q8_0   [10240, 320]                  3481600 dense_other     blk.38.hc_attn_down.weight
+  982   6         9163097696   1632 Q8_0   [10240, 4]                      43520 dense_other     blk.38.hc_attn_inject.weight
+  983   6         9163141216     96 F32    [10240]                         40960 dense_other     blk.38.hc_attn_norm.weight
+  984   6         9163182176     96 Q8_0   [320, 10240]                  3481600 dense_other     blk.38.hc_attn_up.weight
+  985   6         9166663776     96 Q8_0   [10240, 320]                  3481600 dense_other     blk.38.hc_ffn_down.weight
+  986   6         9170145376     96 Q8_0   [10240, 4]                      43520 dense_other     blk.38.hc_ffn_inject.weight
+  987   6         9170188896   2656 F32    [10240]                         40960 dense_other     blk.38.hc_ffn_norm.weight
+  988   6         9170229856   2656 Q8_0   [320, 10240]                  3481600 dense_other     blk.38.hc_ffn_up.weight
+  989   6         9173711456   2656 F32    [48]                              192 dense_other     blk.38.ssm_a
+  990   6         9173711648   2848 Q8_0   [2560, 48]                     130560 dense_other     blk.38.ssm_alpha.weight
+  991   6         9173842208   2336 Q8_0   [2560, 48]                     130560 dense_other     blk.38.ssm_beta.weight
+  992   6         9173972768   1824 F32    [4, 10240]                     163840 dense_other     blk.38.ssm_conv1d.weight
+  993   6         9174136608   1824 F32    [48]                              192 dense_other     blk.38.ssm_dt.bias
+  994   6         9174136800   2016 F32    [128]                             512 dense_other     blk.38.ssm_norm.weight
+  995   6         9174137312   2528 Q8_0   [6144, 2560]                 16711680 dense_other     blk.38.ssm_out.weight
+  996   6         9190848992   2528 Q8_0   [2560, 512]                   1392640 dense_other     blk.39.attn_k.weight
+  997   6         9192241632   2528 F32    [256]                            1024 dense_other     blk.39.attn_k_norm.weight
+  998   6         9192242656   3552 Q8_0   [6144, 2560]                 16711680 dense_other     blk.39.attn_output.weight
+  999   6         9208954336   3552 Q8_0   [2560, 12288]                33423360 dense_other     blk.39.attn_q.weight
+  1000  6         9242377696   3552 F32    [256]                            1024 dense_other     blk.39.attn_q_norm.weight
+  1001  6         9242378720    480 Q8_0   [2560, 512]                   1392640 dense_other     blk.39.attn_v.weight
+  1002  6         9243771360    480 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.39.ffn_down_exps.weight
+  1003  6        10135060960    480 Q8_0   [640, 2560]                   1740800 shared_expert   blk.39.ffn_down_shexp.weight
+  1004  6        10136801760    480 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.39.ffn_gate_exps.weight
+  1005  6        11028091360    480 F32    [2560, 512]                   5242880 dense_other     blk.39.ffn_gate_inp.weight
+  1006  6        11033334240    480 F32    [2560]                          10240 shared_expert   blk.39.ffn_gate_inp_shexp.weight
+  1007  6        11033344480   2528 Q8_0   [2560, 640]                   1740800 shared_expert   blk.39.ffn_gate_shexp.weight
+  1008  6        11035085280   2528 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.39.ffn_up_exps.weight
+  1009  6        11926374880   2528 Q8_0   [2560, 640]                   1740800 shared_expert   blk.39.ffn_up_shexp.weight
+  1010  6        11928115680   2528 Q8_0   [10240, 320]                  3481600 dense_other     blk.39.hc_attn_down.weight
+  1011  6        11931597280   2528 Q8_0   [10240, 4]                      43520 dense_other     blk.39.hc_attn_inject.weight
+  1012  6        11931640800    992 F32    [10240]                         40960 dense_other     blk.39.hc_attn_norm.weight
+  1013  6        11931681760    992 Q8_0   [320, 10240]                  3481600 dense_other     blk.39.hc_attn_up.weight
+  1014  6        11935163360    992 Q8_0   [10240, 320]                  3481600 dense_other     blk.39.hc_ffn_down.weight
+  1015  6        11938644960    992 Q8_0   [10240, 4]                      43520 dense_other     blk.39.hc_ffn_inject.weight
+  1016  6        11938688480   3552 F32    [10240]                         40960 dense_other     blk.39.hc_ffn_norm.weight
+  1017  6        11938729440   3552 Q8_0   [320, 10240]                  3481600 dense_other     blk.39.hc_ffn_up.weight
+  1018  6        11942211040   3552 F32    [128]                             512 dense_other     blk.39.indexer.k_norm.weight
+  1019  6        11942211552   4064 BF16   [2560, 128]                    655360 dense_other     blk.39.indexer.k_proj.weight
+  1020  6        11942866912   4064 F32    [128]                             512 dense_other     blk.39.indexer.q_norm.weight
+  1021  6        11942867424    480 BF16   [2560, 512]                   2621440 dense_other     blk.39.indexer.q_proj.weight
+  1022  6        11945488864    480 Q8_0   [2560, 6144]                 16711680 dense_other     blk.40.attn_gate.weight
+  1023  6        11962200544    480 Q8_0   [2560, 10240]                27852800 dense_other     blk.40.attn_qkv.weight
+  1024  6        11990053344    480 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.40.ffn_down_exps.weight
+  1025  6        12881342944    480 Q8_0   [640, 2560]                   1740800 shared_expert   blk.40.ffn_down_shexp.weight
+  1026  6        12883083744    480 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.40.ffn_gate_exps.weight
+  1027  6        13774373344    480 F32    [2560, 512]                   5242880 dense_other     blk.40.ffn_gate_inp.weight
+  1028  6        13779616224    480 F32    [2560]                          10240 shared_expert   blk.40.ffn_gate_inp_shexp.weight
+  1029  6        13779626464   2528 Q8_0   [2560, 640]                   1740800 shared_expert   blk.40.ffn_gate_shexp.weight
+  1030  6        13781367264   2528 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.40.ffn_up_exps.weight
+  1031  6        14672656864   2528 Q8_0   [2560, 640]                   1740800 shared_expert   blk.40.ffn_up_shexp.weight
+  1032  6        14674397664   2528 Q8_0   [10240, 320]                  3481600 dense_other     blk.40.hc_attn_down.weight
+  1033  6        14677879264   2528 Q8_0   [10240, 4]                      43520 dense_other     blk.40.hc_attn_inject.weight
+  1034  6        14677922784    992 F32    [10240]                         40960 dense_other     blk.40.hc_attn_norm.weight
+  1035  6        14677963744    992 Q8_0   [320, 10240]                  3481600 dense_other     blk.40.hc_attn_up.weight
+  1036  6        14681445344    992 Q8_0   [10240, 320]                  3481600 dense_other     blk.40.hc_ffn_down.weight
+  1037  6        14684926944    992 Q8_0   [10240, 4]                      43520 dense_other     blk.40.hc_ffn_inject.weight
+  1038  6        14684970464   3552 F32    [10240]                         40960 dense_other     blk.40.hc_ffn_norm.weight
+  1039  6        14685011424   3552 Q8_0   [320, 10240]                  3481600 dense_other     blk.40.hc_ffn_up.weight
+  1040  6        14688493024   3552 F32    [48]                              192 dense_other     blk.40.ssm_a
+  1041  6        14688493216   3744 Q8_0   [2560, 48]                     130560 dense_other     blk.40.ssm_alpha.weight
+  1042  6        14688623776   3232 Q8_0   [2560, 48]                     130560 dense_other     blk.40.ssm_beta.weight
+  1043  6        14688754336   2720 F32    [4, 10240]                     163840 dense_other     blk.40.ssm_conv1d.weight
+  1044  6        14688918176   2720 F32    [48]                              192 dense_other     blk.40.ssm_dt.bias
+  1045  6        14688918368   2912 F32    [128]                             512 dense_other     blk.40.ssm_norm.weight
+  1046  6        14688918880   3424 Q8_0   [6144, 2560]                 16711680 dense_other     blk.40.ssm_out.weight
+  1047  6        14705630560   3424 Q8_0   [2560, 6144]                 16711680 dense_other     blk.41.attn_gate.weight
+  1048  6        14722342240   3424 Q8_0   [2560, 10240]                27852800 dense_other     blk.41.attn_qkv.weight
+  1049  6        14750195040   3424 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.41.ffn_down_exps.weight
+  1050  6        15641484640   3424 Q8_0   [640, 2560]                   1740800 shared_expert   blk.41.ffn_down_shexp.weight
+  1051  6        15643225440   3424 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.41.ffn_gate_exps.weight
+  1052  6        16534515040   3424 F32    [2560, 512]                   5242880 dense_other     blk.41.ffn_gate_inp.weight
+  1053  6        16539757920   3424 F32    [2560]                          10240 shared_expert   blk.41.ffn_gate_inp_shexp.weight
+  1054  6        16539768160   1376 Q8_0   [2560, 640]                   1740800 shared_expert   blk.41.ffn_gate_shexp.weight
+  1055  6        16541508960   1376 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.41.ffn_up_exps.weight
+  1056  6        17432798560   1376 Q8_0   [2560, 640]                   1740800 shared_expert   blk.41.ffn_up_shexp.weight
+  1057  6        17434539360   1376 Q8_0   [10240, 320]                  3481600 dense_other     blk.41.hc_attn_down.weight
+  1058  6        17438020960   1376 Q8_0   [10240, 4]                      43520 dense_other     blk.41.hc_attn_inject.weight
+  1059  6        17438064480   3936 F32    [10240]                         40960 dense_other     blk.41.hc_attn_norm.weight
+  1060  6        17438105440   3936 Q8_0   [320, 10240]                  3481600 dense_other     blk.41.hc_attn_up.weight
+  1061  6        17441587040   3936 Q8_0   [10240, 320]                  3481600 dense_other     blk.41.hc_ffn_down.weight
+  1062  6        17445068640   3936 Q8_0   [10240, 4]                      43520 dense_other     blk.41.hc_ffn_inject.weight
+  1063  6        17445112160   2400 F32    [10240]                         40960 dense_other     blk.41.hc_ffn_norm.weight
+  1064  6        17445153120   2400 Q8_0   [320, 10240]                  3481600 dense_other     blk.41.hc_ffn_up.weight
+  1065  6        17448634720   2400 F32    [48]                              192 dense_other     blk.41.ssm_a
+  1066  6        17448634912   2592 Q8_0   [2560, 48]                     130560 dense_other     blk.41.ssm_alpha.weight
+  1067  6        17448765472   2080 Q8_0   [2560, 48]                     130560 dense_other     blk.41.ssm_beta.weight
+  1068  6        17448896032   1568 F32    [4, 10240]                     163840 dense_other     blk.41.ssm_conv1d.weight
+  1069  6        17449059872   1568 F32    [48]                              192 dense_other     blk.41.ssm_dt.bias
+  1070  6        17449060064   1760 F32    [128]                             512 dense_other     blk.41.ssm_norm.weight
+  1071  6        17449060576   2272 Q8_0   [6144, 2560]                 16711680 dense_other     blk.41.ssm_out.weight
+  1072  6        17465772256   2272 Q8_0   [2560, 6144]                 16711680 dense_other     blk.42.attn_gate.weight
+  1073  6        17482483936   2272 Q8_0   [2560, 10240]                27852800 dense_other     blk.42.attn_qkv.weight
+  1074  6        17510336736   2272 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.42.ffn_down_exps.weight
+  1075  6        18401626336   2272 Q8_0   [640, 2560]                   1740800 shared_expert   blk.42.ffn_down_shexp.weight
+  1076  6        18403367136   2272 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.42.ffn_gate_exps.weight
+  1077  6        19294656736   2272 F32    [2560, 512]                   5242880 dense_other     blk.42.ffn_gate_inp.weight
+  1078  6        19299899616   2272 F32    [2560]                          10240 shared_expert   blk.42.ffn_gate_inp_shexp.weight
+  1079  6        19299909856    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.42.ffn_gate_shexp.weight
+  1080  6        19301650656    224 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.42.ffn_up_exps.weight
+  1081  6        20192940256    224 Q8_0   [2560, 640]                   1740800 shared_expert   blk.42.ffn_up_shexp.weight
+  1082  6        20194681056    224 Q8_0   [10240, 320]                  3481600 dense_other     blk.42.hc_attn_down.weight
+  1083  6        20198162656    224 Q8_0   [10240, 4]                      43520 dense_other     blk.42.hc_attn_inject.weight
+  1084  6        20198206176   2784 F32    [10240]                         40960 dense_other     blk.42.hc_attn_norm.weight
+  1085  6        20198247136   2784 Q8_0   [320, 10240]                  3481600 dense_other     blk.42.hc_attn_up.weight
+  1086  6        20201728736   2784 Q8_0   [10240, 320]                  3481600 dense_other     blk.42.hc_ffn_down.weight
+  1087  6        20205210336   2784 Q8_0   [10240, 4]                      43520 dense_other     blk.42.hc_ffn_inject.weight
+  1088  6        20205253856   1248 F32    [10240]                         40960 dense_other     blk.42.hc_ffn_norm.weight
+  1089  6        20205294816   1248 Q8_0   [320, 10240]                  3481600 dense_other     blk.42.hc_ffn_up.weight
+  1090  6        20208776416   1248 F32    [48]                              192 dense_other     blk.42.ssm_a
+  1091  6        20208776608   1440 Q8_0   [2560, 48]                     130560 dense_other     blk.42.ssm_alpha.weight
+  1092  6        20208907168    928 Q8_0   [2560, 48]                     130560 dense_other     blk.42.ssm_beta.weight
+  1093  6        20209037728    416 F32    [4, 10240]                     163840 dense_other     blk.42.ssm_conv1d.weight
+  1094  6        20209201568    416 F32    [48]                              192 dense_other     blk.42.ssm_dt.bias
+  1095  6        20209201760    608 F32    [128]                             512 dense_other     blk.42.ssm_norm.weight
+  1096  6        20209202272   1120 Q8_0   [6144, 2560]                 16711680 dense_other     blk.42.ssm_out.weight
+  1097  6        20225913952   1120 Q8_0   [2560, 512]                   1392640 dense_other     blk.43.attn_k.weight
+  1098  6        20227306592   1120 F32    [256]                            1024 dense_other     blk.43.attn_k_norm.weight
+  1099  6        20227307616   2144 Q8_0   [6144, 2560]                 16711680 dense_other     blk.43.attn_output.weight
+  1100  6        20244019296   2144 Q8_0   [2560, 12288]                33423360 dense_other     blk.43.attn_q.weight
+  1101  6        20277442656   2144 F32    [256]                            1024 dense_other     blk.43.attn_q_norm.weight
+  1102  6        20277443680   3168 Q8_0   [2560, 512]                   1392640 dense_other     blk.43.attn_v.weight
+  1103  6        20278836320   3168 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.43.ffn_down_exps.weight
+  1104  6        21170125920   3168 Q8_0   [640, 2560]                   1740800 shared_expert   blk.43.ffn_down_shexp.weight
+  1105  6        21171866720   3168 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.43.ffn_gate_exps.weight
+  1106  6        22063156320   3168 F32    [2560, 512]                   5242880 dense_other     blk.43.ffn_gate_inp.weight
+  1107  6        22068399200   3168 F32    [2560]                          10240 shared_expert   blk.43.ffn_gate_inp_shexp.weight
+  1108  6        22068409440   1120 Q8_0   [2560, 640]                   1740800 shared_expert   blk.43.ffn_gate_shexp.weight
+  1109  6        22070150240   1120 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.43.ffn_up_exps.weight
+  1110  6        22961439840   1120 Q8_0   [2560, 640]                   1740800 shared_expert   blk.43.ffn_up_shexp.weight
+  1111  6        22963180640   1120 Q8_0   [10240, 320]                  3481600 dense_other     blk.43.hc_attn_down.weight
+  1112  6        22966662240   1120 Q8_0   [10240, 4]                      43520 dense_other     blk.43.hc_attn_inject.weight
+  1113  6        22966705760   3680 F32    [10240]                         40960 dense_other     blk.43.hc_attn_norm.weight
+  1114  6        22966746720   3680 Q8_0   [320, 10240]                  3481600 dense_other     blk.43.hc_attn_up.weight
+  1115  6        22970228320   3680 Q8_0   [10240, 320]                  3481600 dense_other     blk.43.hc_ffn_down.weight
+  1116  6        22973709920   3680 Q8_0   [10240, 4]                      43520 dense_other     blk.43.hc_ffn_inject.weight
+  1117  6        22973753440   2144 F32    [10240]                         40960 dense_other     blk.43.hc_ffn_norm.weight
+  1118  6        22973794400   2144 Q8_0   [320, 10240]                  3481600 dense_other     blk.43.hc_ffn_up.weight
+  1119  6        22977276000   2144 F32    [128]                             512 dense_other     blk.43.indexer.k_norm.weight
+  1120  6        22977276512   2656 BF16   [2560, 128]                    655360 dense_other     blk.43.indexer.k_proj.weight
+  1121  6        22977931872   2656 F32    [128]                             512 dense_other     blk.43.indexer.q_norm.weight
+  1122  6        22977932384   3168 BF16   [2560, 512]                   2621440 dense_other     blk.43.indexer.q_proj.weight
+  1123  6        22980553824   3168 Q8_0   [2560, 6144]                 16711680 dense_other     blk.44.attn_gate.weight
+  1124  6        22997265504   3168 Q8_0   [2560, 10240]                27852800 dense_other     blk.44.attn_qkv.weight
+  1125  6        23025118304   3168 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.44.ffn_down_exps.weight
+  1126  6        23916407904   3168 Q8_0   [640, 2560]                   1740800 shared_expert   blk.44.ffn_down_shexp.weight
+  1127  6        23918148704   3168 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.44.ffn_gate_exps.weight
+  1128  6        24809438304   3168 F32    [2560, 512]                   5242880 dense_other     blk.44.ffn_gate_inp.weight
+  1129  6        24814681184   3168 F32    [2560]                          10240 shared_expert   blk.44.ffn_gate_inp_shexp.weight
+  1130  6        24814691424   1120 Q8_0   [2560, 640]                   1740800 shared_expert   blk.44.ffn_gate_shexp.weight
+  1131  6        24816432224   1120 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.44.ffn_up_exps.weight
+  1132  6        25707721824   1120 Q8_0   [2560, 640]                   1740800 shared_expert   blk.44.ffn_up_shexp.weight
+  1133  6        25709462624   1120 Q8_0   [10240, 320]                  3481600 dense_other     blk.44.hc_attn_down.weight
+  1134  6        25712944224   1120 Q8_0   [10240, 4]                      43520 dense_other     blk.44.hc_attn_inject.weight
+  1135  6        25712987744   3680 F32    [10240]                         40960 dense_other     blk.44.hc_attn_norm.weight
+  1136  6        25713028704   3680 Q8_0   [320, 10240]                  3481600 dense_other     blk.44.hc_attn_up.weight
+  1137  6        25716510304   3680 Q8_0   [10240, 320]                  3481600 dense_other     blk.44.hc_ffn_down.weight
+  1138  6        25719991904   3680 Q8_0   [10240, 4]                      43520 dense_other     blk.44.hc_ffn_inject.weight
+  1139  6        25720035424   2144 F32    [10240]                         40960 dense_other     blk.44.hc_ffn_norm.weight
+  1140  6        25720076384   2144 Q8_0   [320, 10240]                  3481600 dense_other     blk.44.hc_ffn_up.weight
+  1141  6        25723557984   2144 F32    [48]                              192 dense_other     blk.44.ssm_a
+  1142  6        25723558176   2336 Q8_0   [2560, 48]                     130560 dense_other     blk.44.ssm_alpha.weight
+  1143  6        25723688736   1824 Q8_0   [2560, 48]                     130560 dense_other     blk.44.ssm_beta.weight
+  1144  6        25723819296   1312 F32    [4, 10240]                     163840 dense_other     blk.44.ssm_conv1d.weight
+  1145  6        25723983136   1312 F32    [48]                              192 dense_other     blk.44.ssm_dt.bias
+  1146  6        25723983328   1504 F32    [128]                             512 dense_other     blk.44.ssm_norm.weight
+  1147  6        25723983840   2016 Q8_0   [6144, 2560]                 16711680 dense_other     blk.44.ssm_out.weight
+  1148  6        25740695520   2016 Q8_0   [2560, 6144]                 16711680 dense_other     blk.45.attn_gate.weight
+  1149  6        25757407200   2016 Q8_0   [2560, 10240]                27852800 dense_other     blk.45.attn_qkv.weight
+  1150  6        25785260000   2016 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.45.ffn_down_exps.weight
+  1151  6        26676549600   2016 Q8_0   [640, 2560]                   1740800 shared_expert   blk.45.ffn_down_shexp.weight
+  1152  6        26678290400   2016 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.45.ffn_gate_exps.weight
+  1153  6        27569580000   2016 F32    [2560, 512]                   5242880 dense_other     blk.45.ffn_gate_inp.weight
+  1154  6        27574822880   2016 F32    [2560]                          10240 shared_expert   blk.45.ffn_gate_inp_shexp.weight
+  1155  6        27574833120   4064 Q8_0   [2560, 640]                   1740800 shared_expert   blk.45.ffn_gate_shexp.weight
+  1156  6        27576573920   4064 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.45.ffn_up_exps.weight
+  1157  6        28467863520   4064 Q8_0   [2560, 640]                   1740800 shared_expert   blk.45.ffn_up_shexp.weight
+  1158  6        28469604320   4064 Q8_0   [10240, 320]                  3481600 dense_other     blk.45.hc_attn_down.weight
+  1159  6        28473085920   4064 Q8_0   [10240, 4]                      43520 dense_other     blk.45.hc_attn_inject.weight
+  1160  6        28473129440   2528 F32    [10240]                         40960 dense_other     blk.45.hc_attn_norm.weight
+  1161  6        28473170400   2528 Q8_0   [320, 10240]                  3481600 dense_other     blk.45.hc_attn_up.weight
+  1162  6        28476652000   2528 Q8_0   [10240, 320]                  3481600 dense_other     blk.45.hc_ffn_down.weight
+  1163  6        28480133600   2528 Q8_0   [10240, 4]                      43520 dense_other     blk.45.hc_ffn_inject.weight
+  1164  6        28480177120    992 F32    [10240]                         40960 dense_other     blk.45.hc_ffn_norm.weight
+  1165  6        28480218080    992 Q8_0   [320, 10240]                  3481600 dense_other     blk.45.hc_ffn_up.weight
+  1166  6        28483699680    992 F32    [48]                              192 dense_other     blk.45.ssm_a
+  1167  6        28483699872   1184 Q8_0   [2560, 48]                     130560 dense_other     blk.45.ssm_alpha.weight
+  1168  6        28483830432    672 Q8_0   [2560, 48]                     130560 dense_other     blk.45.ssm_beta.weight
+  1169  6        28483960992    160 F32    [4, 10240]                     163840 dense_other     blk.45.ssm_conv1d.weight
+  1170  6        28484124832    160 F32    [48]                              192 dense_other     blk.45.ssm_dt.bias
+  1171  6        28484125024    352 F32    [128]                             512 dense_other     blk.45.ssm_norm.weight
+  1172  6        28484125536    864 Q8_0   [6144, 2560]                 16711680 dense_other     blk.45.ssm_out.weight
+  1173  6        28500837216    864 Q8_0   [2560, 6144]                 16711680 dense_other     blk.46.attn_gate.weight
+  1174  6        28517548896    864 Q8_0   [2560, 10240]                27852800 dense_other     blk.46.attn_qkv.weight
+  1175  6        28545401696    864 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.46.ffn_down_exps.weight
+  1176  6        29436691296    864 Q8_0   [640, 2560]                   1740800 shared_expert   blk.46.ffn_down_shexp.weight
+  1177  6        29438432096    864 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.46.ffn_gate_exps.weight
+  1178  6        30329721696    864 F32    [2560, 512]                   5242880 dense_other     blk.46.ffn_gate_inp.weight
+  1179  6        30334964576    864 F32    [2560]                          10240 shared_expert   blk.46.ffn_gate_inp_shexp.weight
+  1180  6        30334974816   2912 Q8_0   [2560, 640]                   1740800 shared_expert   blk.46.ffn_gate_shexp.weight
+  1181  6        30336715616   2912 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.46.ffn_up_exps.weight
+  1182  6        31228005216   2912 Q8_0   [2560, 640]                   1740800 shared_expert   blk.46.ffn_up_shexp.weight
+  1183  6        31229746016   2912 Q8_0   [10240, 320]                  3481600 dense_other     blk.46.hc_attn_down.weight
+  1184  6        31233227616   2912 Q8_0   [10240, 4]                      43520 dense_other     blk.46.hc_attn_inject.weight
+  1185  6        31233271136   1376 F32    [10240]                         40960 dense_other     blk.46.hc_attn_norm.weight
+  1186  6        31233312096   1376 Q8_0   [320, 10240]                  3481600 dense_other     blk.46.hc_attn_up.weight
+  1187  6        31236793696   1376 Q8_0   [10240, 320]                  3481600 dense_other     blk.46.hc_ffn_down.weight
+  1188  6        31240275296   1376 Q8_0   [10240, 4]                      43520 dense_other     blk.46.hc_ffn_inject.weight
+  1189  6        31240318816   3936 F32    [10240]                         40960 dense_other     blk.46.hc_ffn_norm.weight
+  1190  6        31240359776   3936 Q8_0   [320, 10240]                  3481600 dense_other     blk.46.hc_ffn_up.weight
+  1191  6        31243841376   3936 F32    [48]                              192 dense_other     blk.46.ssm_a
+  1192  6        31243841568     32 Q8_0   [2560, 48]                     130560 dense_other     blk.46.ssm_alpha.weight
+  1193  6        31243972128   3616 Q8_0   [2560, 48]                     130560 dense_other     blk.46.ssm_beta.weight
+  1194  6        31244102688   3104 F32    [4, 10240]                     163840 dense_other     blk.46.ssm_conv1d.weight
+  1195  6        31244266528   3104 F32    [48]                              192 dense_other     blk.46.ssm_dt.bias
+  1196  6        31244266720   3296 F32    [128]                             512 dense_other     blk.46.ssm_norm.weight
+  1197  6        31244267232   3808 Q8_0   [6144, 2560]                 16711680 dense_other     blk.46.ssm_out.weight
+  1198  6        31260978912   3808 Q8_0   [2560, 512]                   1392640 dense_other     blk.47.attn_k.weight
+  1199  6        31262371552   3808 F32    [256]                            1024 dense_other     blk.47.attn_k_norm.weight
+  1200  6        31262372576    736 Q8_0   [6144, 2560]                 16711680 dense_other     blk.47.attn_output.weight
+  1201  6        31279084256    736 Q8_0   [2560, 12288]                33423360 dense_other     blk.47.attn_q.weight
+  1202  6        31312507616    736 F32    [256]                            1024 dense_other     blk.47.attn_q_norm.weight
+  1203  6        31312508640   1760 Q8_0   [2560, 512]                   1392640 dense_other     blk.47.attn_v.weight
+  1204  6        31313901280   1760 Q8_0   [640, 2560, 512]            891289600 routed_experts  blk.47.ffn_down_exps.weight
+  1205  6        32205190880   1760 Q8_0   [640, 2560]                   1740800 shared_expert   blk.47.ffn_down_shexp.weight
+  1206  6        32206931680   1760 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.47.ffn_gate_exps.weight
+  1207  6        33098221280   1760 F32    [2560, 512]                   5242880 dense_other     blk.47.ffn_gate_inp.weight
+  1208  6        33103464160   1760 F32    [2560]                          10240 shared_expert   blk.47.ffn_gate_inp_shexp.weight
+  1209  6        33103474400   3808 Q8_0   [2560, 640]                   1740800 shared_expert   blk.47.ffn_gate_shexp.weight
+  1210  6        33105215200   3808 Q8_0   [2560, 640, 512]            891289600 routed_experts  blk.47.ffn_up_exps.weight
+  1211  6        33996504800   3808 Q8_0   [2560, 640]                   1740800 shared_expert   blk.47.ffn_up_shexp.weight
+  1212  6        33998245600   3808 Q8_0   [10240, 320]                  3481600 dense_other     blk.47.hc_attn_down.weight
+  1213  6        34001727200   3808 Q8_0   [10240, 4]                      43520 dense_other     blk.47.hc_attn_inject.weight
+  1214  6        34001770720   2272 F32    [10240]                         40960 dense_other     blk.47.hc_attn_norm.weight
+  1215  6        34001811680   2272 Q8_0   [320, 10240]                  3481600 dense_other     blk.47.hc_attn_up.weight
+  1216  6        34005293280   2272 Q8_0   [10240, 320]                  3481600 dense_other     blk.47.hc_ffn_down.weight
+  1217  6        34008774880   2272 Q8_0   [10240, 4]                      43520 dense_other     blk.47.hc_ffn_inject.weight
+  1218  6        34008818400    736 F32    [10240]                         40960 dense_other     blk.47.hc_ffn_norm.weight
+  1219  6        34008859360    736 Q8_0   [320, 10240]                  3481600 dense_other     blk.47.hc_ffn_up.weight
+  1220  6        34012340960    736 F32    [128]                             512 dense_other     blk.47.indexer.k_norm.weight
+  1221  6        34012341472   1248 BF16   [2560, 128]                    655360 dense_other     blk.47.indexer.k_proj.weight
+  1222  6        34012996832   1248 F32    [128]                             512 dense_other     blk.47.indexer.q_norm.weight
+  1223  6        34012997344   1760 BF16   [2560, 512]                   2621440 dense_other     blk.47.indexer.q_proj.weight
+qwen4exp inspect: 0.006 s, major page faults during inspect 0, process read_bytes 0 (whole process, includes shared libraries)
