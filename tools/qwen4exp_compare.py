@@ -197,10 +197,11 @@ def metrics(r, t):
 
 
 class Ctx:
-    def __init__(self, ref_dir, test_dir, rents, tents, act_q8):
+    def __init__(self, ref_dir, test_dir, rents, tents, act_q8, rechunk=False):
         self.ref_dir, self.test_dir = ref_dir, test_dir
         self.rents, self.tents = rents, tents
         self.act_q8 = act_q8
+        self.rechunk = rechunk
         self.ref_toks = chunk_tokens(rents)
         self.test_toks = chunk_tokens(tents)
         self.router_rows = 0
@@ -264,12 +265,24 @@ def compare_entry(ctx, re, te):
     tol = tolerance(cls, re["layer"], act_q8)
     res = {"key": re["key"], "name": re["name"], "layer": re["layer"], "class": cls, "tol": tol}
     filtered = re["name"] in ("indexer_k", "indexer_score")
-    if chunk_shapes(re) != chunk_shapes(te) and not filtered:
+    rechunked = chunk_shapes(re) != chunk_shapes(te)
+    if rechunked and not filtered and not ctx.rechunk:
         res.update(ok=False, why=f"shape {chunk_shapes(te)} != ref {chunk_shapes(re)}")
         return res
     rraw, r = load_f32(ctx.ref_dir, re)
     traw, t = load_f32(ctx.test_dir, te)
-    if filtered:
+    if rechunked and re["name"] == "indexer_k" and ctx.rechunk:
+        # one cache snapshot per chunk: compare the snapshots taken after the last chunk
+        def last(a, e):
+            ne = chunk_shapes(e)[-1]
+            n = ne[0] * ne[1] * ne[2] * ne[3]
+            return a[len(a) - n:], {"chunks": [{"ne": list(ne)}]}
+        r, re_last = last(r, re)
+        t, te_last = last(t, te)
+        r = filled_view("indexer_k", r, re_last, [sum(ctx.ref_toks)] if ctx.ref_toks else None)
+        t = filled_view("indexer_k", t, te_last, [sum(ctx.test_toks)] if ctx.test_toks else None)
+        res["compared_values"] = len(r)
+    elif filtered:
         r = filled_view(re["name"], r, re, ctx.ref_toks)
         t = filled_view(te["name"], t, te, ctx.test_toks)
         res["compared_values"] = len(r)
@@ -321,6 +334,9 @@ def main():
     ap.add_argument("--allow-missing", action="store_true", help="tensors absent from TEST do not fail")
     ap.add_argument("--json", help="write the full report here")
     ap.add_argument("-q", "--quiet", action="store_true", help="print failures and the summary only")
+    ap.add_argument("--rechunk", action="store_true",
+                    help="allow different ubatch splits (e.g. an -ub 1 dump against an -ub 512 one): "
+                         "token-major tensors are compared flat, indexer_k by its last snapshot")
     args = ap.parse_args()
 
     try:
@@ -330,7 +346,7 @@ def main():
         print(f"error: {e}", file=sys.stderr)
         return 2
 
-    ctx = Ctx(args.ref, args.test, rents, tents, args.act_q8)
+    ctx = Ctx(args.ref, args.test, rents, tents, args.act_q8, args.rechunk)
     results, missing = [], []
     for re in rm["tensors"]:   # the manifest lists tensors in graph order of first appearance
         te = tents.get(re["key"])
