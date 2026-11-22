@@ -16,10 +16,14 @@
 //   F8  cell list not strictly ascending, duplicated cells, wrong n_sel
 //   F9  attention over the selected cells differing from a CPU softmax over those cells
 //   F10 host bookkeeping (visible pools, tail, new-pool ranges, dense bound) off by one
+//   F11 pooled keys not stored the way llama.cpp's F16 indexer cache holds them: raw member
+//       keys rounded to F16 before the mean, the pooled key rounded to F16 (T2.2)
 //
 // Exit 0 pass, 1 fail, 77 skip (no GPU).
 
 #include "model/qwen4exp/q4x_qsa.h"
+
+#include <cuda_fp16.h>
 
 #include <algorithm>
 #include <cmath>
@@ -117,17 +121,27 @@ void ref_rope(float* x, int64_t pos, int n_rot, float base) {
     }
 }
 
+float h16(float x) { return __half2float(__float2half_rn(x)); }
+
+// llama.cpp's indexer cache is F16 (the K cache type): members are read back rounded to F16
+// and the pooled key is stored (and read for scoring) as F16. f16_members = false gives the
+// F11 mutant (members pooled in f32).
 void ref_pool(const QsaShape& s, const std::vector<float>& k_raw, int64_t j, int64_t rope_pos,
-              const std::vector<float>& k_norm, float* out) {
+              const std::vector<float>& k_norm, float* out, bool f16_members = true) {
     const int d = s.head_dim;
+    auto member = [&](int64_t pos, int i) {
+        const float v = k_raw[(size_t)pos * d + i];
+        return f16_members ? h16(v) : v;
+    };
     std::vector<float> mean(d);
     for (int i = 0; i < d; ++i) {
-        float acc = k_raw[(size_t)(s.kpool * j) * d + i];
-        for (int m = 1; m < s.kpool; ++m) acc += k_raw[(size_t)(s.kpool * j + m) * d + i];
+        float acc = member(s.kpool * j, i);
+        for (int m = 1; m < s.kpool; ++m) acc += member(s.kpool * j + m, i);
         mean[i] = acc * (1.0f / float(s.kpool));
     }
     ref_rms(mean.data(), d, s.eps, k_norm.data(), out);
     ref_rope(out, rope_pos, s.n_rot, s.rope_theta);
+    for (int i = 0; i < d; ++i) out[i] = h16(out[i]);
 }
 
 // Stable sort by descending score; the first top_pools entries, ascending, then the tail.
@@ -242,24 +256,37 @@ void check_pooled_keys(const QsaShape& s, int64_t n_pos, std::vector<float>& k_r
     expect(one.n_tokens == n_pos, "append did not advance n_tokens");
     pooled_out = copy_back(one.pooled, (size_t)n_pools * d);
 
-    std::vector<float> ref(d), wrong(d);
-    double worst = 0, scale = 0, min_gap_wrong = INFINITY;
+    std::vector<float> ref(d), wrong(d), f32_members(d);
+    double worst_ulps = 0, scale = 0, min_gap_wrong = INFINITY;
+    int64_t exact = 0, exact_f32_members = 0, not_f16 = 0;
     for (int64_t j = 0; j < n_pools; ++j) {
         ref_pool(s, k_raw, j, s.kpool * j, k_norm, ref.data());
+        ref_pool(s, k_raw, j, s.kpool * j, k_norm, f32_members.data(), false);
         double gap_wrong = 0;
         ref_pool(s, k_raw, j, s.kpool * j + s.kpool - 1, k_norm, wrong.data());
         for (int i = 0; i < d; ++i) {
             const float g = pooled_out[(size_t)j * d + i];
-            worst = std::max(worst, double(std::fabs(g - ref[i])));
+            // both sides end in an F16 rounding: a ~1e-7 difference before it may move one ulp
+            const double ulp = std::ldexp(1.0, std::ilogb(std::max(std::fabs(ref[i]), 6.1e-5f)) - 10);
+            worst_ulps = std::max(worst_ulps, double(std::fabs(g - ref[i])) / ulp);
             scale = std::max(scale, double(std::fabs(ref[i])));
             gap_wrong = std::max(gap_wrong, double(std::fabs(g - wrong[i])));
+            exact += g == ref[i];
+            exact_f32_members += g == f32_members[i];
+            not_f16 += g != h16(g);
         }
         if (j > 0) min_gap_wrong = std::min(min_gap_wrong, gap_wrong);
     }
-    std::printf("pooled keys: %lld pools, max|gpu-cpu| = %.3g (scale %.3g); "
-                "min distance to the rope-at-4j+3 variant = %.3g\n",
-                (long long)n_pools, worst, scale, min_gap_wrong);
-    expect(worst <= 1e-5 * scale, "pooled keys differ from CPU (mean, norm, rope at 4j)");
+    const int64_t total = n_pools * d;
+    std::printf("pooled keys: %lld pools, max|gpu-cpu| = %.3g f16 ulps (scale %.3g); exact %lld/%lld "
+                "(f32-member mutant %lld); non-F16 values %lld; min distance to the rope-at-4j+3 "
+                "variant = %.3g\n",
+                (long long)n_pools, worst_ulps, scale, (long long)exact, (long long)total,
+                (long long)exact_f32_members, (long long)not_f16, min_gap_wrong);
+    expect(worst_ulps <= 1.0, "pooled keys differ from CPU (mean, norm, rope at 4j) by > 1 f16 ulp");
+    expect(not_f16 == 0, "pooled keys not rounded to F16 (F11)");
+    expect(exact >= total * 99 / 100 && exact > exact_f32_members + total / 20,
+           "pooled keys do not round their members to F16 (F11)");
     expect(min_gap_wrong > 1e-3 * scale, "pooled keys indistinguishable from rope at 4j+3");
 
     // Same sequence split into uneven appends, crossing pool boundaries in every phase.

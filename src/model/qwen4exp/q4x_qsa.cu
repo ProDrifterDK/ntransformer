@@ -73,6 +73,11 @@ __device__ void rope_row(const float* src, float* dst, int d, int n_rot, int64_t
     }
 }
 
+// The indexer cache of llama.cpp (llama_memory_hybrid_idx) has the attention K cache's type,
+// F16 by default, and holds raw key | pooled key per cell: raw keys are rounded to F16 before
+// they are pooled, and pooled keys are rounded to F16 when stored and read back for scoring.
+__device__ __forceinline__ float f16_round(float x) { return __half2float(__float2half_rn(x)); }
+
 // K22a: one block per completed pool.
 __global__ void k_qsa_pool(const float* k_raw, const float* ring, int64_t p0, int64_t first_pool,
                            int kpool, int d, const float* k_norm, float eps, int n_rot,
@@ -88,14 +93,18 @@ __global__ void k_qsa_pool(const float* k_raw, const float* ring, int64_t p0, in
             const int64_t pos = j * kpool + m;
             const float* src = pos < p0 ? ring + (size_t)(pos % kpool) * d
                                         : k_raw + (size_t)(pos - p0) * d;
-            acc = m == 0 ? src[i] : __fadd_rn(acc, src[i]);
+            const float v = f16_round(src[i]);
+            acc = m == 0 ? v : __fadd_rn(acc, v);
         }
         row[i] = __fmul_rn(acc, inv);
     }
     __syncthreads();
     rms_norm_row(row, d, eps, k_norm, red);
     // Rotated to the pool's first member (llama-memory-hybrid-idx.cpp: new_pool_pos).
-    rope_row(row, pooled + (size_t)j * d, d, n_rot, j * kpool, theta_scale);
+    float* out = pooled + (size_t)j * d;
+    rope_row(row, out, d, n_rot, j * kpool, theta_scale);
+    __syncthreads();
+    for (int i = threadIdx.x; i < d; i += blockDim.x) out[i] = f16_round(out[i]);
 }
 
 // Keeps the raw keys of the last kpool positions; runs after k_qsa_pool on the stream.
