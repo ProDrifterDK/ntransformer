@@ -875,7 +875,8 @@ struct Engine::Impl {
         if (!opt.trace_path.empty()) {
             trace = fopen(opt.trace_path.c_str(), "w");
             if (!trace) throw std::runtime_error("qwen4exp: cannot open Q4X_TRACE file " + opt.trace_path);
-            fprintf(trace, "# qwen4exp routing trace: pos token layer ids weights sources(V=vram R=ram N=nvme)\n");
+            fprintf(trace, "# qwen4exp routing trace, tab-separated: pos layer ids(top-k order) weights "
+                           "sources(V=vram R=ram N=nvme)\n");
         }
         st.engine_vram_bytes = dev_bytes;
         st_base = streamer->stats();
