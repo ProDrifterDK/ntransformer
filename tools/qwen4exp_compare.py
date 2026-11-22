@@ -11,6 +11,16 @@ Per tensor it reports rel-L2 (||t-r|| / ||r||), cosine, max-abs and max|ref|, ch
 tolerance of the tensor's op class (section 5.3 table) and names the first failing tensor
 in the reference's graph order. Exit status: 0 all pass, 1 any failure, 2 usage/IO error.
 
+Special cases:
+- indexer_k holds every pool slot of the indexer cache (64 at n_ctx 4096) and indexer_score
+  every pool column; only the filled pools (floor(n_end / kpool) after a chunk) and, per
+  query row at position r, the visible pools (floor((r + 1) / kpool)) are compared.
+- Equal infinities at the same index (masked scores) count as equal, not as non-finite.
+- Router top-10 sets (ffn_moe_topk / ffn_moe_argsort): default column, a (token, layer)
+  mismatch is allowed only where the reference's p10 - p11 < 1e-3 (p from ffn_moe_probs of
+  REF, else of TEST), and at least 99 % of all (token, layer) sets must match; with --act-q8
+  every set must match.
+
 Standard library only (the system python has no numpy).
 """
 
@@ -35,6 +45,8 @@ NAME_CLASS = {
     "ple_embd": ELEMENTWISE, "hc_init": ELEMENTWISE, "hc_norm": ELEMENTWISE,
     "hc_inject": GEMV, "hc_mixed": GEMV, "result_norm": GEMV,   # hc mix contains the down/up GEMVs
     "linear_attn_qkv_mixed": GEMV, "z": GEMV,
+    # raw projections, dumped only with the extra oracle filter (beta|alpha|Qcur_full|indexer_k_raw)
+    "beta": GEMV, "alpha": GEMV, "Qcur_full": GEMV, "indexer_k_raw": GEMV,   # the last is a BF16 GEMV
     "beta_sigmoid": ELEMENTWISE, "gate": ELEMENTWISE, "conv_output_silu": ELEMENTWISE,
     "q_conv_predelta": ELEMENTWISE, "k_conv_predelta": ELEMENTWISE,
     "final_output": ELEMENTWISE, "linear_attn_out": GEMV,
@@ -42,6 +54,7 @@ NAME_CLASS = {
     "indexer_q": ELEMENTWISE, "indexer_k": ELEMENTWISE, "indexer_score": ELEMENTWISE,
     "attn_pregate": ELEMENTWISE, "attn_gated": ELEMENTWISE,
     "ple_gate": ELEMENTWISE, "ple_gated_value": GEMV, "ple_conv_out": ELEMENTWISE,
+    "ffn_moe_probs": ELEMENTWISE,
     "ffn_moe_argsort": ROUTER, "ffn_moe_topk": ROUTER,
     "ffn_moe_weights_norm": ELEMENTWISE, "ffn_moe_out": GEMV,
     "ffn_shexp_gated": GEMV, "ffn_out": GEMV, "hc_combine": ELEMENTWISE,
@@ -50,6 +63,9 @@ NAME_CLASS = {
 
 N_LAYER = 48
 N_EXPERT_USED = 10
+KPOOL = 4                 # qwen4exp attention.compress_ratios (llama.cpp enforces one kpool)
+ROUTER_TIE_GAP = 1e-3     # DESIGN 5.3: a top-10 mismatch is allowed only where p10 - p11 < 1e-3
+ROUTER_MIN_MATCH = 0.99
 
 
 def is_full_attn_layer(il):
@@ -75,7 +91,7 @@ def tolerance(cls, il, act_q8):
     if cls == GDN:
         return {"rel_l2": 1e-5}
     if cls == ROUTER:
-        return {"set_match_frac": 1.0 if act_q8 else 0.99}
+        return {"set_match_frac": 1.0} if act_q8 else {"mismatch_only_where_gap_lt": ROUTER_TIE_GAP}
     if cls == L_LAST:
         if act_q8:
             return {"rel_l2": 1e-3, "cos": 0.999}
@@ -120,13 +136,46 @@ def rows(a, entry):
             off += ne[0]
 
 
+def chunk_tokens(ents):
+    """Tokens per dumped chunk, from result_output (one logits row per token)."""
+    e = ents.get("result_output")
+    if e is None:
+        return None
+    return [ne[1] * ne[2] * ne[3] for ne in chunk_shapes(e)]
+
+
+def filled_view(name, a, entry, toks):
+    """indexer_k / indexer_score: the values that carry meaning, flattened; else a itself."""
+    if name not in ("indexer_k", "indexer_score") or toks is None:
+        return a
+    shapes = chunk_shapes(entry)
+    if len(shapes) != len(toks):
+        return a
+    out = array("f")
+    off, n_end = 0, 0
+    for ne, nt in zip(shapes, toks):
+        start = n_end
+        n_end += nt
+        size = ne[0] * ne[1] * ne[2] * ne[3]
+        if name == "indexer_k":              # [head_dim, 1, n_pool]: pools filled after the chunk
+            filled = min(n_end // KPOOL, ne[2])
+            out.extend(a[off:off + filled * ne[0] * ne[1]])
+        else:                                # [n_pool, n_tok]: row r sees floor((r+1)/kpool) pools
+            for i in range(ne[1] * ne[2] * ne[3]):
+                vis = min((start + i + 1) // KPOOL, ne[0])
+                out.extend(a[off + i * ne[0]:off + i * ne[0] + vis])
+        off += size
+    return out
+
+
 def metrics(r, t):
     dd = rr = tt = rt = 0.0
     max_abs = max_ref = 0.0
     nan = False
     for x, y in zip(r, t):
         if x != x or y != y or math.isinf(x) or math.isinf(y):
-            nan = True
+            if not (math.isinf(x) and x == y):   # equal infinities (masked slots) agree
+                nan = True
             continue
         d = y - x
         dd += d * d
@@ -147,20 +196,88 @@ def metrics(r, t):
     return {"rel_l2": rel_l2, "cos": cos, "max_abs": max_abs, "max_ref": max_ref, "nonfinite": nan}
 
 
-def compare_entry(ref_dir, test_dir, re, te, act_q8):
+class Ctx:
+    def __init__(self, ref_dir, test_dir, rents, tents, act_q8):
+        self.ref_dir, self.test_dir = ref_dir, test_dir
+        self.rents, self.tents = rents, tents
+        self.act_q8 = act_q8
+        self.ref_toks = chunk_tokens(rents)
+        self.test_toks = chunk_tokens(tents)
+        self.router_rows = 0
+        self.router_same = 0
+        self.router_bad = []      # (key, row, gap) of mismatches not covered by the escape
+        self._probs = {}
+
+    def probs(self, il):
+        """Per-token router probabilities of layer il (REF preferred), or None."""
+        if il in self._probs:
+            return self._probs[il]
+        key = f"ffn_moe_probs-{il}"
+        src = None
+        for d, ents in ((self.ref_dir, self.rents), (self.test_dir, self.tents)):
+            if key in ents:
+                _, a = load_f32(d, ents[key])
+                src = (d == self.ref_dir, [list(x) for x in rows(a, ents[key])])
+                break
+        self._probs[il] = src
+        return src
+
+
+def router_check(ctx, re, r, te, t, res, fails):
+    k = N_EXPERT_USED
+    rr, tr = list(rows(r, re)), list(rows(t, te))
+    probs = ctx.probs(re["layer"])
+    same, mism = 0, []
+    for i, (a, b) in enumerate(zip(rr, tr)):
+        if set(a[:k]) == set(b[:k]):
+            same += 1
+            continue
+        gap = None
+        if probs is not None and i < len(probs[1]):
+            p = sorted(probs[1][i], reverse=True)
+            gap = p[k - 1] - p[k]
+        mism.append({"row": i, "gap_p10_p11": gap, "ref_only": sorted(set(a[:k]) - set(b[:k])),
+                     "test_only": sorted(set(b[:k]) - set(a[:k]))})
+    frac = same / len(rr) if rr else 1.0
+    res["set_match_frac"] = frac
+    res["set_mismatches"] = mism
+    res["probs_from"] = None if probs is None else ("ref" if probs[0] else "test")
+    if re["name"] == "ffn_moe_topk":
+        ctx.router_rows += len(rr)
+        ctx.router_same += same
+    if ctx.act_q8:
+        if mism:
+            fails.append(f"top-{k} set match {frac:.4f} < 1.0")
+        return
+    uncovered = [m for m in mism if m["gap_p10_p11"] is None or m["gap_p10_p11"] >= ROUTER_TIE_GAP]
+    if uncovered:
+        if re["name"] == "ffn_moe_topk":
+            ctx.router_bad.extend((re["key"], m["row"], m["gap_p10_p11"]) for m in uncovered)
+        gaps = ", ".join(f"row {m['row']} gap {'n/a' if m['gap_p10_p11'] is None else format(m['gap_p10_p11'], '.2e')}"
+                         for m in uncovered[:4])
+        fails.append(f"top-{k} set differs outside the near-tie escape ({gaps})")
+
+
+def compare_entry(ctx, re, te):
+    act_q8 = ctx.act_q8
     cls = op_class(re)
     tol = tolerance(cls, re["layer"], act_q8)
     res = {"key": re["key"], "name": re["name"], "layer": re["layer"], "class": cls, "tol": tol}
-    if chunk_shapes(re) != chunk_shapes(te):
+    filtered = re["name"] in ("indexer_k", "indexer_score")
+    if chunk_shapes(re) != chunk_shapes(te) and not filtered:
         res.update(ok=False, why=f"shape {chunk_shapes(te)} != ref {chunk_shapes(re)}")
         return res
-    rraw, r = load_f32(ref_dir, re)
-    traw, t = load_f32(test_dir, te)
+    rraw, r = load_f32(ctx.ref_dir, re)
+    traw, t = load_f32(ctx.test_dir, te)
+    if filtered:
+        r = filled_view(re["name"], r, re, ctx.ref_toks)
+        t = filled_view(te["name"], t, te, ctx.test_toks)
+        res["compared_values"] = len(r)
     if len(r) != len(t):
         res.update(ok=False, why=f"length {len(t)} != ref {len(r)}")
         return res
     if rraw == traw:
-        max_ref = max((abs(x) for x in r if x == x), default=0.0)
+        max_ref = max((abs(x) for x in r if x == x and not math.isinf(x)), default=0.0)
         m = {"rel_l2": 0.0, "cos": 1.0, "max_abs": 0.0, "max_ref": max_ref, "nonfinite": any(x != x for x in r)}
         m["identical"] = True
     else:
@@ -180,13 +297,7 @@ def compare_entry(ref_dir, test_dir, re, te, act_q8):
     if "cos" in tol and m["cos"] < tol["cos"]:
         fails.append(f"cos {m['cos']:.6f} < {tol['cos']}")
     if cls == ROUTER:
-        k = N_EXPERT_USED
-        rr, tr = list(rows(r, re)), list(rows(t, te))
-        same = sum(1 for a, b in zip(rr, tr) if set(a[:k]) == set(b[:k]))
-        frac = same / len(rr) if rr else 1.0
-        res["set_match_frac"] = frac
-        if frac < tol["set_match_frac"]:
-            fails.append(f"top-{k} set match {frac:.4f} < {tol['set_match_frac']}")
+        router_check(ctx, re, r, te, t, res, fails)
     if cls == LOGITS:
         bad = []
         for i, (a, b) in enumerate(zip(rows(r, re), rows(t, te))):
@@ -219,6 +330,7 @@ def main():
         print(f"error: {e}", file=sys.stderr)
         return 2
 
+    ctx = Ctx(args.ref, args.test, rents, tents, args.act_q8)
     results, missing = [], []
     for re in rm["tensors"]:   # the manifest lists tensors in graph order of first appearance
         te = tents.get(re["key"])
@@ -226,11 +338,22 @@ def main():
             missing.append(re["key"])
             continue
         try:
-            results.append(compare_entry(args.ref, args.test, re, te, args.act_q8))
+            results.append(compare_entry(ctx, re, te))
         except (OSError, ValueError) as e:
             results.append({"key": re["key"], "name": re["name"], "layer": re["layer"], "class": op_class(re),
                             "ok": False, "why": f"io: {e}"})
     extra = sorted(set(tents) - set(rents))
+
+    # aggregate router rule (default column): >= 99 % of all (token, layer) top-10 sets equal
+    router = None
+    if ctx.router_rows:
+        frac = ctx.router_same / ctx.router_rows
+        router = {"rows": ctx.router_rows, "same": ctx.router_same, "frac": frac,
+                  "outside_escape": len(ctx.router_bad)}
+        if not args.act_q8 and frac < ROUTER_MIN_MATCH:
+            results.append({"key": "router(all layers)", "name": "router", "layer": -1, "class": ROUTER,
+                            "ok": False, "why": f"top-10 set match {frac:.4f} < {ROUTER_MIN_MATCH} over all "
+                                                f"(token, layer)"})
 
     first_fail = next((r for r in results if not r["ok"]), None)
     n_fail = sum(1 for r in results if not r["ok"])
@@ -248,6 +371,9 @@ def main():
     print()
     print(f"compared {len(results)} tensors, {n_fail} failing, {len(missing)} missing in TEST, "
           f"{len(extra)} only in TEST")
+    if router:
+        print(f"router top-10 sets: {router['same']}/{router['rows']} (token, layer) equal ({router['frac']:.4f}); "
+              f"{router['outside_escape']} mismatches outside the p10-p11 < {ROUTER_TIE_GAP} escape")
     if first_fail:
         print(f"first failing tensor: {first_fail['key']} ({first_fail['class']}): {first_fail['why']}")
     else:
@@ -260,7 +386,8 @@ def main():
         with open(args.json, "w") as f:
             json.dump({"ref": args.ref, "test": args.test, "act_q8": args.act_q8, "status": status,
                        "first_failing_tensor": first_fail["key"] if first_fail else None,
-                       "missing_in_test": missing, "only_in_test": extra, "results": results}, f, indent=1)
+                       "router": router, "missing_in_test": missing, "only_in_test": extra,
+                       "results": results}, f, indent=1)
     return status
 
 
