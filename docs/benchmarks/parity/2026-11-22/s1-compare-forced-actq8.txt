@@ -1,0 +1,14 @@
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+hc_mixed-11                      gemv         6.257e-05  0.999999998  1.626e-03  1.750e+01  FAIL rel_l2 6.257e-05 > 1.0e-05
+ffn_moe_out-17                   gemv         4.449e-05  0.999999999  4.925e-06  2.626e-01  FAIL rel_l2 4.449e-05 > 1.0e-05
+ffn_out-17                       gemv         4.294e-05  0.999999999  4.926e-06  2.630e-01  FAIL rel_l2 4.294e-05 > 1.0e-05
+ffn_moe_out-19                   gemv         2.980e-05  1.000000000  4.996e-06  1.135e-01  FAIL rel_l2 2.980e-05 > 1.0e-05
+ffn_out-19                       gemv         2.936e-05  1.000000000  4.996e-06  1.124e-01  FAIL rel_l2 2.936e-05 > 1.0e-05
+hc_mixed-20.dup1                 gemv         1.812e-05  1.000000000  4.507e-04  3.368e+00  FAIL rel_l2 1.812e-05 > 1.0e-05
+hc_mixed-27                      gemv         1.849e-05  1.000000000  2.223e-04  2.817e+01  FAIL rel_l2 1.849e-05 > 1.0e-05
+hc_mixed-29.dup1                 gemv         5.658e-05  0.999999998  1.046e-03  3.410e+00  FAIL rel_l2 5.658e-05 > 1.0e-05
+hc_inject-29.dup1                gemv         1.258e-05  1.000000000  4.123e-04  1.855e+01  FAIL rel_l2 1.258e-05 > 1.0e-05
+
+compared 1316 tensors, 9 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 384/384 (token, layer) equal (1.0000); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: hc_mixed-11 (gemv): rel_l2 6.257e-05 > 1.0e-05

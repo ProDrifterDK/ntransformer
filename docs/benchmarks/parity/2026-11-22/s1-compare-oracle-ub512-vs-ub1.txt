@@ -1,0 +1,84 @@
+# excerpt: layers 0-3, every l_last, the head and the summary (failures only, -q); regenerate the full table with the README command
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+hc_mixed-2.dup1                  gemv         2.121e-04  0.999999978  2.333e-03  5.587e+00  FAIL rel_l2 2.121e-04 > 1.0e-05
+ffn_moe_probs-2                  elementwise  1.007e-04  0.999999995  1.125e-05  6.619e-02  FAIL max_abs 1.125e-05 > 6.619e-07
+ffn_moe_weights_norm-2           elementwise  1.057e-04  0.999999994  6.628e-05  3.367e-01  FAIL max_abs 6.628e-05 > 3.367e-06
+ffn_moe_out-2                    gemv         1.230e-03  0.999999244  1.346e-04  1.342e-01  FAIL rel_l2 1.230e-03 > 1.0e-05
+ffn_shexp_gated-2                gemv         9.720e-04  0.999999528  1.734e-04  1.510e-01  FAIL rel_l2 9.720e-04 > 1.0e-05
+ffn_out-2                        gemv         1.054e-03  0.999999444  1.789e-04  1.912e-01  FAIL rel_l2 1.054e-03 > 1.0e-05
+hc_norm-3                        elementwise  4.626e-04  0.999999893  1.214e-02  2.237e+01  FAIL max_abs 1.214e-02 > 2.237e-04
+hc_mixed-3                       gemv         8.262e-04  0.999999659  6.505e-03  6.294e+00  FAIL rel_l2 8.262e-04 > 1.0e-05
+indexer_k_raw-3                  gemv         7.284e-04  0.999999736  7.056e-03  4.909e+00  FAIL rel_l2 7.284e-04 > 1.0e-05
+Qcur_full-3                      gemv         5.679e-04  0.999999839  1.726e-02  1.256e+01  FAIL rel_l2 5.679e-04 > 1.0e-05
+Qcur-3                           elementwise  1.280e-03  0.999999181  2.317e-02  1.142e+01  FAIL max_abs 2.317e-02 > 1.142e-04
+Vcur-3                           gemv         1.602e-03  0.999998717  6.707e-03  3.438e+00  FAIL rel_l2 1.602e-03 > 1.0e-05
+Vcur-3.dup1                      gemv         1.602e-03  0.999998717  6.707e-03  3.438e+00  FAIL rel_l2 1.602e-03 > 1.0e-05
+Kcur-3                           gemv         1.859e-03  0.999998281  8.455e-03  2.174e+00  FAIL rel_l2 1.859e-03 > 1.0e-05
+Kcur-3.dup1                      elementwise  1.698e-03  0.999998559  2.590e-02  5.078e+00  FAIL max_abs 2.590e-02 > 5.078e-05
+indexer_q-3                      elementwise  6.119e-04  0.999999813  5.920e-03  3.692e+00  FAIL max_abs 5.920e-03 > 3.692e-05
+indexer_k-3                      elementwise  4.350e-04  0.999999905  1.953e-03  3.723e+00  FAIL max_abs 1.953e-03 > 3.723e-05
+indexer_score-3                  elementwise  5.356e-05  0.999999999  1.300e-03  1.191e+01  FAIL max_abs 1.300e-03 > 1.191e-04
+attn_pregate-3                   elementwise  9.100e-04  0.999999586  7.600e-03  3.438e+00  FAIL max_abs 7.600e-03 > 3.438e-05
+attn_gated-3                     elementwise  8.611e-04  0.999999629  2.096e-03  1.339e+00  FAIL max_abs 2.096e-03 > 1.339e-05
+attn_output-3                    gemv         3.547e-03  0.999993711  3.147e-03  9.275e-01  FAIL rel_l2 3.547e-03 > 1.0e-05
+hc_inject-3                      gemv         4.076e-05  0.999999999  1.660e-03  1.900e+01  FAIL rel_l2 4.076e-05 > 1.0e-05
+hc_combine-3                     elementwise  5.355e-04  0.999999857  1.942e-04  5.075e-01  FAIL max_abs 1.942e-04 > 5.075e-06
+hc_norm-3.dup1                   elementwise  1.196e-03  0.999999285  2.480e-02  3.793e+01  FAIL max_abs 2.480e-02 > 3.793e-04
+hc_mixed-3.dup1                  gemv         3.105e-03  0.999995191  7.676e-02  2.515e+00  FAIL rel_l2 3.105e-03 > 1.0e-05
+ffn_moe_probs-3                  elementwise  2.544e-03  0.999996766  8.198e-05  5.575e-02  FAIL max_abs 8.198e-05 > 5.575e-07
+ffn_moe_weights_norm-3           elementwise  1.950e-03  0.999998100  7.622e-04  4.444e-01  FAIL max_abs 7.622e-04 > 4.444e-06
+ffn_moe_out-3                    gemv         1.032e-02  0.999947263  5.121e-04  4.076e-02  FAIL rel_l2 1.032e-02 > 1.0e-05
+ffn_shexp_gated-3                gemv         9.561e-03  0.999954288  2.711e-04  4.407e-02  FAIL rel_l2 9.561e-03 > 1.0e-05
+ffn_out-3                        gemv         1.002e-02  0.999950158  5.434e-04  4.491e-02  FAIL rel_l2 1.002e-02 > 1.0e-05
+hc_inject-3.dup1                 gemv         7.747e-04  0.999999733  8.993e-03  6.068e+00  FAIL rel_l2 7.747e-04 > 1.0e-05
+l_last-3                         l_last       1.375e-03  0.999999054  4.824e-04  4.995e-01  FAIL rel_l2 1.375e-03 > 1.0e-03
+l_last-4                         l_last       1.152e-02  0.999933666  7.107e-03  4.951e-01  FAIL rel_l2 1.152e-02 > 1.0e-03
+l_last-5                         l_last       1.247e-02  0.999923589  2.468e-02  3.002e+00  FAIL rel_l2 1.247e-02 > 1.0e-03
+l_last-6                         l_last       1.631e-02  0.999869229  2.464e-02  3.034e+00  FAIL rel_l2 1.631e-02 > 1.0e-03
+l_last-7                         l_last       2.698e-02  0.999640310  2.496e-02  3.004e+00  FAIL rel_l2 2.698e-02 > 1.0e-03
+l_last-8                         l_last       2.679e-02  0.999645704  2.433e-02  3.016e+00  FAIL rel_l2 2.679e-02 > 1.0e-03
+l_last-9                         l_last       2.698e-02  0.999640569  2.441e-02  3.013e+00  FAIL rel_l2 2.698e-02 > 1.0e-03
+l_last-10                        l_last       2.748e-02  0.999626733  2.416e-02  3.073e+00  FAIL rel_l2 2.748e-02 > 1.0e-03
+l_last-11                        l_last       3.064e-02  0.999534403  2.443e-02  2.957e+00  FAIL rel_l2 3.064e-02 > 1.0e-03
+l_last-12                        l_last       3.107e-02  0.999520961  2.452e-02  2.905e+00  FAIL rel_l2 3.107e-02 > 1.0e-03
+l_last-13                        l_last       3.361e-02  0.999438579  2.433e-02  2.935e+00  FAIL rel_l2 3.361e-02 > 1.0e-03
+l_last-14                        l_last       3.737e-02  0.999303815  2.432e-02  2.962e+00  FAIL rel_l2 3.737e-02 > 1.0e-03
+l_last-15                        l_last       4.068e-02  0.999174294  2.494e-02  2.901e+00  FAIL rel_l2 4.068e-02 > 1.0e-03
+l_last-16                        l_last       4.132e-02  0.999148217  2.267e-02  2.879e+00  FAIL rel_l2 4.132e-02 > 1.0e-03
+l_last-17                        l_last       4.336e-02  0.999060354  2.196e-02  2.906e+00  FAIL rel_l2 4.336e-02 > 1.0e-03
+l_last-18                        l_last       5.149e-02  0.998673761  2.531e-02  2.909e+00  FAIL rel_l2 5.149e-02 > 1.0e-03; cos 0.998674 < 0.999
+l_last-19                        l_last       5.193e-02  0.998650653  2.413e-02  2.938e+00  FAIL rel_l2 5.193e-02 > 1.0e-03; cos 0.998651 < 0.999
+l_last-20                        l_last       5.182e-02  0.998656188  2.596e-02  2.884e+00  FAIL rel_l2 5.182e-02 > 1.0e-03; cos 0.998656 < 0.999
+l_last-21                        l_last       5.616e-02  0.998421945  3.120e-02  2.907e+00  FAIL rel_l2 5.616e-02 > 1.0e-03; cos 0.998422 < 0.999
+l_last-22                        l_last       5.601e-02  0.998430284  4.121e-02  2.907e+00  FAIL rel_l2 5.601e-02 > 1.0e-03; cos 0.998430 < 0.999
+l_last-23                        l_last       5.640e-02  0.998408330  3.972e-02  2.916e+00  FAIL rel_l2 5.640e-02 > 1.0e-03; cos 0.998408 < 0.999
+l_last-24                        l_last       5.687e-02  0.998381819  4.124e-02  3.722e+00  FAIL rel_l2 5.687e-02 > 1.0e-03; cos 0.998382 < 0.999
+l_last-25                        l_last       5.807e-02  0.998312698  4.020e-02  3.749e+00  FAIL rel_l2 5.807e-02 > 1.0e-03; cos 0.998313 < 0.999
+l_last-26                        l_last       5.873e-02  0.998273686  3.998e-02  4.948e+00  FAIL rel_l2 5.873e-02 > 1.0e-03; cos 0.998274 < 0.999
+l_last-27                        l_last       6.234e-02  0.998054906  4.033e-02  4.631e+00  FAIL rel_l2 6.234e-02 > 1.0e-03; cos 0.998055 < 0.999
+l_last-28                        l_last       7.117e-02  0.997464419  4.294e-02  4.420e+00  FAIL rel_l2 7.117e-02 > 1.0e-03; cos 0.997464 < 0.999
+l_last-29                        l_last       7.835e-02  0.996926891  5.135e-02  4.368e+00  FAIL rel_l2 7.835e-02 > 1.0e-03; cos 0.996927 < 0.999
+l_last-30                        l_last       8.707e-02  0.996212655  8.283e-02  4.341e+00  FAIL rel_l2 8.707e-02 > 1.0e-03; cos 0.996213 < 0.999
+l_last-31                        l_last       9.138e-02  0.995831306  7.665e-02  4.201e+00  FAIL rel_l2 9.138e-02 > 1.0e-03; cos 0.995831 < 0.999
+l_last-32                        l_last       9.416e-02  0.995576706  8.669e-02  3.812e+00  FAIL rel_l2 9.416e-02 > 1.0e-03; cos 0.995577 < 0.999
+l_last-33                        l_last       9.602e-02  0.995401720  9.056e-02  3.772e+00  FAIL rel_l2 9.602e-02 > 1.0e-03; cos 0.995402 < 0.999
+l_last-34                        l_last       9.829e-02  0.995181761  9.122e-02  3.758e+00  FAIL rel_l2 9.829e-02 > 1.0e-03; cos 0.995182 < 0.999
+l_last-35                        l_last       1.040e-01  0.994610629  9.999e-02  3.803e+00  FAIL rel_l2 1.040e-01 > 1.0e-03; cos 0.994611 < 0.999
+l_last-36                        l_last       9.551e-02  0.995456502  1.082e-01  6.719e+00  FAIL rel_l2 9.551e-02 > 1.0e-03; cos 0.995457 < 0.999
+l_last-37                        l_last       9.882e-02  0.995131095  1.162e-01  6.927e+00  FAIL rel_l2 9.882e-02 > 1.0e-03; cos 0.995131 < 0.999
+l_last-38                        l_last       1.002e-01  0.994993736  1.170e-01  6.937e+00  FAIL rel_l2 1.002e-01 > 1.0e-03; cos 0.994994 < 0.999
+l_last-39                        l_last       1.007e-01  0.994939678  1.312e-01  7.033e+00  FAIL rel_l2 1.007e-01 > 1.0e-03; cos 0.994940 < 0.999
+l_last-40                        l_last       9.572e-02  0.995408407  1.457e-01  7.064e+00  FAIL rel_l2 9.572e-02 > 1.0e-03; cos 0.995408 < 0.999
+l_last-41                        l_last       9.663e-02  0.995322597  1.543e-01  6.966e+00  FAIL rel_l2 9.663e-02 > 1.0e-03; cos 0.995323 < 0.999
+l_last-42                        l_last       9.694e-02  0.995291275  1.677e-01  7.008e+00  FAIL rel_l2 9.694e-02 > 1.0e-03; cos 0.995291 < 0.999
+l_last-43                        l_last       9.884e-02  0.995104651  1.707e-01  7.042e+00  FAIL rel_l2 9.884e-02 > 1.0e-03; cos 0.995105 < 0.999
+l_last-44                        l_last       9.007e-02  0.995942205  2.469e-01  1.149e+01  FAIL rel_l2 9.007e-02 > 1.0e-03; cos 0.995942 < 0.999
+l_last-45                        l_last       8.725e-02  0.996187261  2.689e-01  1.157e+01  FAIL rel_l2 8.725e-02 > 1.0e-03; cos 0.996187 < 0.999
+l_last-46                        l_last       8.551e-02  0.996337471  5.186e-01  1.337e+01  FAIL rel_l2 8.551e-02 > 1.0e-03; cos 0.996337 < 0.999
+l_last-47                        l_last       8.080e-02  0.996732300  6.599e-01  2.531e+01  FAIL rel_l2 8.080e-02 > 1.0e-03; cos 0.996732 < 0.999
+hc_norm                          elementwise  8.803e-02  0.996118590  1.288e+01  3.743e+02  FAIL max_abs 1.288e+01 > 3.743e-03
+result_norm                      gemv         7.354e-02  0.997292244  4.764e+00  1.865e+02  FAIL rel_l2 7.354e-02 > 1.0e-05
+result_output                    logits       6.058e-02  0.998210231  1.448e+00  1.944e+01  FAIL rel_l2 6.058e-02 > 5.0e-03
+compared 1316 tensors, 1234 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 250/384 (token, layer) equal (0.6510); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: hc_mixed-2.dup1 (gemv): rel_l2 2.121e-04 > 1.0e-05
