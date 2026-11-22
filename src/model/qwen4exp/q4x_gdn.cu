@@ -1,4 +1,255 @@
 // qwen4exp gated DeltaNet kernels K12-K17. Owner: T1.1.
-// Built in ntransformer_q4x_precise (no fast math).
+// Built in ntransformer_q4x_precise (no fast math): expf, log1pf and sqrtf stay IEEE so the
+// results track llama.cpp's CPU ops (DESIGN 5.3 tolerances).
+//
+// Kernel map (DESIGN section 4):
+//   k_gdn_conv   K12 conv + SiLU + state shift, fused with K14 (per-head L2 norm of q, k).
+//   k_gdn_delta  K13 gates, K15/K16 delta rule (decode is the T = 1 case of the scan),
+//                fused with K17 (gated RMSNorm, sigmoid gate).
+// Every token goes through the same instruction sequence whatever T and the chunking are, so
+// results do not depend on ubatch boundaries.
 
 #include "q4x_gdn.h"
+
+#include <cstdint>
+
+namespace nt::q4x {
+namespace {
+
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+constexpr cudaError_t kInvalidValue = hipErrorInvalidValue;
+#else
+constexpr cudaError_t kInvalidValue = cudaErrorInvalidValue;
+#endif
+
+constexpr unsigned kFullMask = 0xffffffffu;
+
+// ---------------------------------------------------------------- K12 + K14
+
+constexpr int kConvThreads = kGdnHeadDim;          // one thread per channel of one head
+constexpr int kConvTokensPerBlock = 16;            // >= kGdnConvK - 1, see the state note below
+constexpr int kConvHeads = kGdnConvDim / kGdnHeadDim;   // 16 q + 16 k + 48 v = 80
+static_assert(kConvTokensPerBlock >= kGdnConvK - 1, "only token chunk 0 may read the conv state");
+static_assert(kGdnConvK == 4, "the conv window below is unrolled for K = 4");
+
+// grid (80 heads, ceil(T / 16) token chunks), 128 threads. Thread c owns channel
+// head * 128 + c for the chunk's tokens. Window of token t is seq[t .. t + 3] where
+// seq = [state slot 0, 1, 2 | x_0, x_1, ...]; ssm_conv sums k = 0..3 in order
+// (ops.cpp:9981-9988). Only chunk 0 touches the conv state: it reads the old slots first and
+// writes the new ones (the last 3 raw inputs, seq[T .. T + 2]) after its own tokens, and no
+// other chunk reads the state, so there is no cross-block race.
+__global__ void __launch_bounds__(kConvThreads)
+k_gdn_conv(const float* __restrict__ qkv, int qkv_stride, const float* __restrict__ conv_w,
+           float* __restrict__ conv_state, float* __restrict__ out, float* __restrict__ silu_out,
+           int T, float l2_eps) {
+    constexpr int C = kGdnConvDim;
+    const int head = blockIdx.x;
+    const int c = head * kGdnHeadDim + threadIdx.x;
+    const int t0 = blockIdx.y * kConvTokensPerBlock;
+    const int t1 = min(T, t0 + kConvTokensPerBlock);
+    const bool is_qk = head < 2 * kGdnKHeads;    // block-uniform
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    __shared__ float red[2][kConvThreads / 32];
+
+    const float4 w = *reinterpret_cast<const float4*>(conv_w + (size_t)c * kGdnConvK);
+    auto seq = [&](int i) -> float {
+        return i < kGdnConvK - 1 ? conv_state[(size_t)i * C + c] : qkv[(size_t)(i - 3) * qkv_stride + c];
+    };
+    float a0 = seq(t0), a1 = seq(t0 + 1), a2 = seq(t0 + 2);
+    const float s_old[3] = {a0, a1, a2};   // equal to the old state in chunk 0 (t0 == 0)
+
+    for (int t = t0; t < t1; ++t) {
+        const float x = qkv[(size_t)t * qkv_stride + c];
+        float sumf = 0.0f;
+        sumf += a0 * w.x;
+        sumf += a1 * w.y;
+        sumf += a2 * w.z;
+        sumf += x * w.w;
+        const float y = sumf / (1.0f + expf(-sumf));
+        if (silu_out) silu_out[(size_t)t * C + c] = y;
+        float r = y;
+        if (is_qk) {
+            // build_gdn_l2_norm = ggml_scale(ggml_rms_norm(x, eps / n), 1 / sqrt(n)).
+            float ss = y * y;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(kFullMask, ss, o);
+            if (lane == 0) red[t & 1][warp] = ss;
+            __syncthreads();   // red is double-buffered by token parity: one barrier per token
+            const float sum = red[t & 1][0] + red[t & 1][1] + red[t & 1][2] + red[t & 1][3];
+            const float mean = sum / (float)kGdnHeadDim;
+            const float scale = 1.0f / sqrtf(mean + l2_eps / (float)kGdnHeadDim);
+            r = (y * scale) * (1.0f / sqrtf((float)kGdnHeadDim));
+        }
+        out[(size_t)t * C + c] = r;
+        a0 = a1;
+        a1 = a2;
+        a2 = x;
+    }
+
+    if (blockIdx.y == 0) {
+#pragma unroll
+        for (int i = 0; i < kGdnConvK - 1; ++i) {
+            const int idx = T + i;
+            conv_state[(size_t)i * C + c] =
+                idx < kGdnConvK - 1 ? s_old[idx] : qkv[(size_t)(idx - 3) * qkv_stride + c];
+        }
+    }
+}
+
+// ---------------------------------------------------------------- K13 + K15/K16 + K17
+
+constexpr int kDeltaWarps = 16;
+constexpr int kDeltaThreads = kDeltaWarps * 32;
+constexpr int kRowsPerWarp = kGdnHeadDim / kDeltaWarps;   // 8 value dims j per warp
+static_assert(kGdnHeadDim == 32 * 4, "a lane holds 4 consecutive key dims i of each row");
+
+struct DeltaParams {
+    const float* qkv_conv;
+    const float* beta_raw;
+    const float* alpha_raw;
+    int ba_stride;
+    const float* dt_bias;
+    const float* ssm_a;
+    const float* z;
+    int z_stride;
+    const float* norm_w;
+    float* state;
+    float* out;
+    float* o_raw;
+    float* beta_out;
+    float* g_out;
+    int T;
+    float eps;
+};
+
+__device__ __forceinline__ float dot4(const float4& a, const float4& b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+}
+
+// grid 48 (one block per v-head h), 512 threads. Warp w owns value dims j = 8w .. 8w+7; lane
+// l holds S[4l .. 4l+3][j] of those 8 rows, so the whole 128 x 128 head state (64 KB) lives
+// in registers across all T tokens and LDS holds only 128 B of reductions (R13). The stored
+// layout is s[h][j][i] = S[i][j] (ops.cpp:11226-11227), read and written once per launch with
+// coalesced float4 accesses. Per token, in the reference order (ops.cpp:11238-11271):
+//   S *= exp(g); d_j = (v_j - sum_i S[i][j] k_i) * beta; S[i][j] += k_i d_j;
+//   o_j = sum_i S[i][j] q_i / sqrt(128), with q and k from k-head h % 16 (tiled broadcast).
+// The xor butterflies leave the same sum in every lane, so all lanes update with the same d_j.
+__global__ void __launch_bounds__(kDeltaThreads)
+k_gdn_delta(DeltaParams p) {
+    constexpr int C = kGdnConvDim;
+    constexpr int D = kGdnHeadDim;
+    const int h = blockIdx.x;
+    const int kh = h % kGdnKHeads;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int j0 = warp * kRowsPerWarp;
+    __shared__ float red[2][kDeltaWarps];
+
+    float* S = p.state + (size_t)h * D * D;
+    float4 s[kRowsPerWarp];
+#pragma unroll
+    for (int r = 0; r < kRowsPerWarp; ++r)
+        s[r] = *reinterpret_cast<const float4*>(S + (size_t)(j0 + r) * D + lane * 4);
+
+    const float dt = p.dt_bias[h];
+    const float A = p.ssm_a[h];
+    // Lanes 0..7 write the outputs of rows j0 + lane.
+    const int jw = j0 + (lane & (kRowsPerWarp - 1));
+    const float nw = p.norm_w[jw];
+    const float o_scale = 1.0f / sqrtf((float)D);
+
+    for (int t = 0; t < p.T; ++t) {
+        const float* row = p.qkv_conv + (size_t)t * C;
+        const float4 q4 = *reinterpret_cast<const float4*>(row + kh * D + lane * 4);
+        const float4 k4 = *reinterpret_cast<const float4*>(row + kGdnKeyDim + kh * D + lane * 4);
+        const float* v = row + 2 * kGdnKeyDim + h * D + j0;
+
+        // K13: beta = sigmoid(b), g = softplus(a + dt) * A (unary-ops.cpp:31, 80).
+        const float b_in = p.beta_raw[(size_t)t * p.ba_stride + h];
+        const float a_in = p.alpha_raw[(size_t)t * p.ba_stride + h] + dt;
+        const float beta = 1.0f / (1.0f + expf(-b_in));
+        const float g = ((a_in > 20.0f) ? a_in : log1pf(expf(a_in))) * A;
+        const float eg = expf(g);
+        if (threadIdx.x == 0) {
+            if (p.beta_out) p.beta_out[(size_t)t * kGdnVHeads + h] = beta;
+            if (p.g_out) p.g_out[(size_t)t * kGdnVHeads + h] = g;
+        }
+
+        float part[kRowsPerWarp];
+#pragma unroll
+        for (int r = 0; r < kRowsPerWarp; ++r) {
+            s[r].x *= eg; s[r].y *= eg; s[r].z *= eg; s[r].w *= eg;
+            part[r] = dot4(s[r], k4);
+        }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1)
+#pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) part[r] += __shfl_xor_sync(kFullMask, part[r], o);
+#pragma unroll
+        for (int r = 0; r < kRowsPerWarp; ++r) {
+            const float d = (v[r] - part[r]) * beta;
+            s[r].x += k4.x * d; s[r].y += k4.y * d; s[r].z += k4.z * d; s[r].w += k4.w * d;
+            part[r] = dot4(s[r], q4);
+        }
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1)
+#pragma unroll
+            for (int r = 0; r < kRowsPerWarp; ++r) part[r] += __shfl_xor_sync(kFullMask, part[r], o);
+
+        // K17: rms over the 128 o_j of the head, then * norm_w * sigmoid(z) (qwen4exp.cpp:706-716).
+        float ss = 0.0f;
+        float oj = 0.0f;
+#pragma unroll
+        for (int r = 0; r < kRowsPerWarp; ++r) {
+            part[r] *= o_scale;
+            ss += part[r] * part[r];
+            if ((lane & (kRowsPerWarp - 1)) == r) oj = part[r];   // static indexing, no scratch
+        }
+        if (lane == 0) red[t & 1][warp] = ss;
+        __syncthreads();   // double-buffered by token parity: one barrier per token
+        float sum = 0.0f;
+#pragma unroll
+        for (int w = 0; w < kDeltaWarps; ++w) sum += red[t & 1][w];
+        const float scale = 1.0f / sqrtf(sum / (float)D + p.eps);
+        if (lane < kRowsPerWarp) {
+            const size_t oi = (size_t)t * kGdnValueDim + (size_t)h * D + jw;
+            const float zv = p.z[(size_t)t * p.z_stride + h * D + jw];
+            if (p.o_raw) p.o_raw[oi] = oj;
+            p.out[oi] = (oj * scale * nw) * (1.0f / (1.0f + expf(-zv)));
+        }
+    }
+
+#pragma unroll
+    for (int r = 0; r < kRowsPerWarp; ++r)
+        *reinterpret_cast<float4*>(S + (size_t)(j0 + r) * D + lane * 4) = s[r];
+}
+
+bool aligned16(const void* ptr) { return (reinterpret_cast<uintptr_t>(ptr) & 15u) == 0; }
+
+} // namespace
+
+cudaError_t launch_gdn_conv(const GdnConvArgs& a, cudaStream_t stream) {
+    if (a.T < 0 || !a.qkv || !a.conv_w || !a.conv_state || !a.out || a.qkv_stride < kGdnConvDim ||
+        !aligned16(a.conv_w))
+        return kInvalidValue;
+    if (a.T == 0) return cudaSuccess;
+    const dim3 grid(kConvHeads, (a.T + kConvTokensPerBlock - 1) / kConvTokensPerBlock);
+    k_gdn_conv<<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
+                                                  a.silu_out, a.T, a.eps);
+    return cudaGetLastError();
+}
+
+cudaError_t launch_gdn_delta(const GdnDeltaArgs& a, cudaStream_t stream) {
+    if (a.T < 0 || !a.qkv_conv || !a.beta_raw || !a.alpha_raw || !a.dt_bias || !a.ssm_a || !a.z ||
+        !a.norm_w || !a.state || !a.out || a.ba_stride < kGdnVHeads || a.z_stride < kGdnValueDim ||
+        !aligned16(a.qkv_conv) || !aligned16(a.state))
+        return kInvalidValue;
+    if (a.T == 0) return cudaSuccess;
+    DeltaParams p{a.qkv_conv, a.beta_raw, a.alpha_raw, a.ba_stride, a.dt_bias, a.ssm_a, a.z,
+                  a.z_stride, a.norm_w, a.state, a.out, a.o_raw, a.beta_out, a.g_out, a.T, a.eps};
+    k_gdn_delta<<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
+    return cudaGetLastError();
+}
+
+} // namespace nt::q4x
