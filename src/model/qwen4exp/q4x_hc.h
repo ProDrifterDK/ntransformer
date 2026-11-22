@@ -43,13 +43,16 @@ size_t hc_mix_scratch_floats(const HcDims& d, int n_tokens);
 // Carves an HcMixScratch out of one buffer of hc_mix_scratch_floats() floats.
 HcMixScratch hc_mix_scratch_from(float* base, const HcDims& d, int n_tokens);
 
+struct ActQ8Ctx;  // q4x_moe.h
+
 // K9 + Q8_0 GEMVs + K10: mixed [T][n_embd] and, when inject_out is non-null, inject [T][hc].
 //   xn = rms_s(X[s]) * norm[s];  li = (W_di . xn) / hc;  lo = silu(li[:lr]);  inj = li[lr:]
 //   gate = W_up . lo;  mixed[i] = (1/hc) * sum_s xn[s][i] * sigmoid(gate[s][i])
+// act (optional): Q4X_ACT_Q8 for the down/inject/up GEMVs; its scratch must hold hc * n_embd.
 // Returns false and launches nothing when the weights or dims are inconsistent.
 bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens,
                    const HcMixScratch& scratch, float* mixed, float* inject_out,
-                   cudaStream_t stream);
+                   cudaStream_t stream, const ActQ8Ctx* act = nullptr);
 
 // K9: xn[t][s*n + i] = rms(X[t][s][:])[i] * norm[s*n + i].
 void launch_hc_rmsnorm(const float* X, const float* norm, float* xn, int n_embd, int hc,

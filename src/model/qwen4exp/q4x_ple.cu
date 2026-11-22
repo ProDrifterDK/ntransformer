@@ -7,6 +7,7 @@
 // the conv sums the taps k = 0..K-1 in order, and the output is X + (G + silu(conv)).
 
 #include "q4x_ple.h"
+#include "q4x_moe.h"
 
 #include "model/ds41/ds41_q8.cuh"
 
@@ -178,7 +179,7 @@ void launch_ple_conv_add(float* X, const float* gated, const float* normed, cons
 
 bool launch_ple_block(float* X, const uint8_t* rows_q8, const PleWeights& w, const PleDims& d,
                       int n_tokens, float* conv_state, const PleScratch& scratch,
-                      cudaStream_t stream) {
+                      cudaStream_t stream, const ActQ8Ctx* act) {
     if (n_tokens <= 0 || d.n_embd <= 0 || d.hc <= 0 || d.n_heads <= 0) return false;
     if (d.head_dim <= 0 || d.head_dim % 32 != 0 || d.kernel < 1 || d.dilation < 1) return false;
     if (d.hist() > kMaxHist) return false;
@@ -193,6 +194,13 @@ bool launch_ple_block(float* X, const uint8_t* rows_q8, const PleWeights& w, con
     launch_ple_dequant_rows(rows_q8, scratch.emb, d, n_tokens, w.emb_scale, stream);
     for (int t = 0; t < n_tokens; ++t) {
         const float* e = scratch.emb + (size_t)t * ed;
+        if (act && act->mode.enabled) {
+            // ggml quantizes the shared src1 once per matmul; both quantize the same row
+            launch_q8_gemv_act(w.key, e, scratch.key + (size_t)t * hd, hd, ed, *act, stream);
+            launch_q8_gemv_act(w.value, e, scratch.value + (size_t)t * d.n_embd, d.n_embd, ed, *act,
+                               stream);
+            continue;
+        }
         ds41::detail::launch_q8_projection(w.key, e, scratch.key + (size_t)t * hd, hd, ed, 1, true,
                                            stream);
         ds41::detail::launch_q8_projection(w.value, e, scratch.value + (size_t)t * d.n_embd,

@@ -120,10 +120,12 @@ void launch_ple_dequant_rows(const uint8_t* rows_q8, float* emb, const PleDims& 
 //   N[s] = rms(G[s]) * nc[s];  conv[t][c] = sum_k w[k + K*c] * N[t - (K-1-k)*dil][c]
 //   X += G + silu(conv)
 // conv_state carries the last hist() N vectors across calls and is updated.
+// act (optional, q4x_moe.h): Q4X_ACT_Q8 for the key/value GEMVs; scratch >= emb_dim().
 // Returns false and launches nothing when the dims are unsupported.
+struct ActQ8Ctx;
 bool launch_ple_block(float* X, const uint8_t* rows_q8, const PleWeights& w, const PleDims& d,
                       int n_tokens, float* conv_state, const PleScratch& scratch,
-                      cudaStream_t stream);
+                      cudaStream_t stream, const ActQ8Ctx* act = nullptr);
 
 // Pieces of launch_ple_block, exposed for tests and dumps.
 void launch_ple_gate_norm(const float* X, const float* key, const float* value,

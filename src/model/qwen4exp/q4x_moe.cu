@@ -298,9 +298,24 @@ __global__ void k_shared_gate_add(const float* moe, const float* __restrict__ sh
     out[i] = gemv::add_rn(moe[i], gemv::mul_rn(sh[i], sig));
 }
 
+// ggml_compute_fp32_to_bf16: round to nearest even on the upper 16 bits; NaN stays a quiet NaN.
+__global__ void k_round_bf16(const float* __restrict__ x, float* __restrict__ y, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint32_t u = __float_as_uint(x[i]);
+    if ((u & 0x7fffffffu) > 0x7f800000u) u = (u >> 16 | 64u) << 16;
+    else u = ((u + (0x7fffu + ((u >> 16) & 1u))) >> 16) << 16;
+    y[i] = __uint_as_float(u);
+}
+
 } // namespace
 
 // ------------------------------------------------------------- public ----
+
+void launch_round_bf16(const float* x, float* y, int n, cudaStream_t stream) {
+    if (n <= 0) return;
+    k_round_bf16<<<(n + kThreads - 1) / kThreads, kThreads, 0, stream>>>(x, y, n);
+}
 
 ActQ8Mode parse_act_q8_mode(const char* value, bool* ok) {
     if (ok) *ok = true;
@@ -340,6 +355,13 @@ void launch_q8q8_gemv(const uint8_t* W, Q8Act act, float* y, int rows, int cols,
     else
         k_q8q8_avx2<<<(rows + 4 * kWarps - 1) / (4 * kWarps), kThreads, 0, stream>>>(
             W, act.qs, act.d, y, rows, cols);
+}
+
+void launch_q8_gemv_act(const uint8_t* W, const float* x, float* y, int rows, int cols,
+                        const ActQ8Ctx& act, cudaStream_t stream) {
+    require(act.mode.enabled && act.qs && act.d, "q8 gemv act: Q4X_ACT_Q8 context required");
+    launch_q8_act_quantize(x, cols, act.qs, act.d, act.mode.round, stream);
+    launch_q8q8_gemv(W, Q8Act{act.qs, act.d}, y, rows, cols, act.mode.order, stream);
 }
 
 void launch_f32_gemv(const float* W, const float* x, float* y, int rows, int cols,

@@ -75,6 +75,8 @@ struct EngineOptions {
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
     std::string trace_path;            // Q4X_TRACE
+    std::string force_dir;             // Q4X_FORCE: oracle dump whose values replace ours after
+                                       // each dumped tensor of the prompt pass (needs Q4X_DUMP)
     bool   verbose = true;
 
     // Fills the fields above from the environment variables listed at the top of this file.

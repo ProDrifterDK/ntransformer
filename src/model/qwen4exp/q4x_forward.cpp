@@ -38,6 +38,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -268,6 +269,56 @@ private:
     std::unordered_map<std::string, size_t> index_;
 };
 
+// ---------------------------------------------------------------------------------------------
+// Q4X_FORCE=<oracle dump dir> (T2.2): during the dumped prompt pass, right after a tensor is
+// dumped, its device buffer is overwritten with the oracle's value for the same token. Every
+// op downstream then starts from the reference, so each dumped tensor measures one op (or one
+// op group) in isolation: DESIGN 5.3, "inputs taken from the oracle where needed". The oracle
+// dump's first chunk must be the prompt (one llama_process call), token-major per tensor.
+// ---------------------------------------------------------------------------------------------
+class Forcer {
+public:
+    bool on = false;
+    std::string dir;
+    size_t forced = 0;
+
+    // Copies floats [off, off + len) of token t's row (row_n floats per token) of <key>.bin to
+    // dev. Returns false (and remembers the key) when the file is absent or too short.
+    bool row(const std::string& key, int t, size_t row_n, size_t off, size_t len, float* dev,
+             cudaStream_t s) {
+        auto it = cache_.find(key);
+        if (it == cache_.end()) {
+            std::vector<float> v;
+            if (FILE* f = fopen((dir + "/" + key + ".bin").c_str(), "rb")) {
+                fseek(f, 0, SEEK_END);
+                const long sz = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                v.resize(sz > 0 ? (size_t)sz / sizeof(float) : 0);
+                if (!v.empty() && fread(v.data(), sizeof(float), v.size(), f) != v.size()) v.clear();
+                fclose(f);
+            }
+            it = cache_.emplace(key, std::move(v)).first;
+        }
+        const std::vector<float>& v = it->second;
+        if ((size_t)(t + 1) * row_n > v.size() || off + len > row_n) {
+            if (missing_.insert(key).second)
+                fprintf(stderr, "qwen4exp: Q4X_FORCE: no oracle row for %s (token %d), not forced\n",
+                        key.c_str(), t);
+            return false;
+        }
+        ck(cudaMemcpyAsync(dev, v.data() + (size_t)t * row_n + off, len * sizeof(float),
+                           cudaMemcpyHostToDevice, s),
+           "force H2D");
+        ck(cudaStreamSynchronize(s), "force sync");
+        forced++;
+        return true;
+    }
+
+private:
+    std::unordered_map<std::string, std::vector<float>> cache_;
+    std::set<std::string> missing_;
+};
+
 } // namespace
 
 void EngineOptions::from_env() {
@@ -280,6 +331,7 @@ void EngineOptions::from_env() {
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
+    if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -325,6 +377,7 @@ struct Engine::Impl {
     std::unique_ptr<PleHasher> hasher;
 
     ActQ8Mode act;
+    ActQ8Ctx actx;              // act + the aq/ad scratch, for hc_mix and the PLE block
     HcDims hd;
     PleDims pd;
     AttnShape ashape;
@@ -354,6 +407,7 @@ struct Engine::Impl {
     float *qf = nullptr, *kr = nullptr, *vr = nullptr, *q_out = nullptr, *gate_out = nullptr,
           *k_out = nullptr, *attn_o = nullptr, *attn_pre = nullptr;
     float *kidx = nullptr, *qidx = nullptr, *scores = nullptr;
+    float* m_bf16 = nullptr;   // Q4X_ACT_Q8: the indexer GEMV input rounded to BF16 like ggml-cpu
     int32_t *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr;
     int64_t score_cap = 0;
     float *rlog = nullptr, *ew = nullptr, *probs = nullptr, *eg = nullptr, *eu = nullptr, *eh = nullptr,
@@ -382,6 +436,7 @@ struct Engine::Impl {
     int n_used = 10;
     int dump_n_kv = 0;
     Dumper dumper;
+    Forcer forcer;
     FILE* trace = nullptr;
     std::vector<float> h_probs;
 
@@ -765,6 +820,10 @@ struct Engine::Impl {
         const size_t aq_n = std::max<size_t>({(size_t)2 * nq, (size_t)n_used * xs.ff, (size_t)HD, (size_t)kGdnValueDim});
         aq = dalloc<int8_t>(aq_n);
         ad = dalloc<float>(aq_n / 32 + 1);
+        actx.mode = act;
+        actx.qs = aq;
+        actx.d = ad;
+        m_bf16 = dalloc<float>(H);
         result_norm = dalloc<float>(H);
         logits_d = dalloc<float>(cfg.vocab_size);
         amax_scratch = dalloc<float>(argmax_scratch_floats(cfg.vocab_size));
@@ -872,6 +931,12 @@ struct Engine::Impl {
 
         dumper.on = !opt.dump_dir.empty();
         dumper.dir = opt.dump_dir;
+        forcer.on = dumper.on && !opt.force_dir.empty();
+        forcer.dir = opt.force_dir;
+        if (!opt.force_dir.empty() && !dumper.on)
+            fprintf(stderr, "qwen4exp: Q4X_FORCE needs Q4X_DUMP; ignored\n");
+        if (forcer.on && opt.dump_gen)
+            throw std::runtime_error("qwen4exp: Q4X_FORCE covers the prompt pass only; unset Q4X_DUMP_GEN");
         if (!opt.trace_path.empty()) {
             trace = fopen(opt.trace_path.c_str(), "w");
             if (!trace) throw std::runtime_error("qwen4exp: cannot open Q4X_TRACE file " + opt.trace_path);
@@ -906,6 +971,16 @@ struct Engine::Impl {
     void D(const char* name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim, const float* dev) {
         if (dumping) dumper.put(name, layer, occ, ne, tok_dim, dev, s);
     }
+    // Q4X_FORCE: floats [off, off + len) of the oracle's row (row_n floats) of a tensor -> dev.
+    void F(const char* name, int layer, int occ, size_t row_n, float* dev, size_t off = 0, size_t len = 0) {
+        if (dumping && forcer.on)
+            forcer.row(Dumper::make_key(name, layer, occ), n_past, row_n, off, len ? len : row_n - off, dev, s);
+    }
+    // Dump ours, then force the oracle's value into the same buffer.
+    void DF(const char* name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim, float* dev) {
+        D(name, layer, occ, ne, tok_dim, dev);
+        F(name, layer, occ, (size_t)(ne[0] * ne[1] * ne[2] * ne[3]), dev);
+    }
 
     // ---- blocks -----------------------------------------------------------------------------
     void gdn_layer(int l) {
@@ -915,6 +990,13 @@ struct Engine::Impl {
         gemv(w.zgate, m, z, kGdnValueDim, H);
         gemv(w.beta, m, beta, kGdnVHeads, H);
         gemv(w.alpha, m, alpha, kGdnVHeads, H);
+        // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
+        if (dumping) {
+            DF("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
+            DF("z", l, 0, {kGdnValueDim, 1, 1, 1}, 1, z);
+            DF("beta", l, 0, {1, kGdnVHeads, 1, 1}, 2, beta);     // raw ssm_beta / ssm_alpha outputs
+            DF("alpha", l, 0, {kGdnVHeads, 1, 1, 1}, 1, alpha);    // the oracle's shapes differ
+        }
         GdnConvArgs ca;
         ca.qkv = qkv;
         ca.conv_w = w.conv1d;
@@ -924,6 +1006,15 @@ struct Engine::Impl {
         ca.T = 1;
         ca.eps = cfg.norm_eps;
         ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
+        if (dumping) {
+            D("conv_output_silu", l, 0, {kGdnConvDim, 1, 1, 1}, 1, silu_out);
+            D("q_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out);
+            D("k_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out + kGdnKeyDim);
+            // delta input: l2(q) | l2(k) | v, v being the SiLU output past the q/k columns
+            F("q_conv_predelta", l, 0, kGdnKeyDim, conv_out);
+            F("k_conv_predelta", l, 0, kGdnKeyDim, conv_out + kGdnKeyDim);
+            F("conv_output_silu", l, 0, kGdnConvDim, conv_out + 2 * kGdnKeyDim, 2 * kGdnKeyDim, kGdnValueDim);
+        }
         GdnDeltaArgs da;
         da.qkv_conv = conv_out;
         da.beta_raw = beta;
@@ -942,19 +1033,14 @@ struct Engine::Impl {
         da.T = 1;
         da.eps = cfg.norm_eps;
         ck(launch_gdn_delta(da, s), "launch_gdn_delta");
-        gemv(w.ssm_out, gdn_out, y, H, kGdnValueDim);
         if (dumping) {
-            D("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
-            D("conv_output_silu", l, 0, {kGdnConvDim, 1, 1, 1}, 1, silu_out);
-            D("q_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out);
-            D("k_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out + kGdnKeyDim);
             D("gate", l, 0, {kGdnVHeads, 1, 1, 1}, 1, g_out);
             D("beta_sigmoid", l, 0, {1, kGdnVHeads, 1, 1}, 2, beta_out);
             D("attn_output", l, 0, {kGdnHeadDim, kGdnVHeads, 1, 1}, 2, o_raw);
-            D("z", l, 0, {kGdnValueDim, 1, 1, 1}, 1, z);
-            D("final_output", l, 0, {kGdnValueDim, 1, 1, 1}, 1, gdn_out);
-            D("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
+            DF("final_output", l, 0, {kGdnValueDim, 1, 1, 1}, 1, gdn_out);
         }
+        gemv(w.ssm_out, gdn_out, y, H, kGdnValueDim);
+        if (dumping) DF("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
     void attn_layer(int l) {
@@ -965,15 +1051,35 @@ struct Engine::Impl {
         gemv(w.wq, m, qf, 2 * nq, H);
         gemv(w.wk, m, kr, nkv, H);
         gemv(w.wv, m, vr, nkv, H);
+        // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
+        if (dumping) {
+            DF("Qcur_full", l, 0, {2 * nq, 1, 1, 1}, 1, qf);   // raw Wq output: q | gate per head
+            DF("Kcur", l, 0, {nkv, 1, 1, 1}, 1, kr);
+            DF("Vcur", l, 0, {nkv, 1, 1, 1}, 1, vr);
+            D("Vcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, vr);
+        }
         ck(launch_attn_qk_norm_rope(ashape, qf, kr, w.q_norm, w.k_norm, pos4, 1, q_out, gate_out, k_out, s),
            "launch_attn_qk_norm_rope");
+        if (dumping) {
+            DF("Qcur", l, 0, {D_, cfg.n_head, 1, 1}, 2, q_out);
+            DF("Kcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, k_out);
+        }
         ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
 
         // QSA indexer: pooled keys are kept for every token; the selection is dense below 2052.
-        launch_f32_gemv(w.idx_k, m, kidx, cfg.indexer_head_dim, H, s);
+        // The file's indexer projections are BF16; ggml-cpu rounds their activations to BF16
+        // (vec_dot_type BF16), so the parity mode does too. The weights are widened exactly.
+        const float* mi = m;
+        if (act.enabled) {
+            launch_round_bf16(m, m_bf16, H, s);
+            mi = m_bf16;
+        }
+        launch_f32_gemv(w.idx_k, mi, kidx, cfg.indexer_head_dim, H, s);
+        if (dumping) DF("indexer_k_raw", l, 0, {cfg.indexer_head_dim, 1, 1, 1}, 1, kidx);
         launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
-        launch_f32_gemv(w.idx_q, m, qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, s);
+        launch_f32_gemv(w.idx_q, mi, qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, s);
         launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
+        if (dumping) DF("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
         const bool dense = qsa_is_dense(pos, qshape);
         const int64_t dump_pools = ((int64_t)std::max(dump_n_kv, pos + 1) + 255) / 256 * 256 / qshape.kpool;
         int64_t stride = dumping ? dump_pools : std::max<int64_t>(1, qsa_visible_pools(pos, qshape.kpool));
@@ -993,21 +1099,15 @@ struct Engine::Impl {
         if (dumping)
             ck(launch_attn_decode(ashape, q_out, nullptr, kv[l], cell_list, n_cells, attn_pre, s),
                "launch_attn_decode (pregate)");
-        gemv(w.wo, attn_o, y, H, nq);
         if (dumping) {
-            D("Qcur", l, 0, {D_, cfg.n_head, 1, 1}, 2, q_out);
-            D("Vcur", l, 0, {nkv, 1, 1, 1}, 1, vr);
-            D("Vcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, vr);
-            D("Kcur", l, 0, {nkv, 1, 1, 1}, 1, kr);
-            D("Kcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, k_out);
-            D("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
             dumper.snapshot("indexer_k", l, {cfg.indexer_head_dim, 1, std::min<int64_t>(dump_pools, qsa[l].max_pools), 1},
                             qsa[l].pooled, s);
             D("indexer_score", l, 0, {stride, 1, 1, 1}, 1, scores);
             D("attn_pregate", l, 0, {nq, 1, 1, 1}, 1, attn_pre);
-            D("attn_gated", l, 0, {nq, 1, 1, 1}, 1, attn_o);
-            D("attn_output", l, 0, {H, 1, 1, 1}, 1, y);
+            DF("attn_gated", l, 0, {nq, 1, 1, 1}, 1, attn_o);
         }
+        gemv(w.wo, attn_o, y, H, nq);
+        if (dumping) DF("attn_output", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
     void moe_layer(int l) {
@@ -1084,13 +1184,14 @@ struct Engine::Impl {
             std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return h_probs[a] > h_probs[b]; });
             for (int i = 0; i < cfg.n_expert; ++i) order[i] = (float)idx[i];
             for (int k = 0; k < n_used; ++k) ids_f[k] = (float)h_ids[k];
+            dumper.put_host("ffn_moe_probs", l, 0, {cfg.n_expert, 1, 1, 1}, 1, h_probs.data());
             dumper.put_host("ffn_moe_argsort", l, 0, {cfg.n_expert, 1, 1, 1}, 1, order.data());
             dumper.put_host("ffn_moe_topk", l, 0, {n_used, 1, 1, 1}, 1, ids_f.data());
             dumper.put_host("ffn_moe_weights_norm", l, 0, {n_used, 1, 1, 1}, 1, h_w);
             D("ffn_moe_out", l, 0, {H, 1, 1, 1}, 1, moe);
             launch_shared_gate_add(zeros, sh, gl, shg, H, s);
             D("ffn_shexp_gated", l, 0, {H, 1, 1, 1}, 1, shg);
-            D("ffn_out", l, 0, {H, 1, 1, 1}, 1, ffn_out);
+            DF("ffn_out", l, 0, {H, 1, 1, 1}, 1, ffn_out);
         }
     }
 
@@ -1138,7 +1239,7 @@ struct Engine::Impl {
         for (int l = 0; l < cfg.n_layers; ++l) {
             const LayerW& w = L[l];
             if (w.ple) {
-                ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s), "launch_ple_block");
+                ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
                 if (dumping) {
                     D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
                     D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
@@ -1146,26 +1247,26 @@ struct Engine::Impl {
                     D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
                 }
             }
-            ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s), "launch_hc_mix (attn)");
+            ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
             D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-            D("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
+            DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
             if (w.recr) gdn_layer(l);
             else attn_layer(l);
-            D("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
+            DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
             launch_hc_combine(X, y, inj, H, hc, 1, s);
-            D("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
+            DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
 
-            ckb(launch_hc_mix(X, w.hc_ffn, hd, 1, hcs, m2, inj2, s), "launch_hc_mix (ffn)");
+            ckb(launch_hc_mix(X, w.hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
             D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
-            D("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
+            DF("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
             moe_layer(l);
-            D("hc_inject", l, 1, {hc, 1, 1, 1}, 1, inj2);
+            DF("hc_inject", l, 1, {hc, 1, 1, 1}, 1, inj2);
             launch_hc_combine(X, ffn_out, inj2, H, hc, 1, s);
-            D("l_last", l, 0, {H, hc, 1, 1}, 2, X);
+            DF("l_last", l, 0, {H, hc, 1, 1}, 2, X);
         }
-        ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s), "launch_hc_mix (head)");
+        ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
         D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-        D("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
+        DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
         if (act.enabled) {
             launch_q8_act_quantize(result_norm, H, aq, ad, act.round, s);
             const Q8Act a{aq, ad};
@@ -1216,6 +1317,8 @@ void Engine::dump_finish(const std::vector<int>& prompt_ids, const std::vector<i
     if (!I.dumper.on) return;
     const char* mode = !I.act.enabled ? "off" : I.act.order == Q8DotOrder::Avx2 ? "avx2" : "generic";
     I.dumper.finish(I.ld.shard_path(0), I.opt.ctx, prompt_ids, gen_ids, mode);
+    if (I.forcer.on)
+        fprintf(stderr, "qwen4exp: Q4X_FORCE: %zu tensor rows replaced by %s\n", I.forcer.forced, I.forcer.dir.c_str());
 }
 
 EngineStats Engine::stats() const {

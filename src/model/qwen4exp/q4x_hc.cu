@@ -6,6 +6,7 @@
 // streams in order and scales once; dsv4_hc_post computes b * w + residual.
 
 #include "q4x_hc.h"
+#include "q4x_moe.h"
 
 #include "model/ds41/ds41_q8.cuh"
 
@@ -97,7 +98,12 @@ __global__ void k_hc_init(float* __restrict__ X, const float* __restrict__ emb, 
 
 unsigned blocks_for(size_t n) { return (unsigned)((n + kThreads - 1) / kThreads); }
 
-void q8_gemv(const uint8_t* W, const float* x, float* y, int rows, int cols, cudaStream_t stream) {
+void q8_gemv(const uint8_t* W, const float* x, float* y, int rows, int cols, cudaStream_t stream,
+             const ActQ8Ctx* act) {
+    if (act && act->mode.enabled) {
+        launch_q8_gemv_act(W, x, y, rows, cols, *act, stream);
+        return;
+    }
     ds41::detail::launch_q8_projection(W, x, y, rows, cols, 1, true, stream);
 }
 
@@ -154,7 +160,7 @@ void launch_hc_init(float* X, const float* emb, int n_embd, int hc, int n_tokens
 
 bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens,
                    const HcMixScratch& scratch, float* mixed, float* inject_out,
-                   cudaStream_t stream) {
+                   cudaStream_t stream, const ActQ8Ctx* act) {
     const int hd = d.hc * d.n_embd, lr = d.low_rank, hc = d.hc;
     // Exactly one of the down layouts; an inject output needs inject rows.
     if (!w.norm || !w.up || (w.down == nullptr) == (w.down_inject == nullptr)) return false;
@@ -168,15 +174,15 @@ bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n
         const float* xn = scratch.xn + (size_t)t * hd;
         float* li = scratch.li + (size_t)t * li_stride;
         if (w.down_inject) {
-            q8_gemv(w.down_inject, xn, li, inject_out ? lr + hc : lr, hd, stream);
+            q8_gemv(w.down_inject, xn, li, inject_out ? lr + hc : lr, hd, stream, act);
         } else {
-            q8_gemv(w.down, xn, li, lr, hd, stream);
-            if (inject_out) q8_gemv(w.inject, xn, li + lr, hc, hd, stream);
+            q8_gemv(w.down, xn, li, lr, hd, stream, act);
+            if (inject_out) q8_gemv(w.inject, xn, li + lr, hc, hd, stream, act);
         }
     }
     launch_hc_split(scratch.li, scratch.lo, inject_out, lr, hc, n_tokens, stream);
     for (int t = 0; t < n_tokens; ++t)
-        q8_gemv(w.up, scratch.lo + (size_t)t * lr, scratch.gate + (size_t)t * hd, hd, lr, stream);
+        q8_gemv(w.up, scratch.lo + (size_t)t * lr, scratch.gate + (size_t)t * hd, hd, lr, stream, act);
     launch_hc_gated_mean(scratch.xn, scratch.gate, mixed, d.n_embd, hc, n_tokens, stream);
     return true;
 }

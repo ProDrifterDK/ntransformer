@@ -76,6 +76,25 @@ void launch_q8_act_quantize(const float* x, int n, int8_t* qs, float* d,
 void launch_q8q8_gemv(const uint8_t* W, Q8Act act, float* y, int rows, int cols,
                       Q8DotOrder order, cudaStream_t stream);
 
+// Q4X_ACT_Q8 context for launchers that issue their Q8_0 GEMVs internally
+// (hc_mix, the PLE block). qs / d are device scratch for the longest activation
+// row such a launcher quantizes (qs[n], d[n / 32]).
+struct ActQ8Ctx {
+    ActQ8Mode mode;
+    int8_t*   qs = nullptr;
+    float*    d  = nullptr;
+};
+
+// y = W . x for a Q8_0 W (rows x cols) in Q4X_ACT_Q8 mode: x is quantized into
+// act's scratch, then K2 runs in act's order. act.mode.enabled must be true (the
+// f32-activation path stays with each caller's ds41 projection).
+void launch_q8_gemv_act(const uint8_t* W, const float* x, float* y, int rows, int cols,
+                        const ActQ8Ctx& act, cudaStream_t stream);
+
+// y[i] = float(bf16_rne(x[i])). ggml-cpu converts the activations of a BF16-weight
+// matmul to BF16 (vec_dot_type BF16, round to nearest even) before the dot.
+void launch_round_bf16(const float* x, float* y, int n, cudaStream_t stream);
+
 // ---------------------------------------------------------------------------
 // K3: F32 / F16 GEMV, warp per row, y[r] = sum_c W[r][c] * x[c].
 // ---------------------------------------------------------------------------
