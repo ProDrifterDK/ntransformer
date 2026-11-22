@@ -1,0 +1,125 @@
+# qwen4exp oracle dump
+
+`dump.cpp` runs the pinned llama.cpp on a prompt given as token ids and writes the
+activations listed in section 5.3 of the qwen4exp design (DESIGN.md) as full f32 tensors, for per-layer comparison
+with the ntransformer `qwen4exp` engine (`tools/qwen4exp_compare.py`). It is built out of tree
+against a built llama.cpp; it is not part of the root `CMakeLists.txt`.
+
+## Pinned oracle
+
+- llama.cpp upstream commit `e6d624b9a` ("mtmd : merge Parakeet rel-pos views to avoid OOB (#32722)"),
+  clean checkout at `/home/prodrifterdk/Documentos/projects/llama.cpp-q4x-oracle`.
+- Built Release, CPU only (`-DGGML_VULKAN=OFF`), into its `build/`.
+- The SHA is compiled into the tool (`git rev-parse` at configure time, `-dirty` if the tree has
+  tracked changes) and written to every `manifest.json` as `oracle_sha`.
+
+## Build
+
+```bash
+cmake -S tools/qwen4exp_oracle -B /home/prodrifterdk/.hermes/workspaces/qwen38-engine/q4x-oracle-dump-build \
+      -DLLAMA_DIR=/home/prodrifterdk/Documentos/projects/llama.cpp-q4x-oracle
+cmake --build /home/prodrifterdk/.hermes/workspaces/qwen38-engine/q4x-oracle-dump-build
+```
+
+It links `libllama`, `libggml` and `libggml-base` from `$LLAMA_DIR/build/bin` (rpath set).
+
+## Usage
+
+```
+qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]... [--dump-gen]
+              [--device none] [-t N] [-c N_CTX] [-ub N]
+```
+
+- `--filter` uses the `--tensor-filter` mechanism (`"^" + pattern`, `std::regex_search` on the
+  ggml tensor name). The default is the section 5.3 list, anchored at the end:
+  `(ple_embd|hc_init|...|result_output)(-[0-9]+)?$`.
+- The prompt is decoded in chunks of `-ub` (default 512) tokens, one `llama_process` call per
+  chunk, with logits for every position. Generation is greedy (argmax, lowest id on ties) for
+  `--n-gen` tokens. Only the prompt pass is dumped unless `--dump-gen`.
+- Model parameters: no devices (`--device none` is the only accepted value), `n_gpu_layers 0`,
+  CPU weight repacking off (it would copy the mmapped weights into anonymous memory).
+  Context: `n_ctx 4096`, `n_batch = n_ubatch = -ub`, KV cache f16, flash attention auto
+  (llama.cpp defaults).
+
+## Output format (`qwen4exp-dump-v1`)
+
+- `<name>.bin`: the tensor whose ggml name is `<name>`, as set by `cb()`; layer tensors are
+  `<name>-<il>` (e.g. `l_last-3.bin`), global ones have no suffix (`result_output.bin`).
+  Raw little-endian f32 in ggml order (`ne0` fastest). Integer tensors (`ffn_moe_topk`,
+  `ffn_moe_argsort`) are converted to f32 (exact below 2^24). One chunk per dumped
+  `llama_process` call, appended in call order.
+- `<name>.dupN.bin`: the N-th repeat of the same name in one graph evaluation. In qwen4exp:
+  - `hc_norm-<il>`, `hc_mixed-<il>`, `hc_inject-<il>`: attention-side HC mix; `.dup1` is the
+    FFN-side mix. `hc_norm.bin` (no layer) is the output head mix.
+  - `Kcur-<il>`: raw `Wk` projection; `Kcur-<il>.dup1`: normed and roped K.
+  - `Vcur-<il>`: raw `Wv` projection; `Vcur-<il>.dup1`: reshaped to heads.
+  - `attn_output-<il>`: the GDN o (`[128, 48, T]`) in linear layers, the `Wo` output in full
+    attention layers (`il % 4 == 3`).
+- `manifest.json`: oracle SHA, model, settings, wall times, peak RSS, total bytes and, per
+  tensor in graph order of first appearance: `key`, `name`, `layer` (-1 for global), `occurrence`,
+  `file`, source `type`, ggml `op`, `src0`/`src1` names, `shape` (`ne[0..3]`), `chunks`, `bytes`.
+- `tokens.json`: `prompt_ids`, `gen_ids`, `gen_pieces`.
+- `logits_top5.json`: per evaluated position, the input id and the top-5 `[id, logit]`.
+
+Caveat for comparisons: `indexer_k` and `indexer_score` cover all pool slots of the indexer cache
+(64 at `n_ctx` 4096), not just the filled ones; only the first `floor((r+1)/4)` pools of a row at
+position `r` are meaningful.
+
+## Compare
+
+```bash
+python3 tools/qwen4exp_compare.py REF_DIR TEST_DIR [--act-q8] [--allow-missing] [--json OUT]
+```
+
+Standard library only. Per tensor: rel-L2, cosine, max-abs, max|ref|, the op class and its
+section 5.3 tolerance; the first failing tensor in graph order; exit 0 when all pass, 1 on any
+failure or missing tensor, 2 on usage or I/O errors.
+
+## Recorded runs (S1)
+
+Machine rules: every run against the 188 GB model is CPU only and wrapped in the shared lock and
+a 14 GiB memory scope. `M` is
+`/home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf`
+and `WRAP` is
+`flock /home/prodrifterdk/.hermes/workspaces/qwen38-engine/oracle.lock systemd-run --user --scope -q -p MemoryMax=14G -p MemorySwapMax=0 -- nice -n 10`.
+`LB=/home/prodrifterdk/Documentos/projects/llama.cpp-q4x-oracle/build/bin`.
+
+S1 prompt: `The quick brown fox jumps over the lazy`.
+
+```bash
+# tokenize: [760, 3841, 13477, 37550, 33075, 888, 279, 15217] (no BOS)
+$WRAP $LB/llama-tokenize -m $M -p "The quick brown fox jumps over the lazy" --ids --log-disable --device none -t 6
+
+# dump (cwd /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps)
+/usr/bin/time -v $WRAP /home/prodrifterdk/.hermes/workspaces/qwen38-engine/q4x-oracle-dump-build/qwen4exp_dump \
+    -m $M --ids 760,3841,13477,37550,33075,888,279,15217 --out s1-oracle-cpu --n-gen 8 --device none -t 6
+
+# stock greedy reference (same oracle build)
+$WRAP $LB/llama-completion -m $M -p "The quick brown fox jumps over the lazy" -n 8 -c 4096 \
+    --temp 0 --top-k 1 --repeat-penalty 1.0 -no-cnv --no-repack --special --verbose-prompt --device none -t 6
+
+# compare self-test
+python3 tools/qwen4exp_compare.py s1-oracle-cpu s1-oracle-cpu
+```
+
+Results (2026-11-22, Ryzen 5 8600G, 6 threads, model streamed from NVMe via mmap):
+
+| Run | Wall | Peak RSS | Notes |
+|---|---|---|---|
+| dump S1, `--n-gen 8` | 179.4 s (load 159.8, prompt 9.2, gen 10.4) | 13883 MB (mostly mapped model pages; the scope caps at 14 GiB) | 1172 tensors, 154,892,416 B |
+| `llama-completion` S1, `-n 8` | 151.4 s (load 128.3) | 13653 MB | |
+
+- Dump greedy ids: `[5388, 13, 271, 248045, 271, 248045, 271, 248045]`
+  (`" dog"`, `"."`, `"\n\n"`, `<|im_start|>`, then `"\n\n"`, `<|im_start|>` twice more).
+- `llama-completion` printed the same prompt ids (`--verbose-prompt`) and the same text,
+  `The quick brown fox jumps over the lazy dog.\n\n<|im_start|>\n\n<|im_start|>\n\n<|im_start|>`.
+  It prints pieces, not ids; the 8 pieces are distinct tokens and match one to one.
+- No Vulkan or other GPU buffer is allocated (CPU-only build; the logs contain no `Vulkan`).
+- The llama.cpp CPU vs Vulkan comparison asked for by section 5.1 is deferred: the GPU is used by a
+  production llama-server and the oracle build is CPU only.
+- All 36 section 5.3 names are emitted by the graph. PLE runs only at layer 1
+  (`qwen4exp.ple.layers = [1]`), so `ple_gate`, `ple_gated_value` and `ple_conv_out` exist for
+  layer 1 only.
+- Compare self-test: 1172 tensors identical, all metrics exactly 0 (cos 1), exit 0. A scratch copy
+  with `hc_mixed-5` scaled by 1+1e-4 (passes, rel-L2 1.0e-4) and `l_last-20` scaled by 1.1 reports
+  `l_last-20` as the first failing tensor (rel-L2 1.0e-1 > 2.7e-2) and exits 1.
