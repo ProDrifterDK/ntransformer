@@ -81,7 +81,10 @@ Machine rules: every run against the 188 GB model is CPU only and wrapped in the
 a 14 GiB memory scope. `M` is
 `/home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf`
 and `WRAP` is
-`flock /home/prodrifterdk/.hermes/workspaces/qwen38-engine/oracle.lock systemd-run --user --scope -q -p MemoryMax=14G -p MemorySwapMax=0 -- nice -n 10`.
+`flock /home/prodrifterdk/.hermes/workspaces/qwen38-engine/oracle.lock systemd-run --user --scope -q -p MemoryMax=14G -p MemorySwapMax=0 -- nice -n 10 ionice -c 3`.
+The first S1 dump and the first stock run used the same wrapper without `ionice -c 3` (it was
+made mandatory afterwards); `ionice` changes I/O priority only, not results. The stock rerun and
+the re-tokenize check below used the full wrapper.
 `LB=/home/prodrifterdk/Documentos/projects/llama.cpp-q4x-oracle/build/bin`.
 
 S1 prompt: `The quick brown fox jumps over the lazy`.
@@ -98,8 +101,17 @@ $WRAP $LB/llama-tokenize -m $M -p "The quick brown fox jumps over the lazy" --id
 $WRAP $LB/llama-completion -m $M -p "The quick brown fox jumps over the lazy" -n 8 -c 4096 \
     --temp 0 --top-k 1 --repeat-penalty 1.0 -no-cnv --no-repack --special --verbose-prompt --device none -t 6
 
+# stock ids: re-tokenize the generated continuation (stdout minus the 39-byte prompt and the
+# trailing "\n\n" that llama-completion prints at exit); vocab only, special tokens parsed
+tail -c +40 s1-stock.stdout | head -c -2 > s1-stock-continuation.txt
+$WRAP $LB/llama-tokenize -m $M -f s1-stock-continuation.txt --ids --log-disable --device none -t 6
+
 # compare self-test
 python3 tools/qwen4exp_compare.py s1-oracle-cpu s1-oracle-cpu
+
+# perturbation test, on a scratch copy outside the repo: scale hc_mixed-5 by 1.0001 (within
+# tolerance) and l_last-20 by 1.1, then compare; expect first failure l_last-20 and exit 1
+python3 tools/qwen4exp_compare.py s1-oracle-cpu $SCRATCH/s1-perturbed
 ```
 
 Results (2026-11-22, Ryzen 5 8600G, 6 threads, model streamed from NVMe via mmap):
@@ -108,12 +120,16 @@ Results (2026-11-22, Ryzen 5 8600G, 6 threads, model streamed from NVMe via mmap
 |---|---|---|---|
 | dump S1, `--n-gen 8` | 179.4 s (load 159.8, prompt 9.2, gen 10.4) | 13883 MB (mostly mapped model pages; the scope caps at 14 GiB) | 1172 tensors, 154,892,416 B |
 | `llama-completion` S1, `-n 8` | 151.4 s (load 128.3) | 13653 MB | |
+| `llama-completion` S1, `-n 8`, rerun with `ionice -c 3` | 170.9 s (load 155.2) | 13806 MB | stdout byte-identical to the first run |
 
 - Dump greedy ids: `[5388, 13, 271, 248045, 271, 248045, 271, 248045]`
   (`" dog"`, `"."`, `"\n\n"`, `<|im_start|>`, then `"\n\n"`, `<|im_start|>` twice more).
 - `llama-completion` printed the same prompt ids (`--verbose-prompt`) and the same text,
   `The quick brown fox jumps over the lazy dog.\n\n<|im_start|>\n\n<|im_start|>\n\n<|im_start|>`.
-  It prints pieces, not ids; the 8 pieces are distinct tokens and match one to one.
+  It prints pieces, not ids. Re-tokenizing the continuation gives
+  `[5388, 13, 271, 248045, 271, 248045, 271, 248045]`, the dump's ids; and since it generated
+  exactly 8 tokens (1 from the prompt pass + 7 eval runs) for 8 non-empty pieces, each piece is
+  one token, so the mapping is one to one.
 - No Vulkan or other GPU buffer is allocated (CPU-only build; the logs contain no `Vulkan`).
 - The llama.cpp CPU vs Vulkan comparison asked for by section 5.1 is deferred: the GPU is used by a
   production llama-server and the oracle build is CPU only.
