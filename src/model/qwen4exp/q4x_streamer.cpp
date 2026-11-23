@@ -133,6 +133,12 @@ struct RamSlot {
     uint64_t key = UINT64_MAX;
     bool claimed = false;          // held by the current demand batch (I2)
     int reads_left = 0;
+    // Per part (T2.3): requests still reading, and whether the part's H2D is already
+    // enqueued. A demand miss copies each part as soon as its own reads land, so the copy
+    // of gate/up overlaps the read of down and the per-layer H2D tail is one part, not one
+    // expert. The slot stays READING (and claimed, so never stolen: I2) until every part is in.
+    int part_left[kMaxExpertParts] = {};
+    bool part_copied[kMaxExpertParts] = {};
     std::exception_ptr err;
     size_t in_off[kMaxExpertParts] = {};
     cudaEvent_t fence = nullptr;   // last H2D that reads this slot
@@ -376,10 +382,11 @@ struct Streamer::Impl {
         }
     }
 
-    void part_done(size_t s, std::exception_ptr err) {
+    void part_done(size_t s, int part, std::exception_ptr err) {
         std::lock_guard<std::mutex> lk(mu);
         RamSlot& r = ram[s];
         if (err && !r.err) r.err = err;
+        --r.part_left[part];
         if (--r.reads_left == 0) {
             if (r.err) {
                 ++st.read_errors;
@@ -412,7 +419,9 @@ struct Streamer::Impl {
             spans[p] = dio_span(t.base + e * t.stride, t.len, cfg.io_align);
             Q4X_INVARIANT(spans[p].len <= part_host_cap[p], "I5", "span larger than its slot sub-buffer");
             r.in_off[p] = spans[p].in_off;
-            total += cfg.read_chunk ? (int)((spans[p].len + cfg.read_chunk - 1) / cfg.read_chunk) : 1;
+            r.part_left[p] = cfg.read_chunk ? (int)((spans[p].len + cfg.read_chunk - 1) / cfg.read_chunk) : 1;
+            r.part_copied[p] = false;
+            total += r.part_left[p];
         }
         // Every request of the slot is counted before the first submit: completions
         // (part_done, which needs mu, held here) can only decrement the full count.
@@ -428,7 +437,8 @@ struct Streamer::Impl {
                 q.dst = r.host + part_host_off[p] + done;
                 q.prio = prio;
                 q.tag = s;
-                q.on_done = [this, s](const ReadRequest&, std::exception_ptr err) { part_done(s, err); };
+                const int pi = (int)p;
+                q.on_done = [this, s, pi](const ReadRequest&, std::exception_ptr err) { part_done(s, pi, err); };
                 ++inflight_reads;
                 ++st.read_requests;
                 st.read_bytes += q.len;
@@ -440,6 +450,7 @@ struct Streamer::Impl {
                     const auto err = std::current_exception();
                     --inflight_reads;
                     if (!r.err) r.err = err;
+                    --r.part_left[p];
                     if (--r.reads_left == 0) {
                         ++st.read_errors;
                         if (r.claimed) r.state = RamState::Failed;
@@ -448,6 +459,36 @@ struct Streamer::Impl {
                 }
             }
         }
+    }
+
+    // Enqueues the H2D of one part whose reads have all landed (caller holds mu).
+    void copy_part(Item& it, size_t p) {
+        VramSlot& v = vram[(size_t)it.ref.vram_slot];
+        RamSlot& r = ram[it.ram_slot];
+        Q4X_INVARIANT(r.part_left[p] == 0 && !r.part_copied[p] && r.key == it.ref.key && r.claimed && !r.err, "I2",
+                      "part H2D from a RAM slot whose part is not read for this key");
+        if (std::none_of(r.part_copied, r.part_copied + part_len.size(), [](bool c) { return c; }))
+            Q4X_INVARIANT(event_done(v.fence, v.fence_set) && event_done(v.copy_done, v.copy_set), "I1",
+                          "H2D into fenced VRAM slot " + std::to_string(it.ref.vram_slot));
+        cuda_check(cudaMemcpyAsync(v.dev + part_dev_off[p], r.host + part_host_off[p] + r.in_off[p], part_len[p],
+                                   cudaMemcpyHostToDevice, copy_stream),
+                   "cudaMemcpyAsync H2D");
+        st.h2d_bytes += part_len[p];
+        r.part_copied[p] = true;
+    }
+
+    // Copies every landed part of a pending demand miss; true when all its parts are copied
+    // (the expert is then completed by finish_h2d).
+    bool copy_landed_parts(Item& it) {
+        RamSlot& r = ram[it.ram_slot];
+        if (r.err) return false;   // a part failed: nothing more is copied; next_ready aborts when all land
+        if (!cfg.part_h2d && r.state != RamState::Ready) return false;   // whole-expert copies only
+        bool all = true;
+        for (size_t p = 0; p < part_len.size(); ++p) {
+            if (!r.part_copied[p] && r.part_left[p] == 0) copy_part(it, p);
+            all = all && r.part_copied[p];
+        }
+        return all;
     }
 
     void enqueue_h2d(Item& it) {
@@ -462,7 +503,16 @@ struct Streamer::Impl {
                                        cudaMemcpyHostToDevice, copy_stream),
                        "cudaMemcpyAsync H2D");
             st.h2d_bytes += part_len[p];
+            r.part_copied[p] = true;
         }
+        finish_h2d(it);
+    }
+
+    // Records the expert's copy_done / RAM fence after its last part H2D.
+    void finish_h2d(Item& it) {
+        VramSlot& v = vram[(size_t)it.ref.vram_slot];
+        RamSlot& r = ram[it.ram_slot];
+        Q4X_INVARIANT(r.state == RamState::Ready, "I2", "expert completed while its RAM slot is not READY");
         cuda_check(cudaEventRecord(v.copy_done, copy_stream), "cudaEventRecord");
         v.copy_set = true;
         cuda_check(cudaEventRecord(r.fence, copy_stream), "cudaEventRecord");
@@ -475,6 +525,15 @@ struct Streamer::Impl {
     // Ends the active batch after a failure: drops experts that never reached
     // VRAM from both tiers, releases claims, and rethrows err.
     [[noreturn]] void abort_batch(std::exception_ptr err) {
+        // A miss may have some parts copied already: those H2Ds read its RAM slot and write
+        // its VRAM slot, both about to be freed, so they must finish first (I1/I2).
+        bool partial = false;
+        for (auto& it : items) {
+            if (it.primary >= 0 || it.ref.uploaded || it.ram_slot == npos) continue;
+            const RamSlot& r = ram[it.ram_slot];
+            for (size_t p = 0; p < part_len.size(); ++p) partial = partial || r.part_copied[p];
+        }
+        if (partial) (void)cudaStreamSynchronize(copy_stream);
         for (auto& it : items) {
             if (it.primary >= 0) continue;
             if (!it.ref.uploaded && it.ref.vram_slot >= 0) {
@@ -576,20 +635,28 @@ struct Streamer::Impl {
         if (!active) throw std::logic_error("q4x streamer: next_ready without an active batch");
         for (;;) {
             if (pending.empty()) return -1;
+            // Copy every part that has landed, across all pending experts (k order), and
+            // return the first expert whose parts are all copied.
+            int done_i = -1;
             for (size_t i = 0; i < pending.size(); ++i) {
                 Item& it = items[(size_t)pending[i]];
                 RamSlot& r = ram[it.ram_slot];
                 if (r.state == RamState::Failed) abort_batch(r.err);
-                if (r.state == RamState::Ready) {
-                    const int k = pending[i];
-                    try {
-                        enqueue_h2d(it);
-                    } catch (...) {
-                        abort_batch(std::current_exception());
-                    }
-                    pending.erase(pending.begin() + (std::ptrdiff_t)i);
-                    return k;
+                try {
+                    if (copy_landed_parts(it) && done_i < 0) done_i = (int)i;
+                } catch (...) {
+                    abort_batch(std::current_exception());
                 }
+            }
+            if (done_i >= 0) {
+                const int k = pending[(size_t)done_i];
+                try {
+                    finish_h2d(items[(size_t)k]);
+                } catch (...) {
+                    abort_batch(std::current_exception());
+                }
+                pending.erase(pending.begin() + done_i);
+                return k;
             }
             cv.wait(lk);
         }

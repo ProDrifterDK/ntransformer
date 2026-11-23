@@ -334,6 +334,7 @@ void EngineOptions::from_env() {
     }
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
+    part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
     device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
@@ -920,6 +921,7 @@ struct Engine::Impl {
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
             sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
+            sc.part_h2d = opt.part_h2d;
             streamer = std::make_unique<Streamer>(sc, *reader);
             dev_bytes += sc.vram_slots * streamer->vram_slot_bytes();
             pinned_bytes += sc.ram_slots * streamer->ram_slot_bytes();

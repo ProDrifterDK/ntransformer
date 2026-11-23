@@ -75,6 +75,9 @@ struct StreamerConfig {
     // bytes (a multiple of io_align), so the reader pool keeps more reads of one
     // layer in flight (queue depth) and finishes them more evenly.
     size_t read_chunk = 0;
+    // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
+    // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
+    bool part_h2d = true;
 };
 
 enum class ExpertSource : int { Vram = 0, Ram = 1, Nvme = 2 };
@@ -127,9 +130,11 @@ public:
     void begin_layer(int layer, const int32_t* ids, int n);
     const ExpertRef& ref(int k) const;
     int batch_size() const;
-    // Enqueues the H2D of one more expert whose bytes are in RAM and returns
-    // its index k; -1 when every expert of the batch is uploaded. Blocks while
-    // reads are outstanding. Rethrows a read failure (the batch is aborted
+    // Enqueues the H2D of every expert part (gate, up, down) whose reads have
+    // landed, as each lands (T2.3), and returns the index k of one more expert
+    // whose parts are all enqueued; -1 when every expert of the batch is
+    // uploaded. ref(k).ready fires after its last part. Blocks while reads are
+    // outstanding. Rethrows a read failure (the batch is aborted
     // and needs no end_layer()).
     int next_ready();
     void wait_all();

@@ -22,6 +22,8 @@
 //   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3)
 //   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
 //                    for A/B measurement only, the logits are the same bits either way
+//   Q4X_PART_H2D=0   copy an NVMe miss to VRAM only once all its matrices are read (default 1:
+//                    each matrix is copied as soon as it lands); A/B only, same bits
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
@@ -82,6 +84,7 @@ struct EngineOptions {
     int    read_chunk_kb = 0;          // Q4X_READ_CHUNK_KB (0 = one request per expert matrix)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
+    bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
     double device_reserve_gb = 1.0;    // device memory left free when sizing the VRAM tier
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
