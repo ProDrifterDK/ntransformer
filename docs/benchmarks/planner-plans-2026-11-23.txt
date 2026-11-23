@@ -1,34 +1,34 @@
-S9 --plan output, 2026-11-23T17:26Z, binary /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/build-hip/test_moe_planner, commit bf4119d
-Box A = this box (probe artifact /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json). Box B = the upstream box's numbers from DECISIONS 5 and 8 (/home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json, not measured).
+S9 --plan output, 2026-11-23T19:20Z, binary /home/prodrifterdk/Documentos/projects/ntransformer-q4x/build-hip/test_moe_planner, commit 302e1b0
+Box A = this box (probe artifact /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json). Box B = the upstream box's numbers from DECISIONS 5 and 8 (/home/prodrifterdk/Documentos/projects/ntransformer-q4x/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json, not measured).
 Q8_0 footprint read from the GGUF; IQ2_XS footprint = Q1's --inspect of the real file (this tree's loader lacks type 42).
 KV/state/scratch 0.75 GB (DESIGN-v2 3.4); MTP head = Strata's mtp-q2_0.gguf, 0.889 GB.
 
 ==================================================================================================
 == Box A, Q8_0, probe RAM budget (12 GiB cgroup at probe time)
 == env: (none)
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 128.35 GB; dense GPU 4.79 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 54.40 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 8.24 GB = 1577 experts (6.4 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 8.21 GB = 1573 experts (6.4 %)
   RAM:  arena budget 9.53 GiB; arena 9.52 GiB = 1958 experts (8.0 %); profile part 0 %, admission part 100 %
-  SSD:  109.88 GB = 21041 experts (85.6 %); decode readers 6; prefetch on
+  SSD:  109.91 GB = 21045 experts (85.6 %); decode readers 6; prefetch on
   PLE table: direct reads
-  layers  0-37 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 41, SSD 438
-  layers 38-40 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 40, SSD 439
-  layers 41-47 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 40, SSD 440
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           q8_0_q8_0 0.00 (R 54.5); every miss on the CPU pool
-     gpu           q8_0_q8_0 1.00 (R 54.5); every miss uploaded and computed on the GPU
-   * hybrid fixed  q8_0_q8_0 0.15 (R 54.5); leading share over PCIe, rest on the CPU
+  layers  0-36 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 41, SSD 438
+  layers 37-37 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 41, SSD 439
+  layers 38-47 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 40, SSD 440
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           q8_0_q8_0 0.00 (R 45.6); every miss on the CPU pool
+     gpu           q8_0_q8_0 1.00 (R 45.6); every miss uploaded and computed on the GPU
+   * hybrid fixed  q8_0_q8_0 0.15 (R 45.6); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
   - RAM arena budget 9.53 GiB (probe: min(MemAvailable, cgroup) - (2 GiB + RAM/64))
   - MTP off: no head
-  - 109.88 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 109.91 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 54.40 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -36,29 +36,29 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, Q8_0, 10 GiB
 == env: Q4X_RAM_GB=10
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 128.35 GB; dense GPU 4.79 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 54.40 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 8.24 GB = 1577 experts (6.4 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 8.21 GB = 1573 experts (6.4 %)
   RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 2056 experts (8.4 %); profile part 0 %, admission part 100 %
-  SSD:  109.37 GB = 20943 experts (85.2 %); decode readers 6; prefetch on
+  SSD:  109.39 GB = 20947 experts (85.2 %); decode readers 6; prefetch on
   PLE table: direct reads
-  layers  0-39 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 43, SSD 436
-  layers 40-40 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 42, SSD 437
-  layers 41-47 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 42, SSD 438
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           q8_0_q8_0 0.00 (R 54.5); every miss on the CPU pool
-     gpu           q8_0_q8_0 1.00 (R 54.5); every miss uploaded and computed on the GPU
-   * hybrid fixed  q8_0_q8_0 0.15 (R 54.5); leading share over PCIe, rest on the CPU
+  layers  0-36 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 43, SSD 436
+  layers 37-39 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 43, SSD 437
+  layers 40-47 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 42, SSD 438
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           q8_0_q8_0 0.00 (R 45.6); every miss on the CPU pool
+     gpu           q8_0_q8_0 1.00 (R 45.6); every miss uploaded and computed on the GPU
+   * hybrid fixed  q8_0_q8_0 0.15 (R 45.6); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
   - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 109.37 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 109.39 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 54.40 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -66,29 +66,29 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, Q8_0, 14 GiB
 == env: Q4X_RAM_GB=14
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 128.35 GB; dense GPU 4.79 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 54.40 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 8.24 GB = 1577 experts (6.4 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 8.21 GB = 1573 experts (6.4 %)
   RAM:  arena budget 14.00 GiB; arena 14.00 GiB = 2878 experts (11.7 %); profile part 0 %, admission part 100 %
-  SSD:  105.08 GB = 20121 experts (81.9 %); decode readers 6; prefetch on
+  SSD:  105.10 GB = 20125 experts (81.9 %); decode readers 6; prefetch on
   PLE table: direct reads
-  layers  0-40 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 60, SSD 419
-  layers 41-45 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 60, SSD 420
+  layers  0-36 (q8_0_q8_0, 5222400 B/expert): VRAM 33, RAM 60, SSD 419
+  layers 37-45 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 60, SSD 420
   layers 46-47 (q8_0_q8_0, 5222400 B/expert): VRAM 32, RAM 59, SSD 421
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           q8_0_q8_0 0.00 (R 54.5); every miss on the CPU pool
-     gpu           q8_0_q8_0 1.00 (R 54.5); every miss uploaded and computed on the GPU
-   * hybrid fixed  q8_0_q8_0 0.15 (R 54.5); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           q8_0_q8_0 0.00 (R 45.6); every miss on the CPU pool
+     gpu           q8_0_q8_0 1.00 (R 45.6); every miss uploaded and computed on the GPU
+   * hybrid fixed  q8_0_q8_0 0.15 (R 45.6); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.75 GB
   - RAM arena budget 14.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 105.08 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 105.10 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 54.40 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -96,13 +96,13 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, IQ2_XS, 10 GiB (Strata's budget)
 == env: Q4X_RAM_GB=10
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 28.80 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 9.61 GB = 6662 experts (27.1 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 9.59 GB = 6646 experts (27.0 %)
   RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 7442 experts (30.3 %); profile part 0 %, admission part 100 %
-  SSD:  15.11 GB = 10472 experts (42.6 %); decode readers 6; prefetch on
+  SSD:  15.13 GB = 10488 experts (42.7 %); decode readers 6; prefetch on
   PLE table: direct reads
   layers  0- 0 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 156, SSD 217
   layers  1- 1 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 156, SSD 217
@@ -116,25 +116,26 @@ plan_moe: R2 VRAM + RAM + SSD
   layers 14-14 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
   layers 15-17 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
   layers 18-19 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 20-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 20-21 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 22-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 138, RAM 155, SSD 219
   layers 38-47 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           iq2_s_q2_0 0.00 (R 19.6) iq2_xxs_q2_0 0.00 (R 19.6) iq1_m_q2_0 0.00 (R 19.6); every miss on the CPU pool
-     gpu           iq2_s_q2_0 1.00 (R 19.6) iq2_xxs_q2_0 1.00 (R 19.6) iq1_m_q2_0 1.00 (R 19.6); every miss uploaded and computed on the GPU
-   * hybrid fixed  iq2_s_q2_0 0.35 (R 19.6) iq2_xxs_q2_0 0.35 (R 19.6) iq1_m_q2_0 0.35 (R 19.6); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           iq2_s_q2_0 0.00 (R 21.3) iq2_xxs_q2_0 0.00 (R 14.6) iq1_m_q2_0 0.00 (R 13.2); every miss on the CPU pool
+     gpu           iq2_s_q2_0 1.00 (R 21.3) iq2_xxs_q2_0 1.00 (R 14.6) iq1_m_q2_0 1.00 (R 13.2); every miss uploaded and computed on the GPU
+   * hybrid fixed  iq2_s_q2_0 0.35 (R 21.3) iq2_xxs_q2_0 0.50 (R 14.6) iq1_m_q2_0 0.55 (R 13.2); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
   - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 15.11 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 15.13 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 28.80 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -142,13 +143,13 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, IQ2_XS, 14 GiB
 == env: Q4X_RAM_GB=14
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 28.80 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 9.61 GB = 6662 experts (27.1 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 9.59 GB = 6646 experts (27.0 %)
   RAM:  arena budget 14.00 GiB; arena 14.00 GiB = 10420 experts (42.4 %); profile part 0 %, admission part 100 %
-  SSD:  10.81 GB = 7494 experts (30.5 %); decode readers 6; prefetch on
+  SSD:  10.84 GB = 7510 experts (30.6 %); decode readers 6; prefetch on
   PLE table: direct reads
   layers  0- 0 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 218, SSD 155
   layers  1- 1 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 218, SSD 155
@@ -163,25 +164,26 @@ plan_moe: R2 VRAM + RAM + SSD
   layers 14-14 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 217, SSD 156
   layers 15-17 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 217, SSD 156
   layers 18-19 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 20-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 217, SSD 156
-  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 139, RAM 217, SSD 156
+  layers 20-21 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 217, SSD 156
+  layers 22-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 217, SSD 157
+  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 217, SSD 157
+  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 217, SSD 157
+  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 217, SSD 157
+  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 217, SSD 157
+  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 138, RAM 217, SSD 157
   layers 38-47 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 217, SSD 157
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           iq2_s_q2_0 0.00 (R 19.6) iq2_xxs_q2_0 0.00 (R 19.6) iq1_m_q2_0 0.00 (R 19.6); every miss on the CPU pool
-     gpu           iq2_s_q2_0 1.00 (R 19.6) iq2_xxs_q2_0 1.00 (R 19.6) iq1_m_q2_0 1.00 (R 19.6); every miss uploaded and computed on the GPU
-   * hybrid fixed  iq2_s_q2_0 0.35 (R 19.6) iq2_xxs_q2_0 0.35 (R 19.6) iq1_m_q2_0 0.35 (R 19.6); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           iq2_s_q2_0 0.00 (R 21.3) iq2_xxs_q2_0 0.00 (R 14.6) iq1_m_q2_0 0.00 (R 13.2); every miss on the CPU pool
+     gpu           iq2_s_q2_0 1.00 (R 21.3) iq2_xxs_q2_0 1.00 (R 14.6) iq1_m_q2_0 1.00 (R 13.2); every miss uploaded and computed on the GPU
+   * hybrid fixed  iq2_s_q2_0 0.35 (R 21.3) iq2_xxs_q2_0 0.50 (R 14.6) iq1_m_q2_0 0.55 (R 13.2); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
   - RAM arena budget 14.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 10.81 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 10.84 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 28.80 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -189,13 +191,13 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, IQ2_XS, 10 GiB, with the MTP head
 == env: Q4X_RAM_GB=10
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.89 GB; PLE table 28.80 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 9.61 GB = 6662 experts (27.1 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 9.59 GB = 6646 experts (27.0 %)
   RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 7442 experts (30.3 %); profile part 0 %, admission part 100 %
-  SSD:  15.11 GB = 10472 experts (42.6 %); decode readers 6; prefetch on
+  SSD:  15.13 GB = 10488 experts (42.7 %); decode readers 6; prefetch on
   PLE table: direct reads
   layers  0- 0 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 156, SSD 217
   layers  1- 1 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 156, SSD 217
@@ -209,25 +211,26 @@ plan_moe: R2 VRAM + RAM + SSD
   layers 14-14 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
   layers 15-17 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
   layers 18-19 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 20-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 20-21 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 22-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 138, RAM 155, SSD 219
   layers 38-47 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           iq2_s_q2_0 0.00 (R 19.6) iq2_xxs_q2_0 0.00 (R 19.6) iq1_m_q2_0 0.00 (R 19.6); every miss on the CPU pool
-     gpu           iq2_s_q2_0 1.00 (R 19.6) iq2_xxs_q2_0 1.00 (R 19.6) iq1_m_q2_0 1.00 (R 19.6); every miss uploaded and computed on the GPU
-   * hybrid fixed  iq2_s_q2_0 0.35 (R 19.6) iq2_xxs_q2_0 0.35 (R 19.6) iq1_m_q2_0 0.35 (R 19.6); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           iq2_s_q2_0 0.00 (R 21.3) iq2_xxs_q2_0 0.00 (R 14.6) iq1_m_q2_0 0.00 (R 13.2); every miss on the CPU pool
+     gpu           iq2_s_q2_0 1.00 (R 21.3) iq2_xxs_q2_0 1.00 (R 14.6) iq1_m_q2_0 1.00 (R 13.2); every miss uploaded and computed on the GPU
+   * hybrid fixed  iq2_s_q2_0 0.35 (R 21.3) iq2_xxs_q2_0 0.50 (R 14.6) iq1_m_q2_0 0.55 (R 13.2); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
   - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
   - MTP off: with the head the plan is R2 VRAM + RAM + SSD; the SSD wait dominates, MTP worth 0.9-1.1x (v2b 1.5)
-  - 15.11 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 15.13 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 28.80 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -235,13 +238,13 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, IQ2_XS, 10 GiB, Q4X_MISS_SPLIT=cpu
 == env: Q4X_RAM_GB=10 Q4X_MISS_SPLIT=cpu
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 28.80 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 9.61 GB = 6662 experts (27.1 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 9.59 GB = 6646 experts (27.0 %)
   RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 7442 experts (30.3 %); profile part 0 %, admission part 100 %
-  SSD:  15.11 GB = 10472 experts (42.6 %); decode readers 6; prefetch on
+  SSD:  15.13 GB = 10488 experts (42.7 %); decode readers 6; prefetch on
   PLE table: direct reads
   layers  0- 0 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 156, SSD 217
   layers  1- 1 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 156, SSD 217
@@ -255,25 +258,26 @@ plan_moe: R2 VRAM + RAM + SSD
   layers 14-14 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
   layers 15-17 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
   layers 18-19 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 20-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 20-21 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 22-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 138, RAM 155, SSD 219
   layers 38-47 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-   * cpu           iq2_s_q2_0 0.00 (R 19.6) iq2_xxs_q2_0 0.00 (R 19.6) iq1_m_q2_0 0.00 (R 19.6); every miss on the CPU pool
-     gpu           iq2_s_q2_0 1.00 (R 19.6) iq2_xxs_q2_0 1.00 (R 19.6) iq1_m_q2_0 1.00 (R 19.6); every miss uploaded and computed on the GPU
-     hybrid fixed  iq2_s_q2_0 0.35 (R 19.6) iq2_xxs_q2_0 0.35 (R 19.6) iq1_m_q2_0 0.35 (R 19.6); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+   * cpu           iq2_s_q2_0 0.00 (R 21.3) iq2_xxs_q2_0 0.00 (R 14.6) iq1_m_q2_0 0.00 (R 13.2); every miss on the CPU pool
+     gpu           iq2_s_q2_0 1.00 (R 21.3) iq2_xxs_q2_0 1.00 (R 14.6) iq1_m_q2_0 1.00 (R 13.2); every miss uploaded and computed on the GPU
+     hybrid fixed  iq2_s_q2_0 0.35 (R 21.3) iq2_xxs_q2_0 0.50 (R 14.6) iq1_m_q2_0 0.55 (R 13.2); leading share over PCIe, rest on the CPU
   CPU pool workers 5; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
   - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 15.11 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 15.13 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 28.80 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - CPU pool: 5 workers + host (physical cores - 1)
@@ -281,13 +285,13 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box A, IQ2_XS, 10 GiB, Q4X_MISS_SPLIT=gpu
 == env: Q4X_RAM_GB=10 Q4X_MISS_SPLIT=gpu
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/hwprobe-9070xt-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 28.80 GB
-  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.78 GB; H2D 14.44 GB/s; SSD 3.29 GB/s; RAM read 56.1 GB/s; workers 5; avx2 avx512
-  VRAM: budget 13.78 GB; expert cache 9.61 GB = 6662 experts (27.1 %)
+  hardware: AMD Ryzen 5 8600G w/ Radeon 760M Graphics | AMD Radeon RX 9070 XT; VRAM free 15.76 GB; H2D 14.42 GB/s; SSD 3.27 GB/s; RAM read 56.9 GB/s; workers 5; avx2 avx512
+  VRAM: budget 13.76 GB; expert cache 9.59 GB = 6646 experts (27.0 %)
   RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 7442 experts (30.3 %); profile part 0 %, admission part 100 %
-  SSD:  15.11 GB = 10472 experts (42.6 %); decode readers 6; prefetch on
+  SSD:  15.13 GB = 10488 experts (42.7 %); decode readers 6; prefetch on
   PLE table: direct reads
   layers  0- 0 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 156, SSD 217
   layers  1- 1 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 156, SSD 217
@@ -301,25 +305,26 @@ plan_moe: R2 VRAM + RAM + SSD
   layers 14-14 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
   layers 15-17 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
   layers 18-19 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 20-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
-  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 20-21 (iq2_s_q2_0, 1510400 B/expert): VRAM 139, RAM 155, SSD 218
+  layers 22-26 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 27-27 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 28-28 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 29-30 (iq2_xxs_q2_0, 1305600 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 31-36 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
+  layers 37-37 (iq1_m_q2_0, 1177600 B/expert): VRAM 138, RAM 155, SSD 219
   layers 38-47 (iq2_s_q2_0, 1510400 B/expert): VRAM 138, RAM 155, SSD 219
-  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.44 GB/s):
-     cpu           iq2_s_q2_0 0.00 (R 19.6) iq2_xxs_q2_0 0.00 (R 19.6) iq1_m_q2_0 0.00 (R 19.6); every miss on the CPU pool
-   * gpu           iq2_s_q2_0 1.00 (R 19.6) iq2_xxs_q2_0 1.00 (R 19.6) iq1_m_q2_0 1.00 (R 19.6); every miss uploaded and computed on the GPU
-     hybrid fixed  iq2_s_q2_0 0.35 (R 19.6) iq2_xxs_q2_0 0.35 (R 19.6) iq1_m_q2_0 0.35 (R 19.6); leading share over PCIe, rest on the CPU
+  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link 14.42 GB/s):
+     cpu           iq2_s_q2_0 0.00 (R 21.3) iq2_xxs_q2_0 0.00 (R 14.6) iq1_m_q2_0 0.00 (R 13.2); every miss on the CPU pool
+   * gpu           iq2_s_q2_0 1.00 (R 21.3) iq2_xxs_q2_0 1.00 (R 14.6) iq1_m_q2_0 1.00 (R 13.2); every miss uploaded and computed on the GPU
+     hybrid fixed  iq2_s_q2_0 0.35 (R 21.3) iq2_xxs_q2_0 0.50 (R 14.6) iq1_m_q2_0 0.55 (R 13.2); leading share over PCIe, rest on the CPU
   CPU pool workers 0; repeatable (I7) yes
   MTP: off
   prefill: chunk prompt-sized (Q8b), ring sized by Q8b
   reasons:
-  - VRAM budget 13.78 GB = free 15.78 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
+  - VRAM budget 13.76 GB = free 15.76 - reserve 2.00 (2.0 GB-free rule); dense 3.42 + KV/state/scratch 0.75 GB
   - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
   - MTP off: no head
-  - 15.11 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - 15.13 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
   - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
   - PLE table 28.80 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
   - no CPU pool: every miss over PCIe
@@ -327,7 +332,7 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box B, Q8_0
 == env: (none)
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint /home/prodrifterdk/.hermes/models/qwen3.8-flash-next-abliterated-v2/unsloth-Q8_0/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf
 plan_moe: R2 VRAM + RAM + SSD
   model: 48 layers x 512 experts, 10 used; routed 128.35 GB; dense GPU 4.79 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 54.40 GB
   hardware: AMD Ryzen 7 5800X (DECISIONS 5) | NVIDIA GeForce RTX 3090 24 GB, drives a display (DECISIONS 5, 8); VRAM free 24.80 GB; H2D 13.50 GB/s; SSD 3.40 GB/s; RAM read 40.0 GB/s; workers 7; avx2
@@ -357,7 +362,7 @@ plan_moe: R2 VRAM + RAM + SSD
 ==================================================================================================
 == Box B, IQ2_XS
 == env: (none)
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R1 VRAM + RAM, no SSD on the decode path
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.00 GB; PLE table 28.80 GB
   hardware: AMD Ryzen 7 5800X (DECISIONS 5) | NVIDIA GeForce RTX 3090 24 GB, drives a display (DECISIONS 5, 8); VRAM free 24.80 GB; H2D 13.50 GB/s; SSD 3.40 GB/s; RAM read 40.0 GB/s; workers 7; avx2
@@ -403,7 +408,7 @@ plan_moe: R1 VRAM + RAM, no SSD on the decode path
 ==================================================================================================
 == Box B, IQ2_XS, with the MTP head
 == env: (none)
-probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3-s1/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
+probe /home/prodrifterdk/Documentos/projects/ntransformer-q4x/tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json; footprint fixture:iq2_xs (Q1 --inspect of the real file)
 plan_moe: R1 VRAM + RAM, no SSD on the decode path
   model: 48 layers x 512 experts, 10 used; routed 35.45 GB; dense GPU 3.42 GB; KV/state/scratch 0.75 GB; MTP head 0.89 GB; PLE table 28.80 GB
   hardware: AMD Ryzen 7 5800X (DECISIONS 5) | NVIDIA GeForce RTX 3090 24 GB, drives a display (DECISIONS 5, 8); VRAM free 24.80 GB; H2D 13.50 GB/s; SSD 3.40 GB/s; RAM read 40.0 GB/s; workers 7; avx2

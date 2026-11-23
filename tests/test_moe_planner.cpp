@@ -411,13 +411,14 @@ void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
             if (p.pair_present[k]) std::printf(" %s %.2f", platform::expert_pair_name(k), p.share[k]);
         std::printf("\n");
     }
-    // Fixed shares from the probes (F6): Box A S7 table 0.15 / 0.35; Box B 0.15 / 0.45 (v2b 3.3).
+    // Fixed shares from the probes (F6): Box A artifact (CPU lane rates Q8_0 45.6, IQ2_S 21.3, IQ2_XXS 14.6,
+    // IQ1_M 13.2 GB/s, H2D 14.42) gives 0.15 / 0.35 / 0.50 / 0.55; Box B 0.15 / 0.45 (v2b 3.3).
     const Plan pa8 = plan_moe(fixture_q8_0(), a, Overrides{});
     const Plan pai = plan_moe(fixture_iq2_xs(), a, Overrides{});
     const Plan pbi = plan_moe(fixture_iq2_xs(), b, Overrides{});
     CHECK(pa8.share[platform::kPairQ8_0] == 0.15, "A Q8_0 share %.2f", pa8.share[0]);
-    CHECK(pai.share[platform::kPairIQ2_S] == 0.35 && pai.share[platform::kPairIQ2_XXS] == 0.35 &&
-              pai.share[platform::kPairIQ1_M] == 0.35 && !pai.pair_present[platform::kPairQ8_0],
+    CHECK(pai.share[platform::kPairIQ2_S] == 0.35 && pai.share[platform::kPairIQ2_XXS] == 0.50 &&
+              pai.share[platform::kPairIQ1_M] == 0.55 && !pai.pair_present[platform::kPairQ8_0],
           "A IQ2_XS shares %.2f %.2f %.2f", pai.share[1], pai.share[2], pai.share[3]);
     CHECK(pbi.share[platform::kPairIQ2_S] == 0.45 && pbi.pool_workers == 7, "B IQ2_XS share %.2f workers %d",
           pbi.share[1], pbi.pool_workers);
