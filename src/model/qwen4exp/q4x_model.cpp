@@ -1,4 +1,4 @@
-// qwen4exp tensor inventory and model handle. Owner: T0.2.
+// qwen4exp tensor inventory, routed-expert descriptors and MoE footprint. Owners: T0.2, Q1.
 
 #include "q4x_model.h"
 #include "q4x_config.h"
@@ -222,6 +222,7 @@ const char* ggml_type_name(GGMLType t) {
         case GGMLType::IQ1_M: return "IQ1_M";
         case GGMLType::BF16: return "BF16";
         case GGMLType::MXFP4: return "MXFP4";
+        case GGMLType::Q2_0: return "Q2_0";
     }
     return "?";
 }
@@ -356,34 +357,44 @@ bool build_inventory(const GGUFLoader& ld, const Config& c, Inventory& inv, std:
         if (!require_shape(L.get("ffn_gate_inp.weight"), p + "ffn_gate_inp.weight", {H, c.n_expert}, err)) return false;
         if (!require_shape(L.get("ffn_down_exps.weight"), p + "ffn_down_exps.weight",
                            {c.n_ff_exp, H, c.n_expert}, err)) return false;
-        uint64_t part[3] = {0, 0, 0};
+        // Expert e of a [cols, rows, n_expert] tensor is the e-th of n_expert equal slices.
+        auto part_of = [&](const GGUFTensorInfo* t, const std::string& name, int halves, ExpertPart& out) {
+            if (t->nbytes % ((uint64_t)c.n_expert * halves)) {
+                err = name + " bytes are not a multiple of expert_count";
+                return false;
+            }
+            out.type = t->ggml_type;
+            out.shard = t->shard;
+            out.base = ld.shard_data_offset(t->shard) + t->offset;
+            out.stride = t->nbytes / c.n_expert;
+            out.bytes = out.stride / halves;
+            out.cols = t->shape[0];
+            out.rows = t->shape[1] / halves;
+            return true;
+        };
+        ExpertLayer& el = inv.experts.emplace_back();
         if (const GGUFTensorInfo* gu = L.get("ffn_gate_up_exps.weight")) {
+            // gate rows first, then up rows, in each expert's slice (llama.cpp's view of the merged tensor)
             if (!require_shape(gu, p + "ffn_gate_up_exps.weight", {H, 2 * (int64_t)c.n_ff_exp, c.n_expert}, err)) return false;
-            part[0] = gu->nbytes / c.n_expert / 2;
-            part[1] = part[0];
+            if (!part_of(gu, p + "ffn_gate_up_exps.weight", 2, el.gate)) return false;
+            el.up = el.gate;
+            el.up.base += el.gate.bytes;
         } else {
             const GGUFTensorInfo* g = L.get("ffn_gate_exps.weight");
             const GGUFTensorInfo* u = L.get("ffn_up_exps.weight");
             if (!require_shape(g, p + "ffn_gate_exps.weight", {H, c.n_ff_exp, c.n_expert}, err)) return false;
             if (!require_shape(u, p + "ffn_up_exps.weight", {H, c.n_ff_exp, c.n_expert}, err)) return false;
-            if (g->nbytes % c.n_expert || u->nbytes % c.n_expert) {
-                err = p + "gate/up expert tensor bytes are not a multiple of expert_count";
-                return false;
-            }
-            part[0] = g->nbytes / c.n_expert;
-            part[1] = u->nbytes / c.n_expert;
+            if (!part_of(g, p + "ffn_gate_exps.weight", 1, el.gate)) return false;
+            if (!part_of(u, p + "ffn_up_exps.weight", 1, el.up)) return false;
         }
-        const GGUFTensorInfo* d = L.get("ffn_down_exps.weight");
-        if (d->nbytes % c.n_expert) {
-            err = p + "ffn_down_exps bytes are not a multiple of expert_count";
-            return false;
-        }
-        part[2] = d->nbytes / c.n_expert;
-        if (il == 0) {
-            for (int k = 0; k < 3; k++) inv.expert_part_bytes[k] = part[k];
-            inv.expert_bytes = part[0] + part[1] + part[2];
-        }
+        if (!part_of(L.get("ffn_down_exps.weight"), p + "ffn_down_exps.weight", 1, el.down)) return false;
+        inv.routed_bytes += (uint64_t)c.n_expert * el.bytes();
+        inv.routed_bytes_per_token += (uint64_t)c.n_expert_used * el.bytes();
     }
+    // a tied head reads token_embd on the GPU
+    inv.dense_gpu_bytes = inv.class_bytes[(int)TensorClass::DenseOther] +
+                          inv.class_bytes[(int)TensorClass::SharedExpert] +
+                          inv.class_bytes[(int)(inv.output ? TensorClass::Output : TensorClass::TokenEmbd)];
     return true;
 }
 
@@ -415,7 +426,7 @@ void print_inventory(const GGUFLoader& ld, const Config& c, const Inventory& inv
 
     // ---- class x type table
     fprintf(out, "\n== bytes by class and type ==\n");
-    fprintf(out, "  %-15s %-6s %8s %18s %20s %10s\n", "class", "type", "tensors", "bytes", "elements", "share");
+    fprintf(out, "  %-15s %-7s %8s %18s %20s %10s\n", "class", "type", "tensors", "bytes", "elements", "share");
     for (int k = 0; k < NC; k++) {
         std::map<std::string, std::pair<int, std::pair<uint64_t, uint64_t>>> by_type;  // type -> (n, (bytes, elems))
         for (const TensorRef& r : inv.tensors) {
@@ -428,7 +439,7 @@ void print_inventory(const GGUFLoader& ld, const Config& c, const Inventory& inv
             e.second.second += n;
         }
         for (const auto& [ty, e] : by_type) {
-            fprintf(out, "  %-15s %-6s %8d %18" PRIu64 " %20" PRIu64 " %9.4f%%\n", tensor_class_name((TensorClass)k),
+            fprintf(out, "  %-15s %-7s %8d %18" PRIu64 " %20" PRIu64 " %9.4f%%\n", tensor_class_name((TensorClass)k),
                     ty.c_str(), e.first, e.second.first, e.second.second,
                     100.0 * e.second.first / (double)inv.total_bytes);
         }
@@ -492,28 +503,101 @@ void print_inventory(const GGUFLoader& ld, const Config& c, const Inventory& inv
                 res.size(), vals.c_str());
     }
     {
-        // every per-expert slice inherits its tensor's residue when the stride is a multiple of 4096
-        int n_exp_t = 0, a4k = 0;
-        for (const TensorRef& r : inv.tensors) {
-            if (r.cls != TensorClass::RoutedExpert) continue;
-            n_exp_t++;
-            a4k += (r.file_offset % kPage) == 0;
+        // a per-expert slice keeps its tensor's residue only when the stride is a multiple of 4096
+        long long slices = 0, a4k = 0;
+        for (const ExpertLayer& el : inv.experts) {
+            for (const ExpertPart* ep : {&el.gate, &el.up, &el.down}) {
+                for (int e = 0; e < c.n_expert; e++) a4k += (ep->base + (uint64_t)e * ep->stride) % kPage == 0;
+                slices += c.n_expert;
+            }
         }
-        const bool strides_page = inv.expert_part_bytes[0] % kPage == 0 && inv.expert_part_bytes[1] % kPage == 0 &&
-                                  inv.expert_part_bytes[2] % kPage == 0;
-        fprintf(out, "  routed expert per-expert strides (gate, up, down): %" PRIu64 ", %" PRIu64 ", %" PRIu64
-                " B; %% 4096 = %" PRIu64 ", %" PRIu64 ", %" PRIu64 "\n",
-                inv.expert_part_bytes[0], inv.expert_part_bytes[1], inv.expert_part_bytes[2],
-                inv.expert_part_bytes[0] % kPage, inv.expert_part_bytes[1] % kPage, inv.expert_part_bytes[2] % kPage);
-        if (strides_page) {
-            fprintf(out, "  per-expert slices 4096-aligned: %lld of %lld (stride is a page multiple, so each slice "
-                    "has its tensor's residue)\n",
-                    (long long)a4k * c.n_expert, (long long)n_exp_t * c.n_expert);
-        }
-        fprintf(out, "  one expert (gate + up + down): %" PRIu64 " B; routed bytes per token: %d layers x %d x %"
-                PRIu64 " = %" PRIu64 " B\n", inv.expert_bytes, c.n_layers, c.n_expert_used, inv.expert_bytes,
-                (uint64_t)c.n_layers * c.n_expert_used * inv.expert_bytes);
+        fprintf(out, "  routed per-expert slices 4096-aligned: %lld of %lld\n", a4k, slices);
     }
+
+    // ---- routed experts (descriptors) and the MoE footprint
+    fprintf(out, "\n== routed experts per layer (one expert's slice; base = absolute file offset of expert 0) ==\n");
+    fprintf(out, "  %-5s %-8s %-8s %-6s %9s %9s %9s %10s  %s\n", "layer", "gate", "up", "down", "gate_B", "up_B",
+            "down_B", "expert_B", "split:base gate / up / down, strides");
+    for (size_t il = 0; il < inv.experts.size(); il++) {
+        const ExpertLayer& el = inv.experts[il];
+        fprintf(out, "  %-5zu %-8s %-8s %-6s %9" PRIu64 " %9" PRIu64 " %9" PRIu64 " %10" PRIu64 "  %d:%" PRIu64
+                " / %d:%" PRIu64 " / %d:%" PRIu64 ", %" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n",
+                il, ggml_type_name(el.gate.type), ggml_type_name(el.up.type), ggml_type_name(el.down.type),
+                el.gate.bytes, el.up.bytes, el.down.bytes, el.bytes(), el.gate.shard + 1, el.gate.base,
+                el.up.shard + 1, el.up.base, el.down.shard + 1, el.down.base, el.gate.stride, el.up.stride,
+                el.down.stride);
+    }
+
+    fprintf(out, "\n== expert type mix ==\n");
+    {
+        // (gate, up, down) type triple -> (layers, bytes of one expert)
+        std::map<std::string, std::pair<int, uint64_t>> mix;
+        for (const ExpertLayer& el : inv.experts) {
+            const std::string k = std::string(ggml_type_name(el.gate.type)) + " / " + ggml_type_name(el.up.type) +
+                                  " / " + ggml_type_name(el.down.type);
+            auto& m = mix[k];
+            m.first++;
+            m.second = el.bytes();
+        }
+        fprintf(out, "  %-26s %7s %16s\n", "gate / up / down", "layers", "bytes_per_expert");
+        for (const auto& [k, m] : mix) fprintf(out, "  %-26s %7d %16" PRIu64 "\n", k.c_str(), m.first, m.second);
+        const uint64_t n_le = (uint64_t)inv.experts.size() * c.n_expert;
+        fprintf(out, "  routed experts: %d layers x %d = %" PRIu64 ", %" PRIu64 " B (%s), mean %.1f B per expert\n",
+                (int)inv.experts.size(), c.n_expert, n_le, inv.routed_bytes, human(inv.routed_bytes).c_str(),
+                n_le ? (double)inv.routed_bytes / n_le : 0.0);
+        fprintf(out, "  routed bytes per token: %d used x sum over layers = %" PRIu64 " B (%s)\n", c.n_expert_used,
+                inv.routed_bytes_per_token, human(inv.routed_bytes_per_token).c_str());
+    }
+
+    fprintf(out, "\n== dense type mix (every tensor except routed experts; blk.N = any block) ==\n");
+    {
+        // family -> (class, type -> count); family = "blk.N.<base>" or the global tensor base
+        std::map<std::string, std::pair<std::string, std::map<std::string, int>>> fam;
+        std::map<std::string, std::pair<int, uint64_t>> gpu_by_type;   // dense_gpu bytes by type
+        for (const TensorRef& r : inv.tensors) {
+            if (r.cls == TensorClass::RoutedExpert) continue;
+            std::string suffix;
+            const int il = split_block_name(r.info->name, suffix);
+            auto& f = fam[il >= 0 ? "blk.N." + base_of(suffix) : base_of(r.info->name)];
+            f.first = tensor_class_name(r.cls);
+            f.second[ggml_type_name(r.info->ggml_type)]++;
+            const bool gpu = r.cls == TensorClass::DenseOther || r.cls == TensorClass::SharedExpert ||
+                             r.cls == (inv.output ? TensorClass::Output : TensorClass::TokenEmbd);
+            if (gpu) {
+                auto& g = gpu_by_type[ggml_type_name(r.info->ggml_type)];
+                g.first++;
+                g.second += r.info->nbytes;
+            }
+        }
+        for (const auto& [name, f] : fam) {
+            std::vector<std::pair<int, std::string>> v;
+            for (const auto& [ty, n] : f.second) v.push_back({-n, ty});
+            std::sort(v.begin(), v.end());
+            std::string s;
+            for (const auto& [n, ty] : v) s += (s.empty() ? "" : ", ") + ty + " x" + std::to_string(-n);
+            fprintf(out, "  %-32s %-14s %s\n", name.c_str(), f.first.c_str(), s.c_str());
+        }
+        fprintf(out, "  dense GPU-resident bytes by type:\n");
+        for (const auto& [ty, g] : gpu_by_type) {
+            fprintf(out, "    %-8s %5d tensors %16" PRIu64 " B\n", ty.c_str(), g.first, g.second);
+        }
+    }
+
+    fprintf(out, "\n== MoE footprint (from the GGUF; planner MoeFootprint file inputs, DESIGN-v2b 3.1) ==\n");
+    fprintf(out, "  n_layers %d, n_expert %d, n_used %d\n", (int)inv.experts.size(), c.n_expert, c.n_expert_used);
+    fprintf(out, "  dense_gpu %" PRIu64 " B (%s): dense_other + shared_expert + %s\n", inv.dense_gpu_bytes,
+            human(inv.dense_gpu_bytes).c_str(), inv.output ? "output_head" : "token_embd (tied head)");
+    fprintf(out, "  mtp_head %" PRIu64 " B (MTP tensors in this file)\n", inv.class_bytes[(int)TensorClass::Mtp]);
+    {
+        std::string s;
+        for (size_t il = 0; il < inv.experts.size(); il++) {
+            s += (il ? (il % 8 ? " " : "\n    ") : "    ") + std::to_string(inv.experts[il].bytes());
+        }
+        fprintf(out, "  expert_bytes per layer:\n%s\n", s.c_str());
+    }
+    fprintf(out, "  routed %" PRIu64 " B, per token %" PRIu64 " B; host token_embd %" PRIu64 " B; PLE table %" PRIu64
+            " B\n", inv.routed_bytes, inv.routed_bytes_per_token,
+            inv.output ? inv.class_bytes[(int)TensorClass::TokenEmbd] : 0, inv.class_bytes[(int)TensorClass::PleTable]);
 
     // ---- structural facts
     fprintf(out, "\n== storage variants ==\n");
@@ -556,11 +640,11 @@ void print_inventory(const GGUFLoader& ld, const Config& c, const Inventory& inv
 
     if (per_tensor) {
         fprintf(out, "\n== tensors (file order) ==\n");
-        fprintf(out, "  %-5s %-5s %14s %6s %-6s %-22s %14s %-15s %s\n", "idx", "split", "file_offset", "%4096",
+        fprintf(out, "  %-5s %-5s %14s %6s %-7s %-22s %14s %-15s %s\n", "idx", "split", "file_offset", "%4096",
                 "type", "shape", "bytes", "class", "name");
         int i = 0;
         for (const TensorRef& r : inv.tensors) {
-            fprintf(out, "  %-5d %-5d %14" PRIu64 " %6" PRIu64 " %-6s %-22s %14zu %-15s %s\n", i++, r.info->shard + 1,
+            fprintf(out, "  %-5d %-5d %14" PRIu64 " %6" PRIu64 " %-7s %-22s %14zu %-15s %s\n", i++, r.info->shard + 1,
                     r.file_offset, r.file_offset % kPage, ggml_type_name(r.info->ggml_type), shape_str(r.info).c_str(),
                     r.info->nbytes, tensor_class_name(r.cls), r.info->name.c_str());
         }

@@ -281,6 +281,7 @@ enum class GGMLType : uint32_t {
     IQ1_M   = 29,
     BF16    = 30,
     MXFP4   = 39,
+    Q2_0    = 42,   // 64 weights per block: fp16 scale + 16 bytes of 2-bit values (ggml block_q2_0)
 };
 
 inline DType ggml_to_dtype(GGMLType t) {
