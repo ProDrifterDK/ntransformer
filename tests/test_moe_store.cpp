@@ -23,6 +23,7 @@
 // membership checked over every (layer, expert) after every batch, and two runs of one random
 // sequence with different reader timing compared batch by batch (sources, VRAM slots, digest).
 // Artifact: JSON log (--log or MOE_STORE_LOG, default <dir>/moe_store_log.json).
+// Fill mode (--fill <gguf>, not registered with CTest): see fill() below.
 //
 // The synthetic file (~0.55 GB in --dir or MOE_STORE_DIR, default $TMPDIR or /var/tmp) has
 // 6 layers x 64 experts in three slot classes: 3 x 368,672 B, 3 x 430,112 B, and 2 parts
@@ -32,6 +33,7 @@
 // Exit 77 (SKIP) when no GPU is visible.
 
 #include "io/direct_reader.h"
+#include "model/loader.h"
 #include "moe/expert_store.h"
 
 #include <cuda_runtime.h>
@@ -599,9 +601,93 @@ void test_i7_stress(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// Fill measurement (DESIGN-v2b 9 row S8a): every expert of a real GGUF read once through the
+// store's arena (prefetch path, O_DIRECT, no VRAM copies), window by window.
+//   test_moe_store --fill <shard-00001.gguf> [--ram-gib G] [--json out.json]
+int fill(int argc, char** argv) {
+    std::string shard, json_out;
+    double ram_gib = 1.0;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--fill" && i + 1 < argc) shard = argv[++i];
+        else if (a == "--ram-gib" && i + 1 < argc) ram_gib = std::atof(argv[++i]);
+        else if (a == "--json" && i + 1 < argc) json_out = argv[++i];
+    }
+    nt::GGUFLoader loader;
+    if (shard.empty() || ram_gib <= 0 || !loader.load(shard)) {
+        std::fprintf(stderr, "usage: --fill <shard1.gguf> [--ram-gib G] [--json f]\n");
+        return 2;
+    }
+    Reader rd(ReaderConfig{reader_threads_from_env(6), false, {}});
+    std::unordered_map<int, int> fid;
+    ExpertStoreConfig cfg;
+    const char* names[3] = {"ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"};
+    uint64_t expert_bytes = 0;
+    for (int l = 0;; ++l) {
+        std::vector<ExpertTensorPart> parts;
+        for (const char* n : names) {
+            const std::string name = "blk." + std::to_string(l) + "." + n + ".weight";
+            const nt::GGUFTensorInfo* ti = loader.tensor_info(name);
+            if (!ti) continue;
+            const int sh = loader.tensor_shard(name);
+            if (!fid.count(sh)) fid[sh] = rd.open_file(loader.shard_path(sh));
+            const uint64_t ne = (uint64_t)ti->shape.back();
+            if (!cfg.n_experts) cfg.n_experts = (int)ne;
+            parts.push_back({fid[sh], loader.tensor_file_offset(name), ti->nbytes / ne, (size_t)(ti->nbytes / ne)});
+            expert_bytes += ti->nbytes;
+        }
+        if (parts.empty()) break;
+        cfg.layers.push_back(parts);
+    }
+    cfg.n_layers = (int)cfg.layers.size();
+    if (!cfg.n_layers) { std::fprintf(stderr, "no expert tensors\n"); return 2; }
+    size_t slot_host = 0;
+    for (const auto& p : cfg.layers[0]) slot_host += dio_span_max(p.len, 4096);
+    const size_t ram_total = std::max<size_t>(16, (size_t)(ram_gib * 1073741824.0 / (double)slot_host));
+    cfg.vram_slots.assign((size_t)cfg.n_layers, 1);
+    cfg.ram_slots.assign((size_t)cfg.n_layers, ram_total / (size_t)cfg.n_layers + 1);   // summed per class
+    cfg.vram_protected_percent = 0;
+    ExpertStore s(cfg, rd);
+    const auto t0 = Clock::now();
+    for (int l = 0; l < cfg.n_layers; ++l) {
+        const size_t cap = s.ram_slots(l);
+        for (int e0 = 0; e0 < cfg.n_experts;) {
+            const int n = (int)std::min<size_t>(cap, (size_t)(cfg.n_experts - e0));
+            const std::vector<int32_t> ids = range_ids(e0, n);
+            s.prefetch(l, ids.data(), n);
+            s.drain_reads();
+            e0 += n;
+        }
+    }
+    const double dt = secs_since(t0);
+    const StoreStats st = s.stats();
+    char line[512];
+    std::snprintf(line, sizeof line,
+                  "{\"mode\":\"fill\",\"file\":\"%s\",\"layers\":%d,\"experts\":%d,\"slot_classes\":%d,\"readers\":%d,"
+                  "\"expert_bytes\":%" PRIu64 ",\"read_bytes\":%" PRIu64 ",\"read_errors\":%" PRIu64
+                  ",\"prefetch_issued\":%" PRIu64 ",\"prefetch_dropped\":%" PRIu64 ",\"seconds\":%.3f,"
+                  "\"expert_GBps\":%.3f,\"device_GBps\":%.3f}",
+                  shard.c_str(), cfg.n_layers, cfg.n_experts, s.slot_classes(), rd.threads(), expert_bytes,
+                  st.read_bytes, st.read_errors, st.prefetch_issued, st.prefetch_dropped, dt, expert_bytes / dt / 1e9,
+                  st.read_bytes / dt / 1e9);
+    std::printf("%s\n", line);
+    if (!json_out.empty())
+        if (FILE* fo = std::fopen(json_out.c_str(), "w")) { std::fprintf(fo, "%s\n", line); std::fclose(fo); }
+    const bool ok = st.read_errors == 0 && st.prefetch_dropped == 0 &&
+                    st.prefetch_issued == (uint64_t)cfg.n_layers * (uint64_t)cfg.n_experts;
+    std::printf("%s: every expert read once\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--fill") {
+            int nd = 0;
+            if (cudaGetDeviceCount(&nd) != cudaSuccess || nd == 0) return 77;
+            return fill(argc, argv);
+        }
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
         std::puts("SKIP: no GPU visible");
