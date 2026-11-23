@@ -1205,9 +1205,11 @@ class TierSim:
     part (static), 3 RAM SLRU admission part. policy 'strata' never admits."""
 
     def __init__(self, sizes, profile, vram_slots, ram_bytes, policy,
-                 ram_profile_pct=100, slru_prot=50, adapt=ADAPT, admit_prompt=True):
+                 ram_profile_pct=100, slru_prot=50, adapt=ADAPT, admit_prompt=True,
+                 gpu_share=0.0):
         L = len(sizes)
         self.sizes, self.policy, self.adapt = sizes, policy, adapt
+        self.gpu_share = gpu_share
         self.admit_prompt, self.admitting = admit_prompt, True
         self.part = np.zeros((L, N_EXPERTS), dtype=np.int8)
         ranked = [(int(l), int(e)) for l, e in profile if l < L]
@@ -1271,7 +1273,19 @@ class TierSim:
         for e in experts[pr == 3].tolist():
             self.slru.touch((l, e))
         f = experts[pr == 0].tolist()
-        fbytes = sum(self._miss(l, e) for e in f)
+        gpu = set()
+        if self.gpu_share > 0:
+            # stable split of the non-VRAM experts (expert id ascending; one
+            # routing count each in decode): the first share go to the GPU
+            # lane, whose file reads are staged, never admitted (S8a's store)
+            nonv = sorted(experts[pr != 1].tolist())
+            gpu = set(nonv[:int(round(self.gpu_share * len(nonv)))])
+        fbytes = 0
+        for e in f:
+            if e in gpu:
+                fbytes += int(self.sizes[l])
+            else:
+                fbytes += self._miss(l, e)
         return int((pr == 1).sum()), int((pr >= 2).sum()), len(f), fbytes
 
     def decode_token(self, ids):
@@ -1444,6 +1458,14 @@ def admission_self_test():
     check("F8 prompt pass does not admit when prompt admission is off",
           s.c["p_f"] == L and after_prompt == 0 and int((s.part[:, 300] == 3).sum()) == L,
           f"admitted after prompt {after_prompt}")
+    # F9: every non-VRAM expert on the GPU lane (share 1): nothing is admitted,
+    # so ours reads exactly what Strata-like reads.
+    fr = {}
+    for pol, share in (("strata", 0.0), ("ours", 1.0)):
+        s = TierSim(sizes, prof, 40, 10 * ram, pol, 0, 50, adapt=None, gpu_share=share)
+        fr[pol] = run_request(s, shifted[:20], shifted[20:])["f"]
+    check("F9 GPU-lane file reads are not admitted", fr["ours"] == fr["strata"],
+          f"{fr['ours']} == {fr['strata']}")
     # F7: seeds are profile-ranked; the coldest seed is the first victim.
     s = TierSim(sizes, prof, 0, 3 * 100 + 120 + 5, "ours", 0, 0, adapt=None)
     seeds = [k for k in s.slru.prob]
@@ -1484,6 +1506,9 @@ def admission_main(argv):
     ap.add_argument("--prots", default="0,50,75")
     ap.add_argument("--prompt-admit", default="1,0",
                     help="ours: admit the prompt pass's file reads (1) or not (0)")
+    ap.add_argument("--gpu-lane-share", type=float, default=0.0,
+                    help="ours: share of each batch's non-VRAM experts on the GPU lane, whose "
+                         "file reads are not admitted (0 = every file read admitted)")
     ap.add_argument("--cycles", type=int, default=6)
     ap.add_argument("--strata-measured", help="strata-data runs/summary.json")
     ap.add_argument("--strata-exchange-only", action="store_true",
@@ -1518,6 +1543,7 @@ def admission_main(argv):
                          "source": s.split("=", 1)[1]} for (n, p, d), s in zip(reqs, a.request)},
         "long": a.long, "long_tokens": None if long_ids is None else int(long_ids.shape[0]),
         "long_warm": a.long_warm, "cycles": a.cycles, "adapt": adapt,
+        "gpu_lane_share": a.gpu_lane_share,
         "expert_bytes_per_layer": sizes.tolist(),
         "routed_expert_gib": round(float(sizes.sum()) * N_EXPERTS / GIB, 3)}}
     s0 = TierSim(sizes, prof, a.vram_slots, ram, "strata")
@@ -1532,11 +1558,11 @@ def admission_main(argv):
         row = {"policy": pol, "ram_profile_pct": pct, "slru_prot": prot, "prompt_admit": pa}
         fresh = {}
         for n, p, d in reqs:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
             fresh[n] = summarize(run_request(s, p, d), d.shape[0])
         sess = {n: [] for n, _, _ in reqs}
         if reqs:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
             for cyc in range(a.cycles + 1):
                 for n, p, d in reqs:
                     c = run_request(s, p, d)
@@ -1549,14 +1575,14 @@ def admission_main(argv):
         for i, (n, p, d) in enumerate(reqs):
             if len(reqs) < 2:
                 break
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
             for j, (_, p2, d2) in enumerate(reqs):
                 if j != i:
                     run_request(s, p2, d2)
             cross[n] = summarize(run_request(s, p, d), d.shape[0])
         long_row = None
         if long_ids is not None:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
             for t in range(a.long_warm):
                 s.decode_token(long_ids[t])
             before = dict(s.c)
