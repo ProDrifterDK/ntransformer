@@ -1,0 +1,28 @@
+{
+ "trace": "runs/st-ours-warm.trace.tsv",
+ "positions_counted_from": 76,
+ "accesses": 61440,
+ "per_access_agreement": 1.0,
+ "tiers": {
+  "vram_slots": 1531,
+  "ram_slots": 1435,
+  "vram_prot": 75,
+  "ram_prot": 50
+ },
+ "eng": {
+  "h_vram": 0.560205078125,
+  "h_ram": 0.11559244791666666,
+  "miss": 0.32420247395833335,
+  "miss_gb_per_token": 0.8126952,
+  "design_3_2_tok_s": 3.46834542892841,
+  "io_only_ceiling_tok_s": 4.109781871481461
+ },
+ "sim": {
+  "h_vram": 0.560205078125,
+  "h_ram": 0.11559244791666666,
+  "miss": 0.32420247395833335,
+  "miss_gb_per_token": 0.8126952,
+  "design_3_2_tok_s": 3.46834542892841,
+  "io_only_ceiling_tok_s": 4.109781871481461
+ }
+}

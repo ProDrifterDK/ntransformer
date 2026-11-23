@@ -1,0 +1,84 @@
+2026-11-22 23:35:36	sw-r4-c0	rc=0	wall=47.192470369	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r4-c0 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=4 Q4X_READ_CHUNK_KB=0
+2026-11-22 23:36:23	sw-r4-c256	rc=0	wall=47.488229095	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r4-c256 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=4 Q4X_READ_CHUNK_KB=256
+2026-11-22 23:37:08	sw-r6-c0	rc=0	wall=44.610537224	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r6-c0 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-22 23:37:55	sw-r6-c256	rc=0	wall=46.717607837	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r6-c256 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=256
+2026-11-22 23:38:45	sw-r8-c0	rc=0	wall=48.725291891	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r8-c0 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=0
+2026-11-22 23:39:39	sw-r8-c256	rc=0	wall=54.098688212	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r8-c256 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=256
+2026-11-22 23:40:31	sw-r12-c0	rc=0	wall=51.843023798	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r12-c0 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=12 Q4X_READ_CHUNK_KB=0
+2026-11-22 23:41:18	sw-r12-c256	rc=0	wall=46.988860643	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r12-c256 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=12 Q4X_READ_CHUNK_KB=256
+2026-11-22 23:42:08	sw-r8-c512	rc=0	wall=49.280211074	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r8-c512 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=512
+2026-11-22 23:43:23	sw-r8-c128	rc=0	wall=74.772065924	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh sw-r8-c128 32 Q4X_VRAM_GB=9 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=128
+2026-11-22 23:43:23 phase sweep done
+2026-11-22 23:47:05	ll-sel-nc48	rc=0	wall=221.636108205	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32
+2026-11-22 23:51:17	ll-sel-nc45	rc=0	wall=252.153922359	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 45 32
+2026-11-22 23:54:46	ll-sel-nc42	rc=0	wall=208.009642837	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 42 32
+2026-11-22 23:54:46 phase llsel done
+2026-11-23 00:01:23	s2-r4-c0-1	rc=0	wall=49.435567947	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r4-c0-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=4 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:02:09	s2-r6-c0-1	rc=0	wall=45.356939582	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r6-c0-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:02:58	s2-r8-c0-1	rc=0	wall=49.354932670	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r8-c0-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:03:58	s2-r6-c512-1	rc=0	wall=59.699130898	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r6-c512-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=512
+2026-11-23 00:05:02	s2-r8-c512-1	rc=0	wall=63.527990412	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r8-c512-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=512
+2026-11-23 00:05:54	s2-r12-c256-1	rc=0	wall=51.654377046	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r12-c256-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=12 Q4X_READ_CHUNK_KB=256
+2026-11-23 00:06:55	s2-r4-c0-2	rc=0	wall=60.278421096	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r4-c0-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=4 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:07:43	s2-r6-c0-2	rc=0	wall=47.731600929	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r6-c0-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:08:48	s2-r8-c0-2	rc=0	wall=64.942383528	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r8-c0-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:10:46	s2-r6-c512-2	rc=0	wall=117.456896688	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r6-c512-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=512
+2026-11-23 00:12:28	s2-r8-c512-2	rc=0	wall=101.642038535	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r8-c512-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=8 Q4X_READ_CHUNK_KB=512
+2026-11-23 00:14:23	s2-r12-c256-2	rc=0	wall=115.666593543	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh s2-r12-c256-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=12 Q4X_READ_CHUNK_KB=256
+2026-11-23 00:14:23 phase sweep2 done
+2026-11-23 00:15:29	ab-all-1	rc=0	wall=65.281257309	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-all-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:16:43	ab-nopipe-1	rc=0	wall=73.579744637	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopipe-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0
+2026-11-23 00:17:55	ab-nopart-1	rc=0	wall=71.905577644	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopart-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PART_H2D=0
+2026-11-23 00:19:07	ab-none-1	rc=0	wall=72.298054104	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-none-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0 Q4X_PART_H2D=0
+2026-11-23 00:20:19	ab-all-2	rc=0	wall=71.863601983	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-all-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:21:33	ab-nopipe-2	rc=0	wall=73.802104247	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopipe-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0
+2026-11-23 00:22:44	ab-nopart-2	rc=0	wall=70.232368373	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopart-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PART_H2D=0
+2026-11-23 00:23:56	ab-none-2	rc=0	wall=71.982413668	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-none-2 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0 Q4X_PART_H2D=0
+2026-11-23 00:25:03	ab-all-3	rc=0	wall=66.534817605	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-all-3 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:26:09	ab-nopipe-3	rc=0	wall=65.930110145	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopipe-3 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0
+2026-11-23 00:27:23	ab-nopart-3	rc=0	wall=74.306410837	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-nopart-3 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PART_H2D=0
+2026-11-23 00:28:32	ab-none-3	rc=0	wall=68.857986132	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh ab-none-3 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_PIPELINE=0 Q4X_PART_H2D=0
+2026-11-23 00:28:32 phase pipeab done
+2026-11-23 00:30:42	st-ours-warm	rc=0	wall=114.786813633	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-warm 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0 Q4X_TRACE=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/runs/st-ours-warm.trace.tsv
+2026-11-23 00:40:29 st-llama-warm aborted by hand: drive degraded (llama load 0.26 GB/s vs 1.2 earlier); chain stopped
+2026-11-23 00:50:00	probe-1	rc=0	wall=49.432218023	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh probe-1 32 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:50:00 phase probe done
+2026-11-23 00:50:56	cy-ours-warm	rc=0	wall=48.084687122	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cy-ours-warm 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:53:53	cy-llama-warm	rc=0	wall=176.591636401	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 00:54:13	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 19.970944241 s
+2026-11-23 00:54:59	cd-ours-1	rc=0	wall=46.235997105	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-1 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 00:55:13	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 13.790019231 s
+2026-11-23 00:58:26	cd-llama-1	rc=0	wall=192.803470644	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 00:59:44	st-ours-1	rc=0	wall=77.872739522	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-1 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:04:24	st-llama-1	rc=0	wall=279.636041389	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:04:40	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 15.276841113 s
+2026-11-23 01:05:31	cd-ours-2	rc=0	wall=51.178036529	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-2 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:05:44	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 13.438259012 s
+2026-11-23 01:09:09	cd-llama-2	rc=0	wall=204.149644328	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 01:10:35	st-ours-2	rc=0	wall=85.276749494	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-2 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:14:44	st-llama-2	rc=0	wall=249.592977948	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:15:01	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 17.099126442 s
+2026-11-23 01:15:50	cd-ours-3	rc=0	wall=48.463864301	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-3 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:16:01	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 11.654920043 s
+2026-11-23 01:19:13	cd-llama-3	rc=0	wall=191.380468583	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 01:20:27	st-ours-3	rc=0	wall=73.844286005	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-3 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:24:50	st-llama-3	rc=0	wall=263.202402736	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:25:12	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 21.301322034 s
+2026-11-23 01:25:56	cd-ours-4	rc=0	wall=44.621972847	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-4 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:26:08	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 11.692855215 s
+2026-11-23 01:29:22	cd-llama-4	rc=0	wall=194.327339852	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 01:30:42	st-ours-4	rc=0	wall=79.793092347	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-4 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:34:38	st-llama-4	rc=0	wall=234.801051653	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:34:58	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 20.000342656 s
+2026-11-23 01:35:50	cd-ours-5	rc=0	wall=52.173680983	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-5 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:36:04	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 14.037422279 s
+2026-11-23 01:39:37	cd-llama-5	rc=0	wall=212.534303073	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 01:40:56	st-ours-5	rc=0	wall=79.666508614	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-5 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:46:53	st-llama-5	rc=0	wall=355.989950499	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:47:09	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 16.260180497 s
+2026-11-23 01:47:53	cd-ours-6	rc=0	wall=43.982977121	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh cd-ours-6 33 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:48:11	evict	20GiB of Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf in 18.109233180 s
+2026-11-23 01:51:18	cd-llama-6	rc=0	wall=186.388071678	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 32 --no-warmup
+2026-11-23 01:52:41	st-ours-6	rc=0	wall=83.237389042	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/ours-run.sh st-ours-6 129 Q4X_VRAM_GB=8 Q4X_RAM_GB=7 Q4X_DEVICE_MAX_GB=14 Q4X_READERS=6 Q4X_READ_CHUNK_KB=0
+2026-11-23 01:57:03	st-llama-6	rc=0	wall=260.582713527	/home/prodrifterdk/.hermes/workspaces/qwen38-engine/bench-t23/llama-run.sh 48 128 --no-warmup
+2026-11-23 01:57:03 phase cycle done

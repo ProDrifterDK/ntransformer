@@ -1,0 +1,98 @@
+{
+ "rule": "S1-S5, Q4X_ACT_Q8=1, 32 generated tokens, Q4X_VRAM_GB=8 Q4X_RAM_GB=5, logits of every evaluated position (--dump-logits); sha256 must equal T2.2 docs/benchmarks/parity/2026-11-22/report.json modes[Q4X_ACT_Q8=1].prompts[*].determinism.sha256",
+ "runs": {
+  "chunk256": {
+   "build": "8cde922 (pipelined arrival), Q4X_READERS=8 Q4X_READ_CHUNK_KB=256",
+   "prompts": {
+    "s1": {
+     "sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "t22_sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "byte_identical": true
+    },
+    "s2": {
+     "sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "t22_sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "byte_identical": true
+    },
+    "s3": {
+     "sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "t22_sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "byte_identical": true
+    },
+    "s4": {
+     "sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "t22_sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "byte_identical": true
+    },
+    "s5": {
+     "sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "t22_sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "byte_identical": true
+    }
+   },
+   "all_byte_identical": true
+  },
+  "parth2d-c256": {
+   "build": "15b20a4 (+ per-matrix H2D), Q4X_READERS=8 Q4X_READ_CHUNK_KB=256",
+   "prompts": {
+    "s1": {
+     "sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "t22_sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "byte_identical": true
+    },
+    "s2": {
+     "sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "t22_sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "byte_identical": true
+    },
+    "s3": {
+     "sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "t22_sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "byte_identical": true
+    },
+    "s4": {
+     "sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "t22_sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "byte_identical": true
+    },
+    "s5": {
+     "sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "t22_sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "byte_identical": true
+    }
+   },
+   "all_byte_identical": true
+  },
+  "parth2d-c0": {
+   "build": "15b20a4, Q4X_READERS=6, whole-matrix reads (the benchmark config)",
+   "prompts": {
+    "s1": {
+     "sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "t22_sha256": "12429824f2e34af5a07a1eef782c09ebd7e2fcb3fe6115304b09785017e70a46",
+     "byte_identical": true
+    },
+    "s2": {
+     "sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "t22_sha256": "d2f746c1b90d039e0c5dedcfe302ef2b010d01bb5d12ad215298e4ca70c29311",
+     "byte_identical": true
+    },
+    "s3": {
+     "sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "t22_sha256": "9e934555e254d1bde237dc1ee0c5dff4594c0f403fba8814b6f16cf60d20579e",
+     "byte_identical": true
+    },
+    "s4": {
+     "sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "t22_sha256": "61a67ea62f36dc32ea4e79b73685950b0715249e7512e8d4ee2a2d8be5fb3f6b",
+     "byte_identical": true
+    },
+    "s5": {
+     "sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "t22_sha256": "eb6cb50ec53688e940bc9a00d76fe66a94a2dc9e68c97eee2f966c3187747eac",
+     "byte_identical": true
+    }
+   },
+   "all_byte_identical": true
+  }
+ }
+}
