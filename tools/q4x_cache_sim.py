@@ -1206,10 +1206,10 @@ class TierSim:
 
     def __init__(self, sizes, profile, vram_slots, ram_bytes, policy,
                  ram_profile_pct=100, slru_prot=50, adapt=ADAPT, admit_prompt=True,
-                 gpu_share=0.0):
+                 gpu_share=0.0, gpu_upload=False):
         L = len(sizes)
         self.sizes, self.policy, self.adapt = sizes, policy, adapt
-        self.gpu_share = gpu_share
+        self.gpu_share, self.gpu_upload = gpu_share, gpu_upload
         self.admit_prompt, self.admitting = admit_prompt, True
         self.part = np.zeros((L, N_EXPERTS), dtype=np.int8)
         ranked = [(int(l), int(e)) for l, e in profile if l < L]
@@ -1284,9 +1284,24 @@ class TierSim:
         for e in f:
             if e in gpu:
                 fbytes += int(self.sizes[l])
+                if self.gpu_upload and self.admitting and self.policy == "ours":
+                    self._upload(l, e, experts)
             else:
                 fbytes += self._miss(l, e)
         return int((pr == 1).sum()), int((pr >= 2).sum()), len(f), fbytes
+
+    def _upload(self, l, e, batch):
+        """S8a's GPU lane: the file-read expert takes the VRAM slot of the
+        least-used VRAM expert of its layer (outside this batch); that victim
+        is demoted into the SLRU part (exclusive tiers, same layer = same size)."""
+        vict = np.flatnonzero(self.part[l] == 1)
+        vict = vict[~np.isin(vict, batch)]
+        if not len(vict):
+            return
+        o = int(vict[np.argsort(self.usage[l, vict], kind="stable")[0]])
+        self.part[l, e] = 1
+        self.part[l, o] = 0
+        self._admit((l, o), int(self.sizes[l]))
 
     def decode_token(self, ids):
         """ids [L, K]: one decode token, layer by layer (batch = token-layer)."""
@@ -1466,6 +1481,16 @@ def admission_self_test():
         fr[pol] = run_request(s, shifted[:20], shifted[20:])["f"]
     check("F9 GPU-lane file reads are not admitted", fr["ours"] == fr["strata"],
           f"{fr['ours']} == {fr['strata']}")
+    # F10: GPU-lane upload (S8a): the file-read expert lands in VRAM, the VRAM
+    # victim is demoted into the SLRU part, VRAM keeps its slot count.
+    s = TierSim(sizes, prof, TOPK * L, 4 * 140, "ours", 0, 0, adapt=None,
+                gpu_share=1.0, gpu_upload=True)
+    t2 = np.tile(np.r_[np.arange(1, TOPK), 300][None, :], (L, 1))   # VRAM expert 0 not routed
+    s.decode_token(t2)
+    check("F10 GPU-lane upload: read lands in VRAM, victim demoted to SLRU",
+          bool((s.part[:, 300] == 1).all()) and bool((s.part[:, 0] == 3).all())
+          and int((s.part == 1).sum()) == TOPK * L,
+          f"300 in VRAM {int((s.part[:, 300] == 1).sum())}, 0 in SLRU {int((s.part[:, 0] == 3).sum())}")
     # F7: seeds are profile-ranked; the coldest seed is the first victim.
     s = TierSim(sizes, prof, 0, 3 * 100 + 120 + 5, "ours", 0, 0, adapt=None)
     seeds = [k for k in s.slru.prob]
@@ -1509,6 +1534,10 @@ def admission_main(argv):
     ap.add_argument("--gpu-lane-share", type=float, default=0.0,
                     help="ours: share of each batch's non-VRAM experts on the GPU lane, whose "
                          "file reads are not admitted (0 = every file read admitted)")
+    ap.add_argument("--gpu-lane-upload", action="store_true",
+                    help="ours: a GPU-lane file read is uploaded into VRAM in place of the "
+                         "least-used VRAM expert of its layer, which is demoted into the SLRU "
+                         "part (S8a's exclusive tiers)")
     ap.add_argument("--cycles", type=int, default=6)
     ap.add_argument("--strata-measured", help="strata-data runs/summary.json")
     ap.add_argument("--strata-exchange-only", action="store_true",
@@ -1543,7 +1572,7 @@ def admission_main(argv):
                          "source": s.split("=", 1)[1]} for (n, p, d), s in zip(reqs, a.request)},
         "long": a.long, "long_tokens": None if long_ids is None else int(long_ids.shape[0]),
         "long_warm": a.long_warm, "cycles": a.cycles, "adapt": adapt,
-        "gpu_lane_share": a.gpu_lane_share,
+        "gpu_lane_share": a.gpu_lane_share, "gpu_lane_upload": a.gpu_lane_upload,
         "expert_bytes_per_layer": sizes.tolist(),
         "routed_expert_gib": round(float(sizes.sum()) * N_EXPERTS / GIB, 3)}}
     s0 = TierSim(sizes, prof, a.vram_slots, ram, "strata")
@@ -1558,11 +1587,13 @@ def admission_main(argv):
         row = {"policy": pol, "ram_profile_pct": pct, "slru_prot": prot, "prompt_admit": pa}
         fresh = {}
         for n, p, d in reqs:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
             fresh[n] = summarize(run_request(s, p, d), d.shape[0])
         sess = {n: [] for n, _, _ in reqs}
         if reqs:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
             for cyc in range(a.cycles + 1):
                 for n, p, d in reqs:
                     c = run_request(s, p, d)
@@ -1575,14 +1606,16 @@ def admission_main(argv):
         for i, (n, p, d) in enumerate(reqs):
             if len(reqs) < 2:
                 break
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
             for j, (_, p2, d2) in enumerate(reqs):
                 if j != i:
                     run_request(s, p2, d2)
             cross[n] = summarize(run_request(s, p, d), d.shape[0])
         long_row = None
         if long_ids is not None:
-            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share)
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
             for t in range(a.long_warm):
                 s.decode_token(long_ids[t])
             before = dict(s.c)

@@ -20,6 +20,9 @@ $PY tools/q4x_cache_sim.py "${ARGS[@]}" --pcts 0,10,25,50,60,70,80,90 --prots 0,
     --prompt-admit 1,0 --out docs/benchmarks/sim-2026-11-23.json
 $PY tools/q4x_cache_sim.py "${ARGS[@]}" --pcts 0,10,25,50 --prots 0,25 --prompt-admit 0 \
     --strata-exchange-only --out docs/benchmarks/sim-2026-11-23-exchange-only.json
-# S8a's store admits CPU-lane file reads only; 0.40 = Strata's settled IQ2_XS PCIe share on Box A
+# GPU lane at Strata's settled IQ2_XS PCIe share on Box A (0.40): S8a's upload-and-demote path,
+# then the pessimistic bound where GPU-lane reads are neither uploaded nor admitted
+$PY tools/q4x_cache_sim.py "${ARGS[@]}" --pcts 0,10,25,50 --prots 25,50 --prompt-admit 0 \
+    --gpu-lane-share 0.40 --gpu-lane-upload --out docs/benchmarks/sim-2026-11-23-gpu-lane-0.40-upload.json
 $PY tools/q4x_cache_sim.py "${ARGS[@]}" --pcts 0,10,25,50 --prots 25,50 --prompt-admit 0 \
     --gpu-lane-share 0.40 --out docs/benchmarks/sim-2026-11-23-gpu-lane-0.40.json
