@@ -34,6 +34,8 @@ void print_usage(const char* prog) {
     fprintf(stderr, "  --benchmark              Run benchmark mode\n");
     fprintf(stderr, "  --chat                   Interactive chat mode\n");
     fprintf(stderr, "  --inspect                Print qwen4exp hparams and tensor inventory, then exit\n");
+    fprintf(stderr, "  --plan                   Print the qwen4exp placement plan, then exit\n");
+    fprintf(stderr, "  --bench <prompts.json>   qwen4exp decode benchmark (--bench-reps N, --bench-json <out>)\n");
     fprintf(stderr, "  -v, --verbose            Verbose output\n");
     fprintf(stderr, "  -h, --help               Show this help\n");
 }
@@ -56,6 +58,9 @@ int main(int argc, char** argv) {
     bool requant_q4k = false;
     bool self_speculative = false;
     bool inspect_mode = false;
+    bool q4x_plan = false;
+    std::string q4x_bench, q4x_bench_json;
+    int q4x_bench_reps = 6;
     std::vector<int> ds41_token_ids;
     std::string ds41_dump_logits;
 
@@ -139,6 +144,16 @@ int main(int argc, char** argv) {
             chat_mode = true;
         } else if (arg == "--inspect") {
             inspect_mode = true;
+        } else if (arg == "--plan") {
+            q4x_plan = true;
+        } else if (arg == "--bench" || arg == "--bench-json" || arg == "--bench-reps") {
+            if (++i >= argc) {
+                fprintf(stderr, "Missing value for %s\n", arg.c_str());
+                return 1;
+            }
+            if (arg == "--bench") q4x_bench = argv[i];
+            else if (arg == "--bench-json") q4x_bench_json = argv[i];
+            else q4x_bench_reps = std::stoi(argv[i]);
         } else if (arg == "-v" || arg == "--verbose") {
             config.verbose = true;
         } else {
@@ -209,6 +224,10 @@ int main(int argc, char** argv) {
         qopt.token_ids      = ds41_token_ids;
         qopt.dump_logits    = ds41_dump_logits;
         qopt.inspect        = inspect_mode;
+        qopt.plan           = q4x_plan;
+        qopt.bench_prompts  = q4x_bench;
+        qopt.bench_json     = q4x_bench_json;
+        qopt.bench_reps     = q4x_bench_reps;
         int rc = nt::q4x::run_cli(model_path, qopt);
         if (rc >= 0) {
             return rc;

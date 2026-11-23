@@ -26,6 +26,7 @@
 #include "io/direct_reader.h"
 #include "moe/cpu_experts.h"
 #include "moe/expert_kernels.h"
+#include "moe/expert_profile.h"
 #include "moe/expert_store.h"
 #include "moe/miss_split.h"
 #include "platform/hw_probe.h"
@@ -396,8 +397,10 @@ private:
 } // namespace
 
 void EngineOptions::from_env() {
-    vram_tier_gb = env_double("Q4X_VRAM_GB", vram_tier_gb);
-    ram_tier_gib = env_double("Q4X_RAM_GB", ram_tier_gib);
+    device_max_gb = env_double("Q4X_DEVICE_MAX_GB", device_max_gb);
+    if (const char* p = std::getenv("Q4X_PROFILE"); p && *p) profile = p;
+    swap_every = env_int("Q4X_SWAP_EVERY", swap_every, 0, 1 << 20);
+    swap_max = env_int("Q4X_SWAP_MAX", swap_max, 0, 1 << 20);
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
@@ -409,12 +412,125 @@ void EngineOptions::from_env() {
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
-    device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
+}
+
+namespace {
+
+// Decode scratch, the router/shared-gate F32 widening and runtime allocations on top of the KV,
+// QSA and GDN states (the engine prints the planned and the allocated sizes at load).
+constexpr uint64_t kScratchBytes = 256ull << 20;
+
+// Appends a reason to a plan (the planner's fixed array; dropped when full).
+void plan_reason(moe::Plan* p, const std::string& s) {
+    if (p->n_reasons >= moe::kMaxReasons) return;
+    std::snprintf(p->reasons[p->n_reasons++], moe::kReasonLen, "%s", s.c_str());
+}
+
+std::string default_profile_path(const GGUFLoader& ld) {
+    const std::filesystem::path probe = platform::default_cache_path();
+    return (probe.parent_path() / "profiles" / (std::filesystem::path(ld.shard_path(0)).filename().string() + ".strp"))
+        .string();
+}
+
+} // namespace
+
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx) {
+    moe::MoeFootprint fp;
+    fp.n_layers = cfg.n_layers;
+    fp.n_expert = cfg.n_expert;
+    fp.n_used = cfg.n_expert_used;
+    using TC = TensorClass;
+    fp.dense_gpu = inv.class_bytes[(int)TC::DenseOther] + inv.class_bytes[(int)TC::SharedExpert] +
+                   (inv.output ? inv.class_bytes[(int)TC::Output] : inv.class_bytes[(int)TC::TokenEmbd]);
+    fp.ple_table = inv.class_bytes[(int)TC::PleTable];
+    uint64_t state = kScratchBytes;
+    const uint64_t pools = (uint64_t)ctx / (uint64_t)std::max(1, cfg.indexer_kpool) + 1;
+    for (int l = 0; l < cfg.n_layers && l < moe::kMaxLayers; ++l) {
+        if (cfg.is_recr.at(l)) {
+            state += (kGdnConvStateFloats + kGdnStateFloats) * sizeof(float);
+        } else {
+            state += 2ull * cfg.n_head_kv * (uint64_t)ctx * cfg.head_dim_k * 2;   // K and V, f16
+            state += (pools + (uint64_t)cfg.indexer_kpool) * cfg.indexer_head_dim * sizeof(float);
+        }
+        // One expert = the pinned arena slot the store allocates for it: each part's DIO superset
+        // (>= the 256 B-rounded VRAM slot), so neither tier outgrows its budget.
+        const ExpertLayer& el = inv.experts.at(l);
+        fp.expert_bytes[l] = dio_span_max(el.gate.bytes, 4096) + dio_span_max(el.up.bytes, 4096) +
+                             dio_span_max(el.down.bytes, 4096);
+        fp.pair[l] = cpu_expert_pair(el.gate.type, el.down.type);
+    }
+    fp.kv_state_scratch = state;
+    return fp;
+}
+
+bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, EngineOptions* opt,
+                 std::string* text, std::string* err) {
+    moe::Overrides ov;
+    if (!moe::overrides_from_env(&ov, err)) return false;
+    if (ov.ram_profile_pct > 99) {
+        *err = "Q4X_RAM_PROFILE_PCT=100 leaves no admission part for SSD reads (0-99)";
+        return false;
+    }
+    if (cfg.n_layers > moe::kMaxLayers || (int)inv.experts.size() < cfg.n_layers) {
+        *err = "more layers than the planner holds";
+        return false;
+    }
+    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx);
+    for (int l = 0; l < fp.n_layers; ++l) {
+        if (fp.pair[l] < 0) {
+            *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
+            return false;
+        }
+    }
+    // The probe (cache; measured and saved when absent): the share needs the link and CPU rates, and
+    // the VRAM free value needs the GPU's PCI address for the sysfs view, which counts the desktop.
+    platform::ProbeOptions po;
+    po.nvme_file = ld.shard_path(0);
+    bool cached = true;
+    const platform::HwProbe hw = platform::probe_hw(po, &cached);
+    // Q4X_DEVICE_MAX_GB caps total device use: free counts at most max - used + reserve.
+    const double reserve = ov.reserve_gb >= 0.0 ? ov.reserve_gb : (double)moe::kVramReserveDefault / 1e9;
+    const uint64_t used = hw.vram_total > hw.vram_free ? hw.vram_total - hw.vram_free : 0;
+    const double cap = opt->device_max_gb * 1e9 - (double)used + reserve * 1e9;
+    platform::HwProbe hp = hw;
+    const bool capped = cap < (double)hw.vram_free;
+    if (capped) hp.vram_free = cap > 0 ? (uint64_t)cap : 0;
+    moe::Plan p = moe::plan_moe(fp, hp, ov);
+    if (!p.ok) {
+        *err = "plan_moe refused the footprint:";
+        for (int i = 0; i < p.n_reasons; ++i) *err += std::string(" ") + p.reasons[i];
+        return false;
+    }
+    char b[moe::kReasonLen];
+    if (capped) {
+        std::snprintf(b, sizeof b, "Q4X_DEVICE_MAX_GB %.2f: VRAM free counted as %.2f GB (device used %.2f GB)",
+                      opt->device_max_gb, hp.vram_free / 1e9, used / 1e9);
+        plan_reason(&p, b);
+    }
+    plan_reason(&p, cached ? "probe rates from the cache" : "probe measured now and cached");
+    // Profile: Q4X_PROFILE, else the default path when present.
+    if (opt->profile == "none") {
+        opt->profile.clear();
+    } else if (opt->profile.empty()) {
+        const std::string d = default_profile_path(ld);
+        if (std::filesystem::exists(d)) opt->profile = d;
+    }
+    plan_reason(&p, opt->profile.empty() ? std::string("no expert profile: the arena fills from reads")
+                                         : "expert profile " + opt->profile);
+    std::snprintf(b, sizeof b, "swaps every %d committed tokens, at most %d (S8b; the cadence is Q9's)", opt->swap_every,
+                  opt->swap_max);
+    plan_reason(&p, b);
+    if (p.prefetch) plan_reason(&p, "next-layer prefetch is planned but not wired yet (Q10)");
+    opt->device_reserve_gb = reserve;
+    opt->plan = p;
+    opt->hw = hp;
+    if (text) *text = moe::format_plan(p, fp, hp);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -543,6 +659,10 @@ struct Engine::Impl {
     // experts computed by the CPU lane, misses computed by the GPU lane.
     double ssd_wait_s = 0, cpu_lane_s = 0, host_gap_s = 0;
     int cpu_experts = 0, gpu_misses = 0;
+    // Per step: routed experts by lane and source tier (EngineStats::lane_*), CPU-lane expert bytes.
+    int lane_n[5] = {};   // VRAM, RAM-CPU, RAM-PCIe, SSD-CPU, SSD-GPU
+    double cpu_bytes = 0;
+    std::vector<double> expert_bytes;   // per layer: gate + up + down of one expert
     std::vector<float> h_probs;
 
     // ---- miss lanes (DESIGN-v2b 4.2-4.4) ----
@@ -738,6 +858,10 @@ struct Engine::Impl {
     void init() {
         const auto t0 = Clock::now();
         check_dims();
+        if (!opt.plan.ok) {
+            std::string err;
+            if (!plan_engine(ld, cfg, inv, &opt, nullptr, &err)) throw std::runtime_error("qwen4exp: " + err);
+        }
         act = act_q8_mode_from_env();
         n_used = cfg.n_expert_used;
         hd = HcDims{cfg.hidden, cfg.hc_mult, cfg.hc_low_rank, cfg.norm_eps};
@@ -1047,8 +1171,8 @@ struct Engine::Impl {
             sc.n_experts = cfg.n_expert;
             sc.layers.resize(NL);
             // Slot bytes per layer (the ISTA file has three expert sizes).
-            std::vector<size_t> dev_slot(NL, 0), host_slot(NL, 0);
-            size_t dev_sum = 0, host_sum = 0;
+            std::vector<size_t> dev_slot(NL, 0);
+            size_t dev_sum = 0;
             for (int l = 0; l < NL; ++l) {
                 for (int pidx = 0; pidx < 3; ++pidx) {
                     const GGUFTensorInfo* ti = L[l].exps[pidx];
@@ -1059,18 +1183,22 @@ struct Engine::Impl {
                     part.len = part.stride;
                     sc.layers[l].push_back(part);
                     dev_slot[l] += round_up(part.len, 256);
-                    host_slot[l] += dio_span_max(part.len, 4096);
                 }
                 dev_sum += dev_slot[l];
-                host_sum += host_slot[l];
+                expert_bytes.push_back((double)L[l].exps[0]->nbytes / cfg.n_expert +
+                                       (double)L[l].exps[1]->nbytes / cfg.n_expert +
+                                       (double)L[l].exps[2]->nbytes / cfg.n_expert);
             }
-            size_t free_b = 0, total_b = 0;
-            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-            const double used_now = (double)(total_b - free_b);
-            const double device_max = env_double("Q4X_DEVICE_MAX_GB", 14.0) * 1e9;
-            double vram_bytes = opt.vram_tier_gb * 1e9;
-            vram_bytes = std::min(vram_bytes, (double)free_b - opt.device_reserve_gb * 1e9);
-            vram_bytes = std::min(vram_bytes, device_max - used_now);
+            // The plan's slots (task Q4). The VRAM tier is capped again by the device memory left now
+            // (after the dense upload and the states; sysfs-aware like the probe): free - reserve and
+            // Q4X_DEVICE_MAX_GB - used.
+            platform::HwProbe now;
+            now.gpu_pci = opt.hw.gpu_pci;
+            platform::read_dynamic(&now);
+            const double used_now = now.vram_total > now.vram_free ? (double)(now.vram_total - now.vram_free) : 0.0;
+            const double vram_cap = std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
+                                             opt.device_max_gb * 1e9 - used_now);
+            const moe::Plan& pl = opt.plan;
             // Budget in slots: the same count for every layer, then the bytes left over go one
             // slot per layer in layer order (the store sums the counts per slot class). With equal
             // layers this is total / NL slots each plus one for the first total % NL layers.
@@ -1086,13 +1214,36 @@ struct Engine::Impl {
                 }
                 return n;
             };
-            sc.vram_slots = spread(vram_bytes, dev_slot, dev_sum);
-            sc.ram_slots = spread(opt.ram_tier_gib * 1073741824.0, host_slot, host_sum);
-            // begin_layer reserves a slot of the layer's class for every routed expert.
-            std::map<size_t, std::pair<size_t, size_t>> cls;   // slot bytes -> (vram, ram) slots
+            sc.vram_slots.assign(NL, 0);
+            sc.ram_slots.assign(NL, 0);
+            double vram_bytes = 0;
             for (int l = 0; l < NL; ++l) {
+                sc.vram_slots[l] = (size_t)pl.vram_slots[l];
+                sc.ram_slots[l] = (size_t)pl.ram_slots[l];
+                vram_bytes += (double)sc.vram_slots[l] * (double)dev_slot[l];
+            }
+            if (vram_bytes > vram_cap) {
+                sc.vram_slots = spread(vram_cap, dev_slot, dev_sum);
+                fprintf(stderr, "qwen4exp: VRAM tier cut from the plan's %.2f GB to %.2f GB (device memory left now)\n",
+                        vram_bytes / 1e9, std::max(0.0, vram_cap) / 1e9);
+            }
+            // begin_layer reserves a slot of the layer's class for every routed expert: a class
+            // with fewer (all experts in VRAM, R0; or none, R3) gets n_expert_used on its first layer.
+            std::map<size_t, std::pair<size_t, size_t>> cls;   // slot bytes -> (vram, ram) slots
+            std::map<size_t, int> first;                       // slot bytes -> first layer
+            for (int l = 0; l < NL; ++l) {
+                first.emplace(dev_slot[l], l);
                 cls[dev_slot[l]].first += sc.vram_slots[l];
                 cls[dev_slot[l]].second += sc.ram_slots[l];
+            }
+            for (auto& kv : cls) {
+                const int l0 = first.at(kv.first);
+                for (size_t* n : {&kv.second.first, &kv.second.second}) {
+                    if (*n >= (size_t)n_used) continue;
+                    std::vector<size_t>& v = n == &kv.second.first ? sc.vram_slots : sc.ram_slots;
+                    v[l0] += (size_t)n_used - *n;
+                    *n = (size_t)n_used;
+                }
             }
             size_t vram_total = 0, ram_total = 0;
             for (const auto& kv : cls) {
@@ -1108,20 +1259,43 @@ struct Engine::Impl {
             sc.io_align = std::max<size_t>(4096, io_align);
             sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
             sc.part_h2d = opt.part_h2d;
+            sc.swaps.every = opt.swap_every;
+            sc.swaps.max = opt.swap_max;
+            const size_t engine_before = dev_bytes;
             streamer = std::make_unique<ExpertStore>(sc, *reader);
             dev_bytes += streamer->vram_bytes();
             pinned_bytes += streamer->pinned_bytes();
-            st.vram_tier_slots = streamer->vram_slots(0);
-            st.ram_tier_slots = streamer->ram_slots(0);
-            if (opt.verbose)
+            st.vram_tier_slots = vram_total;
+            st.ram_tier_slots = ram_total;
+            if (opt.verbose) {
+                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx);
                 fprintf(stderr,
-                        "qwen4exp: expert tiers: VRAM %zu slots x %zu B = %.2f GB (SLRU protected %d%%), "
-                        "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB; "
+                        "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
+                        "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
+                        "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
                         "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
-                        vram_total, streamer->vram_slot_bytes(0), streamer->vram_bytes() / 1e9,
-                        sc.vram_protected_percent, ram_total, streamer->ram_slot_bytes(0),
-                        streamer->pinned_bytes() / 1073741824.0, sc.ram_protected_percent,
-                        used_now / 1e9, reader->threads(), sc.read_chunk / 1024);
+                        moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
+                        sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
+                        pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
+                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024);
+            }
+            // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
+            if (!opt.profile.empty()) {
+                const auto tp = Clock::now();
+                moe::RankedExperts ranked;
+                int64_t slots = 0;
+                std::string err;
+                if (!moe::read_expert_profile(opt.profile, NL, cfg.n_expert, ranked, slots, err))
+                    throw std::runtime_error("qwen4exp: Q4X_PROFILE " + opt.profile + ": " + err);
+                streamer->load_profile(ranked, pl.ram_profile_pct);
+                const StoreStats ps = streamer->stats();
+                if (opt.verbose)
+                    fprintf(stderr,
+                            "qwen4exp: expert profile %s: %zu ranked pairs, %llu profile slots loaded, %llu admission "
+                            "slots seeded (%.1f s)\n",
+                            opt.profile.c_str(), ranked.size(), (unsigned long long)ps.profile_loaded,
+                            (unsigned long long)ps.admission_seeded, secs_since(tp));
+            }
         }
         init_lanes();
         // the staging buffer is only needed for the upload
@@ -1162,7 +1336,8 @@ struct Engine::Impl {
             if (!step_log) throw std::runtime_error("qwen4exp: cannot open Q4X_STEP_LOG file " + opt.step_log);
             fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
                               "read_bytes\th2d_bytes\thit_groups\tmiss_groups\tssd_wait_s\tcpu_lane_s\thost_gap_s\t"
-                              "cpu_experts\tgpu_misses\n");
+                              "cpu_experts\tgpu_misses\tlane_vram\tlane_ram_cpu\tlane_ram_pcie\tlane_ssd_cpu\t"
+                              "lane_ssd_gpu\n");
         }
         st.engine_vram_bytes = dev_bytes;
         st_base = streamer->stats();
@@ -1170,15 +1345,15 @@ struct Engine::Impl {
         poll_device();
     }
 
-    // Miss lanes (DESIGN-v2b 4.2-4.4). Q4X_MISS_SPLIT / Q4X_MISS_SHARE (moe/miss_split.h) give each
-    // layer the PCIe share of its misses; gpu = 1 everywhere (no pool, the Phase 2 behaviour). The
-    // hybrid fixed/auto share comes from the hardware probe cache (measured and saved when absent),
-    // per expert type pair: link = H2D, R = the CPU lane's rate for the pair.
+    // Miss lanes (DESIGN-v2b 4.2-4.4). The plan (Q4X_MISS_SPLIT / Q4X_MISS_SHARE, moe/miss_split.h)
+    // gives each expert type pair the PCIe share of its misses; gpu = 1 everywhere (no pool, the
+    // Phase 2 behaviour). The hybrid fixed/auto share comes from the hardware probe cache (measured
+    // and saved when absent): link = H2D, R = the CPU lane's rate for the pair. No pool in the plan
+    // (all experts in VRAM, or every share 1): every miss goes over PCIe.
     void init_lanes() {
         const int NL = cfg.n_layers;
-        if (!moe::parse_miss_split(std::getenv("Q4X_MISS_SPLIT"), std::getenv("Q4X_MISS_SHARE"), &split))
-            throw std::runtime_error("qwen4exp: Q4X_MISS_SPLIT / Q4X_MISS_SHARE: expected cpu|gpu|hybrid and "
-                                     "fixed|auto|<0..1>");
+        const moe::Plan& pl = opt.plan;
+        split = pl.split;
         share.assign(NL, 1.0);
         ctypes.assign(NL, moe::ExpertTypes{});
         xk.assign(NL, moe::ExpertKernels{});
@@ -1192,31 +1367,21 @@ struct Engine::Impl {
         }
         grp_h = halloc<moe::ExpertGroup>((size_t)NL * n_used);
         grp_d = dalloc<moe::ExpertGroup>((size_t)NL * n_used);
-        if (split.mode == moe::SplitMode::Gpu) return;
+        bool cpu_lane = false;
+        for (int p = 0; p < platform::kExpertPairs; ++p) cpu_lane = cpu_lane || (pl.pair_present[p] && pl.share[p] < 1.0);
+        if (split.mode == moe::SplitMode::Gpu || pl.regime == moe::Regime::AllVram || !cpu_lane) return;
 
-        platform::HwProbe hw;
-        bool cached = true;
-        const bool need_rates = split.mode == moe::SplitMode::Hybrid && split.share_mode != moe::ShareMode::Given;
-        if (need_rates) {
-            platform::ProbeOptions po;
-            po.nvme_file = ld.shard_path(0);
-            hw = platform::probe_hw(po, &cached);
-        } else {
-            platform::read_dynamic(&hw);
-        }
+        const platform::HwProbe& hw = opt.hw;
         double eb_sum = 0;
         for (int l = 0; l < NL; ++l) {
-            const int pair = cpu_expert_pair(L[l].gu_type, L[l].down_type);
-            if (pair < 0)
-                throw std::runtime_error("qwen4exp: blk." + std::to_string(l) + " expert types have no CPU kernel; "
-                                         "use Q4X_MISS_SPLIT=gpu");
+            const int pair = cpu_expert_pair(L[l].gu_type, L[l].down_type);   // >= 0: plan_engine checked
             ctypes[l].gate_up = static_cast<quant::QType>((uint32_t)L[l].gu_type);
             ctypes[l].down = static_cast<quant::QType>((uint32_t)L[l].down_type);
-            share[l] = moe::start_share(split, hw.h2d, hw.cpu_rate[pair]);
-            eb_sum += (double)(L[l].exps[0]->nbytes + L[l].exps[1]->nbytes + L[l].exps[2]->nbytes) / cfg.n_expert;
+            share[l] = pl.share[pair];
+            eb_sum += expert_bytes[l];
         }
         refiner = moe::make_refiner(split, hw.h2d, eb_sum / NL);
-        pool = std::make_unique<CpuPool>(moe::cpu_expert_pool_options(hw));
+        pool = std::make_unique<CpuPool>(moe::cpu_expert_pool_options(pl.pool_workers, false));
         cpux = std::make_unique<moe::CpuExperts>(*pool, cfg.hidden, xs.ff);
         h_x = halloc<float>(cfg.hidden);
         h_y = halloc<float>((size_t)n_used * cfg.hidden);
@@ -1232,16 +1397,23 @@ struct Engine::Impl {
                     break;
                 }
             }
-            fprintf(stderr, "qwen4exp: miss split %s, PCIe share per pair:%s; link %.2f GB/s%s; CPU pool %d workers + caller\n",
-                    moe::split_name(split), sh.c_str(), hw.h2d,
-                    need_rates ? (cached ? " (probe cache)" : " (probe measured now)") : "", pool->workers());
+            fprintf(stderr, "qwen4exp: miss split %s, PCIe share per pair:%s; link %.2f GB/s; CPU pool %d workers + caller\n",
+                    moe::split_name(split), sh.c_str(), hw.h2d, pool->workers());
         }
     }
 
+    // Device use by every process: the runtime's view, or sysfs's when larger (amdgpu: the runtime
+    // does not count the desktop).
     void poll_device() {
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
             st.device_used_peak = std::max(st.device_used_peak, total_b - free_b);
+        if (opt.hw.gpu_pci.empty()) return;
+        if (FILE* f = fopen(("/sys/bus/pci/devices/" + opt.hw.gpu_pci + "/mem_info_vram_used").c_str(), "r")) {
+            unsigned long long v = 0;
+            if (fscanf(f, "%llu", &v) == 1) st.device_used_peak = std::max(st.device_used_peak, (size_t)v);
+            fclose(f);
+        }
     }
 
     // ---- GEMV helpers ---------------------------------------------------------------------
@@ -1467,6 +1639,7 @@ struct Engine::Impl {
             for (int pidx = 0; pidx < 3; ++pidx)
                 ht[pidx * n_used + k] = r.cpu ? nullptr : r.dev + streamer->part_offset(l, pidx);
             if (!r.cpu && r.source != ExpertSource::Vram) ++gpu_misses;
+            ++lane_n[r.source == ExpertSource::Vram ? 0 : (r.source == ExpertSource::Ram ? 1 : 3) + (r.cpu ? 0 : 1)];
         }
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
         const int ff = xs.ff;
@@ -1616,6 +1789,7 @@ struct Engine::Impl {
             refiner.ms_run += dt_s * 1e3;
             refiner.jobs += cnt;
             cpu_experts += cnt;
+            cpu_bytes += cnt * expert_bytes[l];
         };
         host_gap_s += secs_since(t_route) - drain_s;
         launch_runs(resident, hit_launches);
@@ -1715,6 +1889,8 @@ struct Engine::Impl {
         hit_launches = miss_launches = 0;
         ssd_wait_s = cpu_lane_s = host_gap_s = 0;
         cpu_experts = gpu_misses = 0;
+        for (int& n : lane_n) n = 0;
+        cpu_bytes = 0;
 
         // PLE rows of this token (needed at the first PLE layer)
         {
@@ -1796,12 +1972,14 @@ struct Engine::Impl {
         if (step_log) {
             const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
-            fprintf(step_log, "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\n",
+            fprintf(step_log,
+                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
                     n_past, step_s, router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
                     (unsigned long long)(ss.ram_hits - ss0.ram_hits),
                     (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
                     (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
-                    hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses);
+                    hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses, lane_n[0],
+                    lane_n[1], lane_n[2], lane_n[3], lane_n[4]);
         }
         // Q4X_MISS_SHARE=auto: Strata's PcieAuto after each decode window (one token); its single
         // share replaces every layer's.
@@ -1817,7 +1995,35 @@ struct Engine::Impl {
         st.host_gap_seconds += host_gap_s;
         st.cpu_experts += (uint64_t)cpu_experts;
         st.gpu_misses += (uint64_t)gpu_misses;
+        st.lane_vram += (uint64_t)lane_n[0];
+        st.lane_ram_cpu += (uint64_t)lane_n[1];
+        st.lane_ram_pcie += (uint64_t)lane_n[2];
+        st.lane_ssd_cpu += (uint64_t)lane_n[3];
+        st.lane_ssd_gpu += (uint64_t)lane_n[4];
+        st.cpu_lane_bytes += (uint64_t)cpu_bytes;
         poll_device();
+    }
+
+    void reset() {
+        ck(cudaStreamSynchronize(s), "reset sync");
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            if (L[l].recr) {
+                ck(cudaMemsetAsync(gdn_conv[l], 0, kGdnConvStateFloats * sizeof(float), s), "reset GDN conv");
+                ck(cudaMemsetAsync(gdn_state[l], 0, kGdnStateFloats * sizeof(float), s), "reset GDN state");
+            } else {
+                const size_t n = (size_t)cfg.n_head_kv * opt.ctx * cfg.head_dim_k * sizeof(__half);
+                ck(cudaMemsetAsync(kv[l].k, 0, n, s), "reset K");
+                ck(cudaMemsetAsync(kv[l].v, 0, n, s), "reset V");
+                QsaLayerState& q = qsa[l];
+                ck(cudaMemsetAsync(q.k_ring, 0, (size_t)qshape.kpool * qshape.head_dim * sizeof(float), s), "reset QSA ring");
+                ck(cudaMemsetAsync(q.pooled, 0, (size_t)q.max_pools * qshape.head_dim * sizeof(float), s), "reset QSA pools");
+                q.n_tokens = 0;
+            }
+        }
+        ck(cudaMemsetAsync(ple_conv, 0, ple_conv_state_floats(pd) * sizeof(float), s), "reset PLE conv");
+        ck(cudaStreamSynchronize(s), "reset sync");
+        hasher->reset();
+        n_past = 0;
     }
 };
 
@@ -1830,6 +2036,7 @@ Engine::~Engine() = default;
 
 void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
 int Engine::n_past() const { return impl_->n_past; }
+void Engine::reset() { impl_->reset(); }
 int Engine::vocab() const { return impl_->cfg.vocab_size; }
 
 void Engine::logits(float* host) const {
@@ -1880,6 +2087,8 @@ void Engine::mark_stats() {
     I.st.step_seconds = I.st.io_wait_seconds = I.st.ple_seconds = 0;
     I.st.ssd_wait_seconds = I.st.cpu_lane_seconds = I.st.host_gap_seconds = 0;
     I.st.cpu_experts = I.st.gpu_misses = 0;
+    I.st.lane_vram = I.st.lane_ram_cpu = I.st.lane_ram_pcie = I.st.lane_ssd_cpu = I.st.lane_ssd_gpu = 0;
+    I.st.cpu_lane_bytes = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
@@ -1896,15 +2105,31 @@ std::string Engine::stats_line() const {
     const long hwm_kb = proc_status_kb("VmHWM");
     const double nt = e.tokens ? (double)e.tokens : 1.0;
     const double per_layer = nt * (double)impl_->cfg.n_layers;
-    char lanes[384];
+    // Effective PCIe share per expert pair (Q4X_MISS_SHARE=auto: the current one).
+    std::string shares;
+    for (int p = 0; p < platform::kExpertPairs; ++p) {
+        for (int l = 0; l < impl_->cfg.n_layers; ++l) {
+            if (cpu_expert_pair(impl_->L[l].gu_type, impl_->L[l].down_type) != p) continue;
+            char b[64];
+            snprintf(b, sizeof b, "%s%s %.2f", shares.empty() ? "" : ", ", platform::expert_pair_name(p), impl_->share[l]);
+            shares += b;
+            break;
+        }
+    }
+    const double lane_all = (double)(e.lane_vram + e.lane_ram_cpu + e.lane_ram_pcie + e.lane_ssd_cpu + e.lane_ssd_gpu);
+    auto lp = [&](uint64_t v) { return lane_all > 0 ? 100.0 * (double)v / lane_all : 0.0; };
+    char lanes[1024];
     snprintf(lanes, sizeof(lanes),
-             "lanes: split %s, work %.1f ms/token (step - SSD wait %.1f), CPU lane %.1f ms/token (%.1f experts/token), "
-             "GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token) | ",
-             moe::split_name(impl_->split), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
-             e.ssd_wait_seconds / nt * 1e3, e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
+             "lanes: split %s (PCIe share %s), work %.1f ms/token, SSD wait %.1f ms/token, routed experts VRAM %.1f%% | "
+             "RAM-CPU %.1f%% | RAM-PCIe %.1f%% | SSD-CPU %.1f%% | SSD-GPU %.1f%%, CPU lane %.1f ms/token (%.1f "
+             "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token) | ",
+             moe::split_name(impl_->split), shares.c_str(), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
+             e.ssd_wait_seconds / nt * 1e3, lp(e.lane_vram), lp(e.lane_ram_cpu), lp(e.lane_ram_pcie), lp(e.lane_ssd_cpu),
+             lp(e.lane_ssd_gpu), e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
+             e.cpu_lane_seconds > 0 ? (double)e.cpu_lane_bytes / 1e9 / e.cpu_lane_seconds : 0.0,
              (double)e.gpu_misses / nt, e.host_gap_seconds / per_layer * 1e6,
              e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0);
-    char buf[1536];
+    char buf[2304];
     snprintf(buf, sizeof(buf),
              "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "

@@ -7,6 +7,8 @@
 // --dump-logits writes raw little-endian f32 [positions][vocab]: every prompt position and
 // every generated token that was fed back (N-1 of them), the same positions llama.cpp
 // evaluates for -n N.
+// --plan prints the placement plan (plan_moe, task Q4) and exits without loading.
+// --bench <prompts.json> [--bench-reps N] [--bench-json <out>]: the decode benchmark of run_bench.
 
 #include "q4x_config.h"
 #include "q4x_forward.h"
@@ -20,7 +22,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -80,6 +84,272 @@ size_t count_nonfinite(const std::vector<float>& v) {
     return n;
 }
 
+struct BenchPrompt {
+    std::string name;
+    std::vector<int> ids;
+};
+
+// Reads a prompts file in strata-data's form: a JSON array of objects with "name" (string) and
+// "ids" (integer array); other keys are skipped. Not a general JSON parser: strings without
+// escapes in "name", and no nested arrays inside "ids".
+bool read_bench_prompts(const std::string& path, std::vector<BenchPrompt>* out, std::string* err) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        *err = "cannot open " + path;
+        return false;
+    }
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string t = ss.str();
+    size_t pos = 0;
+    for (;;) {
+        const size_t n = t.find("\"name\"", pos);
+        if (n == std::string::npos) break;
+        const size_t q0 = t.find('"', t.find(':', n) + 1);
+        const size_t q1 = q0 == std::string::npos ? q0 : t.find('"', q0 + 1);
+        const size_t ik = t.find("\"ids\"", n);
+        const size_t a0 = ik == std::string::npos ? ik : t.find('[', ik);
+        const size_t a1 = a0 == std::string::npos ? a0 : t.find(']', a0);
+        if (q1 == std::string::npos || a1 == std::string::npos) {
+            *err = path + ": expected \"name\" and \"ids\" in every prompt";
+            return false;
+        }
+        BenchPrompt p;
+        p.name = t.substr(q0 + 1, q1 - q0 - 1);
+        std::stringstream is(t.substr(a0 + 1, a1 - a0 - 1));
+        for (std::string tok; std::getline(is, tok, ',');) {
+            if (tok.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            p.ids.push_back(std::stoi(tok));
+        }
+        if (p.ids.empty()) {
+            *err = path + ": prompt " + p.name + " has no ids";
+            return false;
+        }
+        out->push_back(std::move(p));
+        pos = a1 + 1;
+    }
+    if (out->empty()) *err = path + ": no prompts";
+    return !out->empty();
+}
+
+std::string json_str(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            o += '\\';
+            o += (char)c;
+        } else if (c < 0x20) {
+            char b[8];
+            snprintf(b, sizeof b, "\\u%04x", c);
+            o += b;
+        } else {
+            o += (char)c;
+        }
+    }
+    return o + "\"";
+}
+
+double median(std::vector<double> v) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const size_t n = v.size();
+    return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+uint64_t fnv1a(const std::vector<int>& ids) {
+    uint64_t h = 1469598103934665603ull;
+    for (int id : ids) {
+        for (int b = 0; b < 4; ++b) {
+            h ^= (uint64_t)((uint32_t)id >> (8 * b) & 0xff);
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+// One request: reset, the prompt token by token, then n_gen greedy tokens (past EOS).
+struct BenchRun {
+    std::string name;
+    int pass = 0;   // 0 = warm-up
+    double prompt_s = 0, decode_s = 0;
+    int decode_steps = 0;
+    std::vector<int> gen;
+    EngineStats dec;   // decode-phase counters
+    size_t nonfinite = 0;
+};
+
+BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, std::vector<float>& logits) {
+    BenchRun r;
+    r.name = p.name;
+    r.pass = pass;
+    eng.reset();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int id : p.ids) eng.step(id, false);
+    r.prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    eng.mark_stats();
+    const auto t1 = std::chrono::steady_clock::now();
+    for (int n = 0; n < n_gen; ++n) {
+        const int next = eng.argmax();
+        if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
+        r.gen.push_back(next);
+        if (n + 1 == n_gen) break;
+        eng.step(next, false);
+        r.decode_steps++;
+    }
+    r.decode_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+    r.dec = eng.stats();
+    eng.logits(logits.data());
+    r.nonfinite = count_nonfinite(logits);
+    return r;
+}
+
+// --bench: Strata-data's protocol on one engine (RESULTS.md "Measurement"): a warm-up pass over the
+// prompts (discarded), then `reps` passes over them in turn. Decode tok/s = fed-back steps / decode
+// seconds (one step per generated token after the first, which the prompt's last step gives).
+int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const EngineOptions& eo, const std::string& model) {
+    std::vector<BenchPrompt> prompts;
+    std::string err;
+    if (!read_bench_prompts(opt.bench_prompts, &prompts, &err)) {
+        fprintf(stderr, "qwen4exp: --bench: %s\n", err.c_str());
+        return 1;
+    }
+    for (const BenchPrompt& p : prompts) {
+        if ((int)p.ids.size() + opt.max_tokens > opt.ctx) {
+            fprintf(stderr, "qwen4exp: --bench: prompt %s + %d tokens exceeds the context %d\n", p.name.c_str(),
+                    opt.max_tokens, opt.ctx);
+            return 1;
+        }
+    }
+    std::vector<float> logits((size_t)eng.vocab());
+    std::vector<BenchRun> runs;
+    for (int pass = 0; pass <= opt.bench_reps; ++pass) {
+        for (const BenchPrompt& p : prompts) {
+            runs.push_back(bench_request(eng, p, std::max(1, opt.max_tokens), pass, logits));
+            const BenchRun& r = runs.back();
+            fprintf(stderr, "qwen4exp: bench %s pass %d: prompt %.2f s, decode %.2f tok/s (work %.1f ms, SSD wait %.1f ms)\n",
+                    r.name.c_str(), pass, r.prompt_s, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
+                    r.dec.tokens ? (r.dec.step_seconds - r.dec.ssd_wait_seconds) / r.dec.tokens * 1e3 : 0.0,
+                    r.dec.tokens ? r.dec.ssd_wait_seconds / r.dec.tokens * 1e3 : 0.0);
+        }
+    }
+    const moe::Plan& pl = eo.plan;
+    std::string j = "{\n";
+    char b[1024];
+    j += "  \"format\": \"qwen4exp-bench-v1\",\n  \"model\": " + json_str(model) + ",\n";
+    j += "  \"prompts_file\": " + json_str(opt.bench_prompts) + ",\n";
+    snprintf(b, sizeof b, "  \"reps\": %d, \"warmup_passes\": 1, \"n_gen\": %d, \"ctx\": %d,\n", opt.bench_reps,
+             opt.max_tokens, opt.ctx);
+    j += b;
+    j += "  \"split\": " + json_str(moe::split_name(pl.split)) + ", \"regime\": " + json_str(moe::regime_name(pl.regime)) + ",\n";
+    const EngineStats es = eng.stats();
+    snprintf(b, sizeof b,
+             "  \"plan_vram_cache_gb\": %.3f, \"plan_ram_arena_gib\": %.3f, \"vram_tier_slots\": %zu, "
+             "\"ram_tier_slots\": %zu, \"engine_vram_gb\": %.3f, \"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, "
+             "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [],\n",
+             pl.vram_cache_bytes / 1e9, pl.ram_arena_bytes / 1073741824.0, es.vram_tier_slots, es.ram_tier_slots,
+             es.engine_vram_bytes / 1e9, es.device_used_peak / 1e9, es.pinned_bytes / 1073741824.0, pl.ram_profile_pct,
+             pl.pool_workers, pl.repeatable ? "true" : "false");
+    j += b;
+    j += "  \"profile\": " + json_str(eo.profile) + ",\n";
+    const char* env_keys[] = {"Q4X_VRAM_GB", "Q4X_RAM_GB", "Q4X_DEVICE_MAX_GB", "Q4X_DEVICE_RESERVE_GB", "Q4X_MISS_SPLIT",
+                              "Q4X_MISS_SHARE", "Q4X_CPU_WORKERS", "Q4X_READERS", "Q4X_PROFILE", "Q4X_RAM_PROFILE_PCT",
+                              "Q4X_ACT_Q8", "Q4X_PIPELINE"};
+    j += "  \"env\": {";
+    bool first = true;
+    for (const char* k : env_keys) {
+        const char* v = std::getenv(k);
+        if (!v) continue;
+        j += std::string(first ? "" : ", ") + json_str(k) + ": " + json_str(v);
+        first = false;
+    }
+    j += "},\n";
+    // Per-prompt medians over the measured passes.
+    j += "  \"summary\": [\n";
+    for (size_t pi = 0; pi < prompts.size(); ++pi) {
+        std::vector<double> tps, work, wait, pr, vram, ramc, ramp, ssdc, ssdg, poolg, rd;
+        std::vector<uint64_t> hashes;
+        for (const BenchRun& r : runs) {
+            if (r.pass == 0 || r.name != prompts[pi].name) continue;
+            const double nt = r.dec.tokens ? (double)r.dec.tokens : 1.0;
+            const double all = (double)(r.dec.lane_vram + r.dec.lane_ram_cpu + r.dec.lane_ram_pcie + r.dec.lane_ssd_cpu +
+                                        r.dec.lane_ssd_gpu);
+            const double a = all > 0 ? all : 1.0;
+            tps.push_back(r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0);
+            work.push_back((r.dec.step_seconds - r.dec.ssd_wait_seconds) / nt * 1e3);
+            wait.push_back(r.dec.ssd_wait_seconds / nt * 1e3);
+            pr.push_back(r.prompt_s > 0 ? prompts[pi].ids.size() / r.prompt_s : 0.0);
+            vram.push_back(r.dec.lane_vram / a);
+            ramc.push_back(r.dec.lane_ram_cpu / a);
+            ramp.push_back(r.dec.lane_ram_pcie / a);
+            ssdc.push_back(r.dec.lane_ssd_cpu / a);
+            ssdg.push_back(r.dec.lane_ssd_gpu / a);
+            poolg.push_back(r.dec.cpu_lane_seconds > 0 ? r.dec.cpu_lane_bytes / 1e9 / r.dec.cpu_lane_seconds : 0.0);
+            rd.push_back(r.dec.read_bytes / 1e6 / nt);
+            if (std::find(hashes.begin(), hashes.end(), fnv1a(r.gen)) == hashes.end()) hashes.push_back(fnv1a(r.gen));
+        }
+        const auto mm = std::minmax_element(tps.begin(), tps.end());
+        snprintf(b, sizeof b,
+                 "    {\"prompt\": %s, \"n\": %zu, \"decode_tok_s_median\": %.3f, \"decode_tok_s_min\": %.3f, "
+                 "\"decode_tok_s_max\": %.3f, \"work_ms_median\": %.2f, \"ssd_wait_ms_median\": %.2f, "
+                 "\"prompt_tok_s_median\": %.3f, ",
+                 json_str(prompts[pi].name).c_str(), tps.size(), median(tps), tps.empty() ? 0.0 : *mm.first,
+                 tps.empty() ? 0.0 : *mm.second, median(work), median(wait), median(pr));
+        j += b;
+        snprintf(b, sizeof b,
+                 "\"lane_share_median\": {\"vram\": %.4f, \"ram_cpu\": %.4f, \"ram_pcie\": %.4f, \"ssd_cpu\": %.4f, "
+                 "\"ssd_gpu\": %.4f}, \"pool_gbps_median\": %.2f, \"file_mb_per_token_median\": %.2f, "
+                 "\"distinct_outputs\": %zu}%s\n",
+                 median(vram), median(ramc), median(ramp), median(ssdc), median(ssdg), median(poolg), median(rd),
+                 hashes.size(), pi + 1 < prompts.size() ? "," : "");
+        j += b;
+    }
+    j += "  ],\n  \"runs\": [\n";
+    for (size_t i = 0; i < runs.size(); ++i) {
+        const BenchRun& r = runs[i];
+        const EngineStats& d = r.dec;
+        const double nt = d.tokens ? (double)d.tokens : 1.0;
+        std::string ids;
+        for (size_t k = 0; k < r.gen.size(); ++k) ids += (k ? "," : "") + std::to_string(r.gen[k]);
+        snprintf(b, sizeof b,
+                 "    {\"prompt\": %s, \"pass\": %d, \"warmup\": %s, \"prompt_s\": %.3f, \"decode_s\": %.3f, "
+                 "\"decode_steps\": %d, \"decode_tok_s\": %.3f, \"work_ms\": %.2f, \"ssd_wait_ms\": %.2f, "
+                 "\"cpu_lane_ms\": %.2f, \"host_gap_ms\": %.2f, ",
+                 json_str(r.name).c_str(), r.pass, r.pass == 0 ? "true" : "false", r.prompt_s, r.decode_s,
+                 r.decode_steps, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
+                 (d.step_seconds - d.ssd_wait_seconds) / nt * 1e3, d.ssd_wait_seconds / nt * 1e3,
+                 d.cpu_lane_seconds / nt * 1e3, d.host_gap_seconds / nt * 1e3);
+        j += b;
+        snprintf(b, sizeof b,
+                 "\"lanes_per_token\": {\"vram\": %.2f, \"ram_cpu\": %.2f, \"ram_pcie\": %.2f, \"ssd_cpu\": %.2f, "
+                 "\"ssd_gpu\": %.2f}, \"pool_gbps\": %.2f, \"file_mb_per_token\": %.2f, \"h2d_mb_per_token\": %.2f, "
+                 "\"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, \"nonfinite_last\": %zu, \"gen_hash\": \"%016llx\", ",
+                 d.lane_vram / nt, d.lane_ram_cpu / nt, d.lane_ram_pcie / nt, d.lane_ssd_cpu / nt, d.lane_ssd_gpu / nt,
+                 d.cpu_lane_seconds > 0 ? d.cpu_lane_bytes / 1e9 / d.cpu_lane_seconds : 0.0, d.read_bytes / 1e6 / nt,
+                 d.h2d_bytes / 1e6 / nt, d.device_used_peak / 1e9, d.pinned_bytes / 1073741824.0, r.nonfinite,
+                 (unsigned long long)fnv1a(r.gen));
+        j += b;
+        j += "\"gen_ids\": [" + ids + "], \"gen_text\": " + json_str(tok.decode(r.gen)) + "}";
+        j += i + 1 < runs.size() ? ",\n" : "\n";
+    }
+    j += "  ],\n";
+    j += "  \"stats_line_last\": " + json_str(eng.stats_line()) + "\n}\n";
+    if (opt.bench_json.empty()) {
+        fputs(j.c_str(), stdout);
+    } else {
+        FILE* f = fopen(opt.bench_json.c_str(), "w");
+        if (!f || fwrite(j.data(), 1, j.size(), f) != j.size()) {
+            fprintf(stderr, "qwen4exp: cannot write %s\n", opt.bench_json.c_str());
+            if (f) fclose(f);
+            return 1;
+        }
+        fclose(f);
+        fprintf(stderr, "qwen4exp: bench JSON written to %s\n", opt.bench_json.c_str());
+    }
+    size_t bad = 0;
+    for (const BenchRun& r : runs) bad += r.nonfinite;
+    return bad ? 2 : 0;
+}
+
 } // namespace
 
 int run_cli(const std::string& model_path, const GenOptions& opt) {
@@ -109,6 +379,33 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     Tokenizer tok;
     tok.init(ld.vocab(), cfg.bos_id, cfg.eos_id);
 
+    // Placement (task Q4): plan_moe() on this file and machine, with the Q4X_* overrides.
+    EngineOptions eo;
+    eo.ctx = opt.ctx;
+    eo.verbose = opt.verbose;
+    eo.from_env();
+    {
+        std::string plan_text;
+        if (!plan_engine(ld, cfg, inv, &eo, &plan_text, &err)) {
+            fprintf(stderr, "qwen4exp: plan: %s\n", err.c_str());
+            return 1;
+        }
+        if (opt.plan) {
+            fputs(plan_text.c_str(), stdout);
+            return 0;
+        }
+        if (opt.verbose) fprintf(stderr, "%s", plan_text.c_str());
+    }
+    if (!opt.bench_prompts.empty()) {
+        try {
+            Engine eng(ld, cfg, inv, eo);
+            return run_bench(eng, tok, opt, eo, model_path);
+        } catch (const std::exception& e) {
+            fprintf(stderr, "qwen4exp: error: %s\n", e.what());
+            return 1;
+        }
+    }
+
     std::vector<int> prompt = opt.token_ids;
     if (prompt.empty()) {
         if (opt.prompt.empty()) {
@@ -135,11 +432,6 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     // Q4X_IGNORE_EOS=1 keeps generating past EOS, like the oracle dump tool's --n-gen.
     const char* ie = std::getenv("Q4X_IGNORE_EOS");
     const bool ignore_eos = ie && *ie && std::string(ie) != "0";
-
-    EngineOptions eo;
-    eo.ctx = opt.ctx;
-    eo.verbose = opt.verbose;
-    eo.from_env();
 
     try {
         Engine eng(ld, cfg, inv, eo);
