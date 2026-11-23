@@ -11,17 +11,22 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "core/types.h"
+
 namespace nt::q4x {
 
 // Weights of one hyper-connection mixer (hc_attn_*, hc_ffn_* or the output head mixer).
 // The file stores either a merged down|inject matrix or the two separately: set exactly one
 // of down_inject or down. inject may be null only when no inject output is wanted (head).
+// The matrices share one type: Q8_0 (the Unsloth file) or any type of q4x_dense.h (BF16 in
+// the ISTA file).
 struct HcMixWeights {
     const float*   norm        = nullptr;  // F32 [hc * n_embd], gamma already folded to (1 + w)
-    const uint8_t* down        = nullptr;  // Q8_0 rows = low_rank, cols = hc * n_embd
-    const uint8_t* inject      = nullptr;  // Q8_0 rows = hc,       cols = hc * n_embd
-    const uint8_t* down_inject = nullptr;  // Q8_0 rows = low_rank + hc (down rows first)
-    const uint8_t* up          = nullptr;  // Q8_0 rows = hc * n_embd, cols = low_rank
+    const uint8_t* down        = nullptr;  // rows = low_rank, cols = hc * n_embd
+    const uint8_t* inject      = nullptr;  // rows = hc,       cols = hc * n_embd
+    const uint8_t* down_inject = nullptr;  // rows = low_rank + hc (down rows first)
+    const uint8_t* up          = nullptr;  // rows = hc * n_embd, cols = low_rank
+    GGMLType       type        = GGMLType::Q8_0;
 };
 
 struct HcDims {

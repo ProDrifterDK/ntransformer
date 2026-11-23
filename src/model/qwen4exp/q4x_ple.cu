@@ -7,6 +7,7 @@
 // the conv sums the taps k = 0..K-1 in order, and the output is X + (G + silu(conv)).
 
 #include "q4x_ple.h"
+#include "q4x_dense.h"
 #include "q4x_moe.h"
 
 #include "model/ds41/ds41_q8.cuh"
@@ -152,6 +153,11 @@ size_t ple_conv_state_floats(const PleDims& d) { return (size_t)d.hist() * d.hc_
 void launch_ple_dequant_rows(const uint8_t* rows_q8, float* emb, const PleDims& d, int n_tokens,
                              float emb_scale, cudaStream_t stream) {
     if (n_tokens <= 0) return;
+    if (d.row_type != GGMLType::Q8_0) {
+        // Rows are whole blocks, so the gathered rows are one contiguous run of blocks.
+        launch_dequant_rows_f32(d.row_type, rows_q8, (int64_t)n_tokens * d.emb_dim(), emb_scale, emb, stream);
+        return;
+    }
     k_ple_dequant<<<blocks_for((size_t)n_tokens * d.emb_dim()), kThreads, 0, stream>>>(
         rows_q8, emb, d.n_heads, d.head_dim, (int)d.row_bytes(), n_tokens, emb_scale);
 }
@@ -183,6 +189,9 @@ bool launch_ple_block(float* X, const uint8_t* rows_q8, const PleWeights& w, con
     if (n_tokens <= 0 || d.n_embd <= 0 || d.hc <= 0 || d.n_heads <= 0) return false;
     if (d.head_dim <= 0 || d.head_dim % 32 != 0 || d.kernel < 1 || d.dilation < 1) return false;
     if (d.hist() > kMaxHist) return false;
+    if (d.row_type != GGMLType::Q8_0 && d.row_type != GGMLType::IQ4_NL) return false;
+    if (w.type != GGMLType::Q8_0 && (!dense_gemv_supported(w.type) || (w.type != GGMLType::BF16 && !act)))
+        return false;
     if (!X || !rows_q8 || !conv_state || !w.key || !w.value || !w.norm_key || !w.norm_query ||
         !w.norm_conv || !w.conv1d)
         return false;
@@ -194,6 +203,12 @@ bool launch_ple_block(float* X, const uint8_t* rows_q8, const PleWeights& w, con
     launch_ple_dequant_rows(rows_q8, scratch.emb, d, n_tokens, w.emb_scale, stream);
     for (int t = 0; t < n_tokens; ++t) {
         const float* e = scratch.emb + (size_t)t * ed;
+        if (w.type != GGMLType::Q8_0) {
+            launch_dense_gemv(DenseW{w.key, w.type}, e, scratch.key + (size_t)t * hd, hd, ed, act, stream);
+            launch_dense_gemv(DenseW{w.value, w.type}, e, scratch.value + (size_t)t * d.n_embd, d.n_embd, ed, act,
+                              stream);
+            continue;
+        }
         if (act && act->mode.enabled) {
             // ggml quantizes the shared src1 once per matmul; both quantize the same row
             launch_q8_gemv_act(w.key, e, scratch.key + (size_t)t * hd, hd, ed, *act, stream);
