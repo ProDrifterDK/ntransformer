@@ -41,9 +41,24 @@ Dependencies: numpy for loading; the PNG plots are written with the standard
 library only (matplotlib is deliberately not required). Nothing is
 installed by this tool.
 
+Phase 3A task SIM (DESIGN-v2b sections 1.5 L1, 3.2, 9) adds the `admission`
+subcommand: byte-sized tiers read from the model's GGUF headers, Strata's STRP
+profile, and two RAM-tier policies replayed over the same requests:
+  strata  Strata v0.2.19 resident RAM mode: VRAM cache filled by profile rank,
+          RAM copy = the next profile ranks up to the budget, never admits a
+          file-tier read; adaptive VRAM swaps (generate.cpp adapt rule).
+  ours    the same VRAM tier and swaps; the RAM arena is a profile-ranked part
+          (ram_profile_pct of the bytes) plus an SLRU admission part seeded
+          with the next profile ranks; every file-tier read is admitted.
+See admission_main() for the scenarios and the output JSON.
+
 Usage:
   q4x_cache_sim.py --dump DUMP_DIR --out OUT_DIR [--seed N] [--quick]
                    [--expert-bytes N] [--self-test]
+  q4x_cache_sim.py admission --gguf FIRST_SHARD --profile STRP
+                   --request NAME=TRACE[:N_PROMPT] ... --long DUMP_DIR
+                   --out JSON [--ram-gib 10] [--vram-slots 6918]
+  q4x_cache_sim.py admission --self-test
 
   --dump   directory written by qwen4exp_dump (manifest.json, per-layer
            ffn_moe_topk-<il>.bin; ffn_moe_weights_norm-<il>.bin if present)
@@ -980,5 +995,700 @@ def main():
                        "expected_decode_tok_s", "skew")}, indent=2))
 
 
+# ---------------------------------------------------------------------------
+# Phase 3A SIM: RAM admission vs Strata's static RAM copy, byte-sized tiers
+# ---------------------------------------------------------------------------
+
+GIB = 1 << 30
+# ggml block geometry (elements, bytes) for the routed-expert types the
+# supported files hold (ggml-common.h at the oracle pin e6d624b9a).
+GGML_BLOCK = {0: (1, 4), 1: (1, 2), 8: (32, 34), 16: (256, 66), 17: (256, 74),
+              22: (256, 82), 29: (256, 56), 30: (1, 2), 42: (64, 18)}
+# Strata v0.2.19 adaptive VRAM tier (generate.cpp Options: adapt_every 4,
+# adapt_decay 0.7, adapt_swaps 96, adapt_min_gain 1.5; candidate floor 2.0
+# from terminal/tools/replay_cache_policy.py). Used for both policies so the
+# comparison isolates the RAM tier.
+ADAPT = dict(every=4, decay=0.7, swaps=96, margin=1.5, mincand=2.0)
+
+
+def gguf_expert_bytes(first_shard):
+    """Per-layer bytes of one routed expert (gate + up + down, or a fused
+    gate_up + down), from the GGUF tensor infos of every split. Header only."""
+    import re
+    m = re.search(r"-(\d{5})-of-(\d{5})\.gguf$", first_shard)
+    paths = ([first_shard[:m.start()] + f"-{i:05d}-of-{m.group(2)}.gguf"
+              for i in range(1, int(m.group(2)) + 1)] if m else [first_shard])
+    per = {}
+    n_expert = None
+
+    def rd(f, fmt):
+        return struct.unpack("<" + fmt, f.read(struct.calcsize("<" + fmt)))
+
+    def rstr(f):
+        return f.read(rd(f, "Q")[0]).decode("utf-8", "replace")
+
+    scal = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?",
+            10: "Q", 11: "q", 12: "d"}
+
+    def skip_val(f, t):
+        if t == 8:
+            rstr(f)
+        elif t == 9:
+            at, n = rd(f, "IQ")
+            for _ in range(n):
+                skip_val(f, at)
+        else:
+            f.read(struct.calcsize(scal[t]))
+
+    for p in paths:
+        with open(p, "rb") as f:
+            magic, ver, n_t, n_kv = rd(f, "IIQQ")
+            if magic != 0x46554747 or ver != 3:
+                raise SystemExit(f"{p}: not a GGUF v3 file")
+            for _ in range(n_kv):
+                rstr(f)
+                skip_val(f, rd(f, "I")[0])
+            for _ in range(n_t):
+                name = rstr(f)
+                nd = rd(f, "I")[0]
+                dims = rd(f, "Q" * nd)
+                typ, _off = rd(f, "IQ")
+                if "_exps." not in name or not name.startswith("blk."):
+                    continue
+                if typ not in GGML_BLOCK:
+                    raise SystemExit(f"{name}: ggml type {typ} has no block geometry here")
+                be, bb = GGML_BLOCK[typ]
+                el = 1
+                for d in dims[:-1]:
+                    el *= d
+                if el % be:
+                    raise SystemExit(f"{name}: {el} elements not a multiple of {be}")
+                n_expert = dims[-1] if n_expert is None else n_expert
+                if dims[-1] != n_expert:
+                    raise SystemExit(f"{name}: {dims[-1]} experts, want {n_expert}")
+                layer = int(name.split(".")[1])
+                per[layer] = per.get(layer, 0) + el // be * bb
+    if not per or n_expert != N_EXPERTS:
+        raise SystemExit(f"{first_shard}: no routed experts or n_expert != {N_EXPERTS}")
+    L = max(per) + 1
+    if sorted(per) != list(range(L)):
+        raise SystemExit(f"{first_shard}: missing expert layers")
+    return np.array([per[l] for l in range(L)], dtype=np.int64)
+
+
+def load_strp(path):
+    """Strata's expert profile (expert_cache.hpp): 'STRP', u32 version,
+    n_layers, n_expert, slots, n_ranked, then n_ranked (u16 layer, u16
+    expert) pairs, hottest first. Returns an [n_ranked, 2] array."""
+    with open(path, "rb") as f:
+        if f.read(4) != b"STRP":
+            raise SystemExit(f"{path}: not an STRP profile")
+        ver, nl, ne, _slots, n = struct.unpack("<5I", f.read(20))
+        if ver != 1 or ne != N_EXPERTS:
+            raise SystemExit(f"{path}: version {ver}, n_expert {ne}")
+        pairs = np.frombuffer(f.read(4 * n), dtype="<u2").reshape(-1, 2).astype(np.int64)
+    if len(pairs) != n or pairs[:, 0].max() >= nl or pairs[:, 1].max() >= ne:
+        raise SystemExit(f"{path}: truncated or out-of-range pairs")
+    return pairs
+
+
+def load_request(spec):
+    """NAME=SRC[:N_PROMPT]. SRC is an engine Q4X_TRACE .tsv (one line per
+    position and layer) or a qwen4exp_dump directory (prompt pass + --dump-gen
+    tokens; N_PROMPT from tokens.json). Returns (name, prompt [Tp,L,K] ids,
+    decode [Td,L,K] ids)."""
+    name, src = spec.split("=", 1)
+    n_prompt = None
+    if ":" in src and src.rsplit(":", 1)[1].isdigit():
+        src, n_prompt = src.rsplit(":", 1)
+        n_prompt = int(n_prompt)
+    if os.path.isdir(src):
+        keys, _, _ = load_trace(src)
+        ids = keys % N_EXPERTS
+        if n_prompt is None:
+            with open(os.path.join(src, "tokens.json")) as f:
+                n_prompt = len(json.load(f)["prompt_ids"])
+    else:
+        rows = {}
+        with open(src) as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                p = line.split("\t")
+                rows.setdefault(int(p[0]), {})[int(p[1])] = [int(x) for x in p[2].split(",")]
+        pos = sorted(rows)
+        L = len(rows[pos[0]])
+        ids = np.array([[rows[t][l] for l in range(L)] for t in pos
+                        if len(rows[t]) == L], dtype=np.int64)
+        if n_prompt is None:
+            raise SystemExit(f"{spec}: give :N_PROMPT for an engine trace")
+    if not 0 < n_prompt < ids.shape[0]:
+        raise SystemExit(f"{spec}: {ids.shape[0]} positions, prompt {n_prompt}")
+    return name, ids[:n_prompt], ids[n_prompt:]
+
+
+class ByteSlru:
+    """ds41::ExpertCacheIndex semantics (SlruIndex above) with a byte
+    capacity: probation + protected (prot_pct of the bytes), promotion on a
+    reuse in a later batch, protected overflow demoted to probation MRU,
+    victims from the probation LRU end, then the protected LRU end, never an
+    entry used in the current batch."""
+
+    def __init__(self, cap_bytes, prot_pct):
+        self.cap = int(cap_bytes)
+        self.prot_cap = self.cap * prot_pct // 100
+        self.prob, self.prot = OrderedDict(), OrderedDict()   # key -> bytes
+        self.used = self.prot_used = 0
+        self.last = {}
+        self.epoch = 1
+
+    def __contains__(self, k):
+        return k in self.last
+
+    def touch(self, k):
+        reused = self.last[k] != self.epoch
+        self.last[k] = self.epoch
+        if k in self.prot:
+            self.prot.move_to_end(k)
+        elif self.prot_cap and reused:
+            s = self.prob.pop(k)
+            self.prot[k] = s
+            self.prot_used += s
+            while self.prot_used > self.prot_cap:
+                v, vs = self.prot.popitem(last=False)
+                self.prot_used -= vs
+                self.prob[v] = vs
+        else:
+            self.prob.move_to_end(k)
+
+    def _evict_one(self):
+        for seg in (self.prob, self.prot):
+            for k in seg:
+                if self.last[k] != self.epoch:
+                    s = seg.pop(k)
+                    del self.last[k]
+                    self.used -= s
+                    if seg is self.prot:
+                        self.prot_used -= s
+                    return k
+        return None
+
+    def admit(self, k, s):
+        """Insert at probation MRU. Returns (admitted, evicted keys); victims
+        taken before the room ran out stay evicted."""
+        gone = []
+        if s > self.cap:
+            return False, gone
+        while self.used + s > self.cap:
+            v = self._evict_one()
+            if v is None:
+                return False, gone
+            gone.append(v)
+        self.prob[k] = s
+        self.last[k] = self.epoch
+        self.used += s
+        return True, gone
+
+    def remove(self, k):
+        del self.last[k]
+        for seg in (self.prob, self.prot):
+            if k in seg:
+                s = seg.pop(k)
+                self.used -= s
+                if seg is self.prot:
+                    self.prot_used -= s
+                return
+
+
+class TierSim:
+    """One engine's expert tiers. part[l, e]: 0 file, 1 VRAM, 2 RAM profile
+    part (static), 3 RAM SLRU admission part. policy 'strata' never admits."""
+
+    def __init__(self, sizes, profile, vram_slots, ram_bytes, policy,
+                 ram_profile_pct=100, slru_prot=50, adapt=ADAPT, admit_prompt=True,
+                 gpu_share=0.0, gpu_upload=False):
+        L = len(sizes)
+        self.sizes, self.policy, self.adapt = sizes, policy, adapt
+        self.gpu_share, self.gpu_upload = gpu_share, gpu_upload
+        self.admit_prompt, self.admitting = admit_prompt, True
+        self.part = np.zeros((L, N_EXPERTS), dtype=np.int8)
+        ranked = [(int(l), int(e)) for l, e in profile if l < L]
+        seen = set()
+        ranked = [p for p in ranked if not (p in seen or seen.add(p))]
+        # rank order first, then the unprofiled pairs in (layer, expert) order
+        ranked += [(l, e) for l in range(L) for e in range(N_EXPERTS) if (l, e) not in seen]
+        self.vram_bytes = 0
+        for l, e in ranked[:vram_slots]:
+            self.part[l, e] = 1
+            self.vram_bytes += int(sizes[l])
+        rest = ranked[vram_slots:]
+        pct = 100 if policy == "strata" else ram_profile_pct
+        prof_cap = ram_bytes * pct // 100
+        used, i = 0, 0
+        while i < len(rest) and used + sizes[rest[i][0]] <= prof_cap:
+            l, e = rest[i]
+            self.part[l, e] = 2
+            used += int(sizes[l])
+            i += 1
+        self.ram_profile_bytes = used
+        self.slru = ByteSlru(ram_bytes - used if policy == "ours" else 0, slru_prot)
+        seed = []
+        s_used = 0
+        while i < len(rest) and s_used + sizes[rest[i][0]] <= self.slru.cap:
+            seed.append(rest[i])
+            s_used += int(sizes[rest[i][0]])
+            i += 1
+        for l, e in reversed(seed):          # hottest seed ends at the MRU end
+            self.slru.admit((l, e), int(sizes[l]))
+            self.part[l, e] = 3
+        self.usage = np.zeros((L, N_EXPERTS))
+        self.tokens = 0
+        self.c = dict(acc=0, v=0, r=0, f=0, fbytes=0, swaps=0, swap_fbytes=0,
+                      p_acc=0, p_f=0, p_fbytes=0)
+
+    def ram_bytes_now(self):
+        return self.ram_profile_bytes + self.slru.used
+
+    def _miss(self, l, e):
+        """A file-tier read; ours admits it into the SLRU part."""
+        s = int(self.sizes[l])
+        if self.policy == "ours" and self.admitting:
+            self._admit((l, e), s)
+        return s
+
+    def _admit(self, key, s):
+        ok, gone = self.slru.admit(key, s)
+        for g in gone:
+            self.part[g] = 0
+        if ok:
+            self.part[key] = 3
+        return ok
+
+    def _batch(self, l, experts):
+        """One batch (a token-layer, or a prompt layer's distinct experts):
+        every RAM-resident expert of the batch is used (reserved) first, so an
+        admission inside the batch never evicts one of them. Returns
+        (vram, ram, file count, file bytes)."""
+        pr = self.part[l, experts]
+        for e in experts[pr == 3].tolist():
+            self.slru.touch((l, e))
+        f = experts[pr == 0].tolist()
+        gpu = set()
+        if self.gpu_share > 0:
+            # stable split of the non-VRAM experts (expert id ascending; one
+            # routing count each in decode): the first share go to the GPU
+            # lane, whose file reads are staged, never admitted (S8a's store)
+            nonv = sorted(experts[pr != 1].tolist())
+            gpu = set(nonv[:int(round(self.gpu_share * len(nonv)))])
+        fbytes = 0
+        for e in f:
+            if e in gpu:
+                fbytes += int(self.sizes[l])
+                if self.gpu_upload and self.admitting and self.policy == "ours":
+                    self._upload(l, e, experts)
+            else:
+                fbytes += self._miss(l, e)
+        return int((pr == 1).sum()), int((pr >= 2).sum()), len(f), fbytes
+
+    def _upload(self, l, e, batch):
+        """S8a's GPU lane: the file-read expert takes the VRAM slot of the
+        least-used VRAM expert of its layer (outside this batch); that victim
+        is demoted into the SLRU part (exclusive tiers, same layer = same size)."""
+        vict = np.flatnonzero(self.part[l] == 1)
+        vict = vict[~np.isin(vict, batch)]
+        if not len(vict):
+            return
+        o = int(vict[np.argsort(self.usage[l, vict], kind="stable")[0]])
+        self.part[l, e] = 1
+        self.part[l, o] = 0
+        self._admit((l, o), int(self.sizes[l]))
+
+    def decode_token(self, ids):
+        """ids [L, K]: one decode token, layer by layer (batch = token-layer)."""
+        c = self.c
+        for l in range(ids.shape[0]):
+            self.slru.epoch += 1
+            v, r, f, fb = self._batch(l, ids[l])
+            c["acc"] += ids.shape[1]
+            c["v"] += v
+            c["r"] += r
+            c["f"] += f
+            c["fbytes"] += fb
+        self.usage[np.arange(ids.shape[0])[:, None], ids] += 1.0
+        self.tokens += 1
+        if self.adapt and self.tokens % self.adapt["every"] == 0:
+            self._adapt_round()
+
+    def prompt(self, ids):
+        """Batched prefill: per layer, each distinct expert of the prompt is
+        fetched once (first-appearance order). With admit_prompt False the
+        prompt's file reads are not admitted (they only pass through)."""
+        c = self.c
+        self.admitting = self.admit_prompt
+        for l in range(ids.shape[1]):
+            self.slru.epoch += 1
+            flat = ids[:, l, :].reshape(-1)
+            _, first = np.unique(flat, return_index=True)
+            v, r, f, fb = self._batch(l, flat[np.sort(first)])
+            c["p_acc"] += v + r + f
+            c["p_f"] += f
+            c["p_fbytes"] += fb
+        self.admitting = True
+
+    def _adapt_round(self):
+        """Strata's adapt(): per layer, the most-used non-VRAM experts
+        (usage >= mincand) against the least-used VRAM ones (must beat them by
+        margin, stop at the first that does not), best `swaps` overall. A RAM
+        candidate is an exchange (the evicted expert takes its RAM place); a
+        file candidate is read from the file and the evicted expert goes to
+        the file tier (strata) or is admitted to the SLRU part (ours)."""
+        a, u = self.adapt, self.usage
+        # file_cand False: only RAM-held candidates (exchanges), a variant
+        # for the reading of Strata's "no file reads" line
+        lo = 0 if a.get("file_cand", True) or self.policy == "ours" else 2
+        sw = []
+        for l in range(u.shape[0]):
+            pl = self.part[l]
+            cand = np.flatnonzero((pl != 1) & (pl >= lo) & (u[l] >= a["mincand"]))
+            if not len(cand):
+                continue
+            vict = np.flatnonzero(pl == 1)
+            cand = cand[np.argsort(-u[l, cand], kind="stable")]
+            vict = vict[np.argsort(u[l, vict], kind="stable")]
+            n = min(len(cand), len(vict))
+            ok = u[l, cand[:n]] >= u[l, vict[:n]] + a["margin"]
+            bad = np.flatnonzero(~ok)
+            for i in range(int(bad[0]) if len(bad) else n):
+                sw.append((u[l, cand[i]] - u[l, vict[i]], l, int(cand[i]), int(vict[i])))
+        sw.sort(key=lambda t: -t[0])
+        self.slru.epoch += 1
+        for _, l, i, o in sw[:a["swaps"]]:
+            s_ = int(self.sizes[l])
+            pin = int(self.part[l, i])
+            self.part[l, i] = 1
+            if pin == 2:
+                self.part[l, o] = 2
+            elif pin == 3:
+                self.slru.remove((l, i))
+                self._admit((l, o), s_)          # same layer, same size: fits
+            else:
+                self.c["swap_fbytes"] += s_
+                self.part[l, o] = 0
+                if self.policy == "ours":
+                    self._admit((l, o), s_)
+            self.c["swaps"] += 1
+        self.usage *= a["decay"]
+
+
+def run_request(sim, prompt, decode):
+    """Replays one request; returns its counters."""
+    before = dict(sim.c)
+    sim.prompt(prompt)
+    for t in range(decode.shape[0]):
+        sim.decode_token(decode[t])
+    return {k: sim.c[k] - before[k] for k in sim.c}
+
+
+def summarize(c, n_decode):
+    acc = max(1, c["acc"])
+    return dict(
+        decode_tokens=n_decode,
+        h_vram=round(c["v"] / acc, 4), h_ram=round(c["r"] / acc, 4),
+        h_file=round(c["f"] / acc, 4),
+        file_mb_per_token_decode=round(c["fbytes"] / 1e6 / max(1, n_decode), 2),
+        swap_file_mb_per_token=round(c["swap_fbytes"] / 1e6 / max(1, n_decode), 2),
+        prompt_file_mb=round(c["p_fbytes"] / 1e6, 1),
+        file_mb_per_token_request=round((c["fbytes"] + c["swap_fbytes"] + c["p_fbytes"])
+                                        / 1e6 / max(1, n_decode), 2),
+        swaps=c["swaps"])
+
+
+def admission_self_test():
+    """Failure modes this test is written against, then the checks:
+    F1 tiers overlap or the RAM tier exceeds its byte budget;
+    F2 ram_profile_pct=100 is not exactly Strata's static copy (admission leaks);
+    F3 ours does not admit: a returning file-tier expert misses again;
+    F4 the SLRU overruns its byte capacity or evicts an entry of the current batch;
+    F5 tier counters do not add up to the accesses;
+    F6 an adaptive swap duplicates or loses an expert;
+    F7 the seeded SLRU evicts its hottest seed first instead of its coldest."""
+    ok = True
+
+    def check(name, cond, detail=""):
+        nonlocal ok
+        print(("PASS" if cond else "FAIL"), name, detail)
+        ok = ok and bool(cond)
+
+    L = 4
+    sizes = np.array([100, 120, 100, 140], dtype=np.int64)
+    rng = np.random.default_rng(7)
+    prof = np.array([(l, e) for e in range(N_EXPERTS) for l in range(L)])
+    ram = 30 * 120
+    zipf = rng.zipf(1.3, size=(200, L, 40)) % N_EXPERTS
+    toks = [[list(dict.fromkeys(r.tolist()))[:TOPK] for r in tok] for tok in zipf]
+    dec = np.array([t for t in toks if all(len(r) == TOPK for r in t)], dtype=np.int64)
+    prm = dec[:20]
+    res = {}
+    for pol, pct in (("strata", 100), ("ours", 100), ("ours", 30)):
+        s = TierSim(sizes, prof, 40, ram, pol, pct, 50, adapt=dict(ADAPT, swaps=8))
+        c = run_request(s, prm, dec[20:])
+        res[(pol, pct)] = c
+        rb = int(sum(sizes[l] for l, e in zip(*np.nonzero(s.part >= 2))))
+        check(f"F1 {pol}/{pct}: RAM bytes within budget", rb <= ram and rb == s.ram_bytes_now(),
+              f"{rb} <= {ram}")
+        check(f"F1/F6 {pol}/{pct}: VRAM holds exactly its slots", int((s.part == 1).sum()) == 40)
+        check(f"F4 {pol}/{pct}: SLRU within capacity", s.slru.used <= s.slru.cap and
+              set(s.slru.last) == set(zip(*map(list, np.nonzero(s.part == 3)))))
+        check(f"F5 {pol}/{pct}: counters add up", c["v"] + c["r"] + c["f"] == c["acc"] ==
+              dec[20:].size)
+    check("F2 ours pct=100 == strata", res[("ours", 100)] == res[("strata", 100)])
+    # F3 aggregate: a session whose hot set the profile ranks last (ids +256):
+    # admission must read less than the static copy. (With a profile that
+    # matches a stationary trace, admission may lose; that is measured, not
+    # asserted.)
+    shifted = (dec + 256) % N_EXPERTS
+    fr = {}
+    for pol, pct in (("strata", 100), ("ours", 30)):
+        s = TierSim(sizes, prof, 40, 10 * ram, pol, pct, 50, adapt=None)
+        fr[pol] = run_request(s, shifted[:20], shifted[20:])["f"]
+    check("F3 admission lowers file reads when the profile misses the session",
+          fr["ours"] < fr["strata"], f"{fr['ours']} < {fr['strata']}")
+    # F3 direct: VRAM holds experts 0..8 of every layer; expert 300 is on the
+    # file tier and routed in two consecutive tokens.
+    t = np.tile(np.r_[np.arange(TOPK - 1), 300][None, :], (L, 1))
+    for pol, want in (("ours", 0), ("strata", L)):
+        s = TierSim(sizes, prof, (TOPK - 1) * L, 4 * 140, pol, 0, 0, adapt=None)
+        s.decode_token(t)
+        f1 = s.c["f"]
+        s.decode_token(t)
+        check(f"F3 returning file-tier expert, {pol}: second-token misses == {want}",
+              f1 == L and s.c["f"] - f1 == want, f"misses {f1} then {s.c['f'] - f1}")
+    # F8: with prompt admission off, the prompt pass reads but admits nothing;
+    # the first decode miss of the same expert admits it.
+    s = TierSim(sizes, prof, (TOPK - 1) * L, 4 * 140, "ours", 0, 0, adapt=None,
+                admit_prompt=False)
+    s.prompt(t[None])
+    after_prompt = int((s.part[:, 300] == 3).sum())
+    s.decode_token(t)
+    check("F8 prompt pass does not admit when prompt admission is off",
+          s.c["p_f"] == L and after_prompt == 0 and int((s.part[:, 300] == 3).sum()) == L,
+          f"admitted after prompt {after_prompt}")
+    # F9: every non-VRAM expert on the GPU lane (share 1): nothing is admitted,
+    # so ours reads exactly what Strata-like reads.
+    fr = {}
+    for pol, share in (("strata", 0.0), ("ours", 1.0)):
+        s = TierSim(sizes, prof, 40, 10 * ram, pol, 0, 50, adapt=None, gpu_share=share)
+        fr[pol] = run_request(s, shifted[:20], shifted[20:])["f"]
+    check("F9 GPU-lane file reads are not admitted", fr["ours"] == fr["strata"],
+          f"{fr['ours']} == {fr['strata']}")
+    # F10: GPU-lane upload (S8a): the file-read expert lands in VRAM, the VRAM
+    # victim is demoted into the SLRU part, VRAM keeps its slot count.
+    s = TierSim(sizes, prof, TOPK * L, 4 * 140, "ours", 0, 0, adapt=None,
+                gpu_share=1.0, gpu_upload=True)
+    t2 = np.tile(np.r_[np.arange(1, TOPK), 300][None, :], (L, 1))   # VRAM expert 0 not routed
+    s.decode_token(t2)
+    check("F10 GPU-lane upload: read lands in VRAM, victim demoted to SLRU",
+          bool((s.part[:, 300] == 1).all()) and bool((s.part[:, 0] == 3).all())
+          and int((s.part == 1).sum()) == TOPK * L,
+          f"300 in VRAM {int((s.part[:, 300] == 1).sum())}, 0 in SLRU {int((s.part[:, 0] == 3).sum())}")
+    # F7: seeds are profile-ranked; the coldest seed is the first victim.
+    s = TierSim(sizes, prof, 0, 3 * 100 + 120 + 5, "ours", 0, 0, adapt=None)
+    seeds = [k for k in s.slru.prob]
+    check("F7 seed LRU end is the coldest seed", seeds[0] == (2, 0) and seeds[-1] == (0, 0),
+          f"LRU {seeds[0]} MRU {seeds[-1]}")
+    # F4: no eviction of an entry used in the current batch.
+    b = ByteSlru(200, 0)
+    b.admit("a", 100)
+    b.admit("b", 100)
+    check("F4 current-batch entries are not evicted", not b.admit("c", 100)[0] and "a" in b)
+    return 0 if ok else 1
+
+
+def admission_main(argv):
+    """Scenarios (each policy replays the same requests from a fresh start):
+      fresh    each request alone from the start state (no reuse across
+               requests: the least admission can gain);
+      cross    each request after the other requests in one process (a
+               server whose requests differ: warm, but never on itself);
+      session  Strata's steady run: one process, the requests in order, one
+               warm-up cycle then `cycles` measured ones (identical greedy
+               repeats: the most admission can gain on this protocol);
+      long     the long trace as one decode stream (T0.4's 2,749-token mixed
+               prose/code/chat prompt in decode order), first 512 tokens warm.
+    alpha = ours file bytes / Strata's at the same tier sizes (decode reads
+    plus swap reads; prompt reads reported separately)."""
+    ap = argparse.ArgumentParser(prog="q4x_cache_sim.py admission")
+    ap.add_argument("--gguf")
+    ap.add_argument("--profile")
+    ap.add_argument("--request", action="append", default=[])
+    ap.add_argument("--long")
+    ap.add_argument("--long-warm", type=int, default=512)
+    ap.add_argument("--long-tokens", type=int, default=0, help="0 = whole trace")
+    ap.add_argument("--out")
+    ap.add_argument("--ram-gib", type=float, default=10.0)
+    ap.add_argument("--vram-slots", type=int, default=6918)
+    ap.add_argument("--pcts", default="0,25,50,60,70,80,90,100")
+    ap.add_argument("--prots", default="0,50,75")
+    ap.add_argument("--prompt-admit", default="1,0",
+                    help="ours: admit the prompt pass's file reads (1) or not (0)")
+    ap.add_argument("--gpu-lane-share", type=float, default=0.0,
+                    help="ours: share of each batch's non-VRAM experts on the GPU lane, whose "
+                         "file reads are not admitted (0 = every file read admitted)")
+    ap.add_argument("--gpu-lane-upload", action="store_true",
+                    help="ours: a GPU-lane file read is uploaded into VRAM in place of the "
+                         "least-used VRAM expert of its layer, which is demoted into the SLRU "
+                         "part (S8a's exclusive tiers)")
+    ap.add_argument("--cycles", type=int, default=6)
+    ap.add_argument("--strata-measured", help="strata-data runs/summary.json")
+    ap.add_argument("--strata-exchange-only", action="store_true",
+                    help="Strata's adaptive swaps take RAM-held candidates only")
+    ap.add_argument("--self-test", action="store_true")
+    a = ap.parse_args(argv)
+    if a.self_test:
+        return admission_self_test()
+    if not (a.gguf and a.profile and a.out and (a.request or a.long)):
+        ap.error("--gguf, --profile, --out and --request or --long are required")
+    t0 = time.time()
+    sizes = gguf_expert_bytes(a.gguf)
+    prof = load_strp(a.profile)
+    ram = int(a.ram_gib * GIB)
+    reqs = [load_request(s) for s in a.request]
+    L = len(sizes)
+    for n, p, d in reqs:
+        if p.shape[1] != L:
+            raise SystemExit(f"{n}: {p.shape[1]} layers, model has {L}")
+    long_ids = None
+    if a.long:
+        long_ids = load_trace(a.long)[0] % N_EXPERTS
+        if a.long_tokens:
+            long_ids = long_ids[:a.long_tokens]
+    adapt = dict(ADAPT, file_cand=not a.strata_exchange_only)
+    configs = [("strata", 100, 0, False)] + [
+        ("ours", p, q, bool(pa)) for pa in map(int, a.prompt_admit.split(","))
+        for p in map(int, a.pcts.split(",")) for q in map(int, a.prots.split(",")) if p < 100]
+    out = {"tool": "tools/q4x_cache_sim.py admission", "configs": [], "inputs": {
+        "gguf": a.gguf, "profile": a.profile, "ram_gib": a.ram_gib, "vram_slots": a.vram_slots,
+        "requests": {n: {"prompt": int(p.shape[0]), "decode": int(d.shape[0]),
+                         "source": s.split("=", 1)[1]} for (n, p, d), s in zip(reqs, a.request)},
+        "long": a.long, "long_tokens": None if long_ids is None else int(long_ids.shape[0]),
+        "long_warm": a.long_warm, "cycles": a.cycles, "adapt": adapt,
+        "gpu_lane_share": a.gpu_lane_share, "gpu_lane_upload": a.gpu_lane_upload,
+        "expert_bytes_per_layer": sizes.tolist(),
+        "routed_expert_gib": round(float(sizes.sum()) * N_EXPERTS / GIB, 3)}}
+    s0 = TierSim(sizes, prof, a.vram_slots, ram, "strata")
+    out["placement_strata"] = {
+        "vram_experts": int((s0.part == 1).sum()), "vram_gib": round(s0.vram_bytes / GIB, 3),
+        "ram_experts": int((s0.part == 2).sum()), "ram_gib": round(s0.ram_profile_bytes / GIB, 3),
+        "file_experts": int((s0.part == 0).sum()),
+        "file_gib": round((sizes.sum() * N_EXPERTS - s0.vram_bytes - s0.ram_profile_bytes) / GIB, 3),
+        "strata_log": "6918 slots 9.27 GiB VRAM; RAM 7448 experts 10.00 GiB; file tier 13.8 GiB "
+                      "(sb-b-steady.engine.log)"}
+    for pol, pct, prot, pa in configs:
+        row = {"policy": pol, "ram_profile_pct": pct, "slru_prot": prot, "prompt_admit": pa}
+        fresh = {}
+        for n, p, d in reqs:
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
+            fresh[n] = summarize(run_request(s, p, d), d.shape[0])
+        sess = {n: [] for n, _, _ in reqs}
+        if reqs:
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
+            for cyc in range(a.cycles + 1):
+                for n, p, d in reqs:
+                    c = run_request(s, p, d)
+                    if cyc:
+                        sess[n].append(summarize(c, d.shape[0]))
+        sess_med = {}
+        for n, lst in sess.items():
+            sess_med[n] = {k: float(np.median([x[k] for x in lst])) for k in lst[0]}
+        cross = {}
+        for i, (n, p, d) in enumerate(reqs):
+            if len(reqs) < 2:
+                break
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
+            for j, (_, p2, d2) in enumerate(reqs):
+                if j != i:
+                    run_request(s, p2, d2)
+            cross[n] = summarize(run_request(s, p, d), d.shape[0])
+        long_row = None
+        if long_ids is not None:
+            s = TierSim(sizes, prof, a.vram_slots, ram, pol, pct, prot, adapt, pa, a.gpu_lane_share,
+                        a.gpu_lane_upload)
+            for t in range(a.long_warm):
+                s.decode_token(long_ids[t])
+            before = dict(s.c)
+            for t in range(a.long_warm, long_ids.shape[0]):
+                s.decode_token(long_ids[t])
+            long_row = summarize({k: s.c[k] - before[k] for k in s.c},
+                                 long_ids.shape[0] - a.long_warm)
+        row.update(fresh=fresh, cross=cross, session_median=sess_med, long=long_row)
+        out["configs"].append(row)
+        print(f"{pol:6s} pa={int(pa)} pct={pct:3d} prot={prot:2d} " + " ".join(
+            f"{n}:{fresh[n]['file_mb_per_token_decode']:.1f}/{sess_med[n]['file_mb_per_token_decode']:.1f}"
+            for n in fresh) + (f" long:{long_row['file_mb_per_token_decode']:.1f}" if long_row else "")
+            + f" [{time.time() - t0:.0f}s]", file=sys.stderr)
+
+    # alpha per config and scenario; recommendation = best worst-case alpha
+    base = out["configs"][0]
+
+    def fb(r):   # file bytes the decode waits on: demand reads + swap reads
+        return r["file_mb_per_token_decode"] + r["swap_file_mb_per_token"]
+
+    def fr(r):   # every file byte of the request (prompt pass included)
+        return r["file_mb_per_token_request"]
+
+    def alphas(row, f):
+        al = {}
+        for n in row["fresh"]:
+            al[f"fresh/{n}"] = f(row["fresh"][n]) / max(1e-9, f(base["fresh"][n]))
+            al[f"session/{n}"] = (f(row["session_median"][n])
+                                  / max(1e-9, f(base["session_median"][n])))
+            if n in row["cross"]:
+                al[f"cross/{n}"] = f(row["cross"][n]) / max(1e-9, f(base["cross"][n]))
+        if row["long"]:
+            al["long"] = f(row["long"]) / max(1e-9, f(base["long"]))
+        return {k: round(v, 4) for k, v in al.items()}
+
+    for row in out["configs"]:
+        row["alpha"] = alphas(row, fb)
+        row["alpha_request"] = alphas(row, fr)
+        # the session scenario replays identical greedy repeats (an upper
+        # bound for admission); the recommendation uses the other scenarios,
+        # decode bytes and whole-request bytes (prompt reads included) alike
+        vals = [v for al in (row["alpha"], row["alpha_request"]) for k, v in al.items()
+                if not k.startswith("session/")]
+        row["alpha_worst"] = max(vals)
+        row["alpha_geomean"] = round(float(np.exp(np.mean(np.log(np.maximum(vals, 1e-3))))), 4)
+    ours = [r for r in out["configs"] if r["policy"] == "ours"]
+    best = min(ours, key=lambda r: (r["alpha_worst"], r["alpha_geomean"],
+                                    -r["ram_profile_pct"]))
+    out["recommended"] = {"Q4X_RAM_PROFILE_PCT": best["ram_profile_pct"],
+                          "slru_protected_pct": best["slru_prot"],
+                          "prompt_admit": best["prompt_admit"],
+                          "alpha": best["alpha"], "alpha_request": best["alpha_request"],
+                          "alpha_worst": best["alpha_worst"],
+                          "alpha_geomean": best["alpha_geomean"],
+                          "rule": "lowest worst-case alpha (decode bytes and whole-request "
+                                  "bytes) over the fresh, cross and long scenarios (session "
+                                  "excluded: identical repeats), then lowest geometric mean, "
+                                  "then the higher profile share"}
+    if a.strata_measured:
+        with open(a.strata_measured) as f:
+            m = json.load(f)["b_iq2xs_nomtp"]["prompts"]
+        out["strata_measured_b_nomtp"] = {
+            n: {"gpu_hit_rate_median": v["gpu_hit_rate_median"],
+                "file_mb_per_token_median": v["file_mb_per_token_median"]}
+            for n, v in m.items()}
+    out["sim_wall_s"] = round(time.time() - t0, 1)
+    with open(a.out, "w") as f:
+        json.dump(out, f, indent=1)
+    print(json.dumps(out["recommended"], indent=1))
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "admission":
+        sys.exit(admission_main(sys.argv[2:]))
     main()
