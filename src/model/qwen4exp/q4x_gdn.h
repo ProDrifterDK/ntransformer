@@ -40,6 +40,7 @@ struct GdnConvArgs {
     float* silu_out = nullptr;      // optional [T][10240]: SiLU(conv) before the L2 norm (conv_output_silu)
     int T = 0;
     float eps = 1e-6f;              // f_norm_rms_eps; the L2 norm is x / sqrt(sum x^2 + eps)
+    bool write_state = true;        // false (verify window): conv_state is read, never written
 };
 
 struct GdnDeltaArgs {
@@ -59,8 +60,16 @@ struct GdnDeltaArgs {
     float* g_out = nullptr;          // optional [T][48]: softplus(alpha + dt) * ssm_a (gate)
     int T = 0;
     float eps = 1e-6f;               // f_norm_rms_eps for the gated RMSNorm
+    bool write_state = true;         // false (verify window): state is read, never written
 };
 
+// Verify windows (DESIGN-v2 5): with write_state = false both kernels run the T tokens of the
+// window from the persistent conv_state / state with the same per-token instructions, so token t's
+// outputs are bitwise those of t + 1 single steps, and the persistent state stays untouched.
+// commit(n_keep) is the same two launches with write_state = true over the window's first n_keep
+// rows (raw qkv for the conv; conv output, beta_raw, alpha_raw for the delta): any T gives the
+// state of n_keep single steps (I4).
+//
 // Both return cudaSuccess or the launch error. Neither synchronizes.
 cudaError_t launch_gdn_conv(const GdnConvArgs& args, cudaStream_t stream);
 cudaError_t launch_gdn_delta(const GdnDeltaArgs& args, cudaStream_t stream);

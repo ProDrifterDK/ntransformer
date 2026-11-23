@@ -77,6 +77,17 @@ cudaError_t launch_attn_decode(const AttnShape& shape, const float* q, const flo
                                AttnKvCache cache, const int32_t* cells, int n_cells, float* out,
                                cudaStream_t stream);
 
+// K20 over a verify window (DESIGN-v2 5): T queries q [T][n_head][D] at cells
+// n_past .. n_past + T - 1, all appended. Query t is bitwise the decode of its
+// cell: with cells == nullptr it attends cells 0..n_past + t; otherwise it
+// attends the device list cells + t * cell_stride of n_cells[t] entries
+// (device; K23's cells / n_sel, so no host sync). gate [T][n_head][D] or
+// nullptr. out [T][n_head * D].
+cudaError_t launch_attn_window(const AttnShape& shape, const float* q, const float* gate,
+                               AttnKvCache cache, const int32_t* cells, int cell_stride,
+                               const int32_t* n_cells, int n_past, int T, float* out,
+                               cudaStream_t stream);
+
 // K21. Dense causal prefill of T queries q [T][n_head][D]. Query t sits at
 // cell n_past + t and attends cells 0..n_past + t, which must already be
 // appended. gate [T][n_head][D] or nullptr. out [T][n_head * D].
