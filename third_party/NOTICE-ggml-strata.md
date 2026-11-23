@@ -10,6 +10,7 @@ Each ported file also carries the notice in its header (DESIGN-v2b 2.4). Owner: 
 | `src/quant/cpu/x86_avx2.cpp` | ggml `ggml/src/ggml-cpu/arch/x86/quants.c` (AVX2 dots, `quantize_row_q8_0`); Strata `engine/src/quant/x86/q8k_avx2.inc` (`quantize_row_q8_K`) | llama.cpp `e6d624b9a`; Strata v0.2.19 `c6f6427d9de9` |
 | `tests/test_quant_cpu.cpp`, `tools/qwen4exp_oracle/quant_golden.cpp` | none (fixtures call the oracle's own functions) | llama.cpp `e6d624b9a` |
 | `src/moe/miss_split.h` | Strata `engine/include/strata/core/pcie_share_rule.hpp` + `engine/src/program/generate.cpp` (PcieAuto) | v0.2.19 `c6f6427d9de9` |
+| `src/moe/cpu_experts.cpp`, `tests/test_cpu_pool.cpp` | ggml `ggml/src/ggml-cpu/vec.h` (`ggml_v_expf`, `ggml_v_silu`, AVX2 and AVX-512 branches), `ggml/src/ggml-cpu/vec.cpp` (`ggml_vec_swiglu_f32`) | llama.cpp `e6d624b9a` |
 | `src/quant/gpu/vecdot_q.cuh` | ggml `ggml/src/ggml-cuda/vecdotq.cuh`, `ggml/src/ggml-common.h`, `ggml/src/ggml-quants.c` (`dequantize_row_*`) | llama.cpp `e6d624b9a` |
 | `src/quant/gpu/gemv.cu` | ggml `ggml/src/ggml-cuda/mmvq.cu`, `ggml/src/ggml-cuda/quantize.cu` | llama.cpp `e6d624b9a` |
 | `src/quant/gpu/dequant.cu` | ggml `ggml/src/ggml-quants.c` | llama.cpp `e6d624b9a` |

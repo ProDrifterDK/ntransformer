@@ -1,14 +1,12 @@
 #include "ds41_model.h"
+#include "core/cpu_pool.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <cmath>
-#include <atomic>
 #include <thread>
-#include <mutex>
-#include <condition_variable>
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -18,56 +16,17 @@ namespace nt {
 namespace ds41 {
 
 // ============================================================
-// Persistent thread pool
+// Persistent thread pool: nt::CpuPool (src/core/cpu_pool), created with
+// ds41's settings: hardware threads - 1 workers, not pinned, no spin,
+// adaptive chunks unless DS41_CPU_GRAIN fixes them.
 // (previous implementation spawned O(cores) threads per matvec,
 //  which dominated the per-token time at ~1300 matvecs/token)
 // ============================================================
 namespace {
-thread_local bool t_in_pool = false;
 
-class ThreadPool {
-public:
-    static ThreadPool& get() {
-        static ThreadPool pool;
-        return pool;
-    }
-
-    void run(int64_t n, const std::function<void(int64_t)>& fn) {
-        if (n <= 0) return;
-        const int nw = (int)workers_.size();
-        if (nw == 0 || n == 1) {
-            for (int64_t i = 0; i < n; i++) fn(i);
-            return;
-        }
-        if (t_in_pool) {
-            // nested call from a worker or participating main thread: run serially
-            for (int64_t i = 0; i < n; i++) fn(i);
-            return;
-        }
-        {
-            std::unique_lock<std::mutex> lk(m_);
-            fn_ = &fn;
-            n_ = n;
-            // Claim adjacent rows together. Keep several chunks per participant
-            // for load balancing, without changing any row's reduction order.
-            grain_ = fixed_grain_ > 0 ? fixed_grain_ :
-                std::clamp<int64_t>(n / (4 * (nw + 1)), 1, 64);
-            next_.store(0, std::memory_order_relaxed);
-            done_ = 0;
-            ++gen_;
-            cv_start_.notify_all();
-        }
-        // main thread participates too
-        t_in_pool = true;
-        consume(n, grain_, fn);
-        t_in_pool = false;
-        std::unique_lock<std::mutex> lk(m_);
-        cv_done_.wait(lk, [&] { return done_ == nw; });
-        fn_ = nullptr;
-    }
-
-private:
-    ThreadPool() {
+CpuPool& ds41_pool() {
+    static CpuPool p([] {
+        CpuPoolOptions o;
         // Read once at pool creation. A grain of 1 restores the original
         // per-row dispatch for controlled comparisons.
         if (const char* value = std::getenv("DS41_CPU_GRAIN")) {
@@ -75,76 +34,23 @@ private:
             errno = 0;
             long long parsed = std::strtoll(value, &end, 10);
             if (errno == 0 && end != value && *end == '\0' && parsed >= 1 && parsed <= 1048576) {
-                fixed_grain_ = parsed;
+                o.grain = parsed;
             } else {
                 std::fprintf(stderr, "ds41-cpu: invalid DS41_CPU_GRAIN; using adaptive chunks\n");
             }
         }
         int hw = (int)std::thread::hardware_concurrency();
-        int nw = (hw > 1) ? hw - 1 : 0;
-        for (int t = 0; t < nw; t++) {
-            workers_.emplace_back([this] { worker(); });
-        }
-    }
-    ~ThreadPool() {
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            stop_ = true;
-        }
-        cv_start_.notify_all();
-        for (auto& w : workers_) w.join();
-    }
-
-    void consume(int64_t n, int64_t grain, const std::function<void(int64_t)>& fn) {
-        for (;;) {
-            const int64_t begin = next_.fetch_add(grain, std::memory_order_relaxed);
-            if (begin >= n) break;
-            const int64_t end = begin + std::min(grain, n - begin);
-            for (int64_t i = begin; i < end; ++i) fn(i);
-        }
-    }
-
-    void worker() {
-        t_in_pool = true;
-        int64_t last_gen = 0;
-        for (;;) {
-            const std::function<void(int64_t)>* fn = nullptr;
-            int64_t n = 0, grain = 1;
-            {
-                std::unique_lock<std::mutex> lk(m_);
-                cv_start_.wait(lk, [&] { return stop_ || gen_ != last_gen; });
-                if (stop_) return;
-                last_gen = gen_;
-                fn = fn_;
-                n = n_;
-                grain = grain_;
-            }
-            consume(n, grain, *fn);
-            {
-                std::unique_lock<std::mutex> lk(m_);
-                if (++done_ == (int64_t)workers_.size()) cv_done_.notify_all();
-            }
-        }
-    }
-
-    std::vector<std::thread> workers_;
-    std::mutex m_;
-    std::condition_variable cv_start_, cv_done_;
-    const std::function<void(int64_t)>* fn_ = nullptr;
-    int64_t n_ = 0;
-    int64_t grain_ = 1;
-    int64_t fixed_grain_ = 0;
-    std::atomic<int64_t> next_{0};
-    int64_t gen_ = 0;
-    int64_t done_ = 0;
-    bool stop_ = false;
-};
+        o.workers = (hw > 1) ? hw - 1 : 0;
+        return o;
+    }());
+    return p;
+}
 
 } // namespace
 
 void parallel_for(int64_t n, int n_threads, const std::function<void(int64_t, int)>& fn) {
     (void)n_threads;
-    ThreadPool::get().run(n, [&](int64_t i) { fn(i, 0); });
+    ds41_pool().run(n, [&](int64_t i) { fn(i, 0); });
 }
 
 int64_t TensorRef::row_bytes() const {
