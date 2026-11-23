@@ -24,7 +24,8 @@
 // waiting.
 //
 // RAM arena of a class = profile part (slots [0, P), filled once by load_profile() with the
-// best-ranked experts not in VRAM, each owning one fixed slot, never evicted by traffic) +
+// best-ranked experts not in VRAM, each owning one fixed slot, never evicted by traffic; the
+// admission part is seeded with the next ranks) +
 // admission part (slots [P, ram_slots), SLRU over every other arena entry: file reads for the
 // CPU lane, prefetches, demoted VRAM victims, and staging for GPU-lane file reads). Slot
 // addresses never move (stable addresses for CPU compute); ref(k).host[p] points at part p
@@ -153,7 +154,7 @@ struct StoreStats {
     uint64_t vram_evictions = 0, ram_evictions = 0;
     uint64_t ram_moves = 0;           // arena entries released after their upload (exclusive)
     uint64_t demotions = 0, demotion_bytes = 0, demotions_dropped = 0;   // VRAM victims -> arena
-    uint64_t profile_slots = 0, profile_loaded = 0;
+    uint64_t profile_slots = 0, profile_loaded = 0, admission_seeded = 0;
     uint64_t vram_digest = 0;         // hash of every VRAM membership change, in order (I7)
 };
 
@@ -183,8 +184,9 @@ public:
 
     // Fills the profile part: `percent` (0..99) of each class's RAM slots go to the best-ranked
     // experts (ranked[0] first, (layer, expert) pairs) of that class not in VRAM; each owns one
-    // fixed slot. Call once, before the first begin_layer or prefetch. Blocks until the reads
-    // land; rethrows a read failure.
+    // fixed slot. The admission part is then seeded with the next ranks, the hottest at the MRU
+    // end (task SIM: with seeding, 0-25 % profile is best). Call once, before the first
+    // begin_layer or prefetch. Blocks until the reads land; rethrows a read failure.
     void load_profile(const std::vector<std::pair<int, int>>& ranked, int percent);
 
     // Demand batch for one layer; ids may repeat (repeats share a slot and a lane: the lane of

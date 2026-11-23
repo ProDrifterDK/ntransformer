@@ -213,6 +213,7 @@ struct ExpertStore::Impl {
     int inflight_reads = 0;
 
     bool active = false;
+    bool profile_done = false;
     int active_layer = -1;
     uint64_t batch_id = 0;
     uint64_t fence_seq = 0;
@@ -958,8 +959,9 @@ struct ExpertStore::Impl {
     void load_profile(const std::vector<std::pair<int, int>>& ranked, int percent) {
         std::unique_lock<std::mutex> lk(mu);
         if (percent < 0 || percent >= 100) throw std::invalid_argument("expert store: profile percent must be 0..99");
-        if (active || st.batches || inflight_reads || st.prefetch_issued || st.profile_slots)
+        if (active || st.batches || inflight_reads || st.prefetch_issued || profile_done)
             throw std::logic_error("expert store: load_profile must run once, before any batch or prefetch");
+        profile_done = true;
         const uint64_t digest = st.vram_digest;
         for (auto& c : cls) {
             c.ram_profile = c.n_ram * (size_t)percent / 100;
@@ -981,6 +983,31 @@ struct ExpertStore::Impl {
             submit_reads(ci, s, ReadPriority::Demand);
             loading.emplace_back(ci, s);
         }
+        // Seed the admission part with the next ranks (SIM: with seeding, a small or empty profile
+        // part is best), inserted from the lowest rank up so the hottest sits at the MRU end.
+        std::vector<std::vector<uint64_t>> seed(cls.size());
+        for (const auto& le : ranked) {
+            const uint64_t key = key_of(le.first, le.second);
+            const int ci = cls_of_key(key);
+            SlotClass& c = cls[(size_t)ci];
+            auto& v = seed[(size_t)ci];
+            if (v.size() >= c.ram_idx.capacity() || c.profile.count(key) || c.vram_idx.find(key) != npos ||
+                std::find(v.begin(), v.end(), key) != v.end())
+                continue;
+            v.push_back(key);
+        }
+        for (size_t ci = 0; ci < cls.size(); ++ci) {
+            SlotClass& c = cls[ci];
+            for (auto it = seed[ci].rbegin(); it != seed[ci].rend(); ++it) {
+                uint64_t evicted;
+                const size_t s = c.ram_idx.insert(
+                    *it, 0, [&](size_t i) { return ram_free_ok(c, i); }, [](size_t) { return false; }, &evicted);
+                NT_STORE_INVARIANT(s != npos, "I2", "no free admission slot while seeding");
+                take_ram(c.ram[s], *it, true);
+                submit_reads((int)ci, s, ReadPriority::Demand);
+                loading.emplace_back((int)ci, s);
+            }
+        }
         cv.wait(lk, [&] { return inflight_reads == 0; });
         std::exception_ptr err;
         for (const auto& cs : loading) {
@@ -990,8 +1017,10 @@ struct ExpertStore::Impl {
             if (r.state == RamState::Failed) {
                 if (!err) err = r.err;
                 free_ram(c, cs.second);
-            } else {
+            } else if (cs.second < c.ram_profile) {
                 ++st.profile_loaded;
+            } else {
+                ++st.admission_seeded;
             }
         }
         if (cfg.check_invariants) {

@@ -303,10 +303,10 @@ std::string stats_json(const StoreStats& st) {
                   "{\"batches\":%" PRIu64 ",\"vram_hits\":%" PRIu64 ",\"ram_hits\":%" PRIu64 ",\"nvme_misses\":%" PRIu64
                   ",\"cpu_refs\":%" PRIu64 ",\"h2d_bytes\":%" PRIu64 ",\"read_bytes\":%" PRIu64 ",\"ram_moves\":%" PRIu64
                   ",\"demotions\":%" PRIu64 ",\"demotions_dropped\":%" PRIu64 ",\"vram_fence_waits\":%" PRIu64
-                  ",\"vram_fence_skips\":%" PRIu64 ",\"profile_loaded\":%" PRIu64 ",\"vram_digest\":\"%s\"}",
+                  ",\"vram_fence_skips\":%" PRIu64 ",\"profile_loaded\":%" PRIu64 ",\"admission_seeded\":%" PRIu64 ",\"vram_digest\":\"%s\"}",
                   st.batches, st.vram_hits, st.ram_hits, st.nvme_misses, st.cpu_refs, st.h2d_bytes, st.read_bytes,
                   st.ram_moves, st.demotions, st.demotions_dropped, st.vram_fence_waits, st.vram_fence_skips,
-                  st.profile_loaded, hex64(st.vram_digest).c_str());
+                  st.profile_loaded, st.admission_seeded, hex64(st.vram_digest).c_str());
     return b;
 }
 
@@ -420,10 +420,16 @@ void test_profile(Env& env, std::string& js) {
     check(st.profile_slots == 18 && st.profile_loaded == 18, "6 profile slots per class, all loaded");
     // Per class the best six: layers l and l+3 alternate in the ranking -> experts 50..52 of each.
     check(s.in_profile(0, 50) && s.in_profile(3, 52) && !s.in_profile(0, 53) && s.in_ram(3, 52), "best-ranked fill");
+    check(st.admission_seeded == 18 && s.in_ram(0, 53) && !s.in_profile(0, 53) && s.in_ram(3, 55),
+          "admission part seeded with the next ranks");
     bool threw = false;
     try { s.load_profile(ranked, 50); } catch (const std::logic_error&) { threw = true; }
     check(threw, "load_profile runs once");
     std::string src;
+    // Seeded in rank order with the hottest at the MRU end: 4 CPU-lane misses in class 0 evict
+    // the 4 lowest seeds ((3,55), (0,55), (3,54), (0,54)) and keep (0,53), (3,53).
+    run_batch(env, s, 0, range_ids(0, 4), {1, 1, 1, 1}, "profile-seed", &src);
+    check(s.in_ram(0, 53) && s.in_ram(3, 53) && !s.in_ram(0, 54) && !s.in_ram(3, 55), "seed order: hottest kept");
     // Admission churn: CPU-lane misses and prefetches far above the 6 admission slots.
     for (int b = 0; b < 12; ++b) {
         const int layer = b % kL;
