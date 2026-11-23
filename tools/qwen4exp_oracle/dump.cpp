@@ -201,7 +201,9 @@ static std::vector<std::pair<int, float>> top_k(const float * logits, int n_voca
 static void usage(const char * argv0) {
     fprintf(stderr,
         "usage: %s -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]... [--dump-gen]\n"
-        "          [--device none] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]\n"
+        "          [--device none|NAME [-ngl N] [-ncmoe N]] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]\n"
+        "  --device NAME: offload to that ggml device (e.g. Vulkan0) with -ngl layers; -ncmoe keeps the\n"
+        "    routed experts of the first N layers in host memory (llama.cpp's --n-cpu-moe)\n"
         "  --ub1-from: prompt positions >= POS are decoded one token per call (the -ub 1 path)\n"
         "  --filter: anchored at the start like --tensor-filter; default is the DESIGN.md 5.3 list\n", argv0);
 }
@@ -213,6 +215,8 @@ int main(int argc, char ** argv) {
     int n_gen = 8, n_threads = 6, n_ctx = 4096, n_ub = 512;
     int ub1_from = INT_MAX;   // --ub1-from: prompt positions from here on go one token per call
     bool dump_gen = false;
+    std::string device = "none";
+    int n_gpu_layers = 0, n_cpu_moe = 0;
 
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -230,11 +234,13 @@ int main(int argc, char ** argv) {
         else if (a == "-c") n_ctx = std::atoi(next());
         else if (a == "-ub") n_ub = std::atoi(next());
         else if (a == "--ub1-from") ub1_from = std::atoi(next());
-        else if (a == "--device") {
-            if (std::string(next()) != "none") { fprintf(stderr, "only --device none is supported\n"); return 2; }
-        } else { usage(argv[0]); return 2; }
+        else if (a == "--device") device = next();
+        else if (a == "-ngl") n_gpu_layers = std::atoi(next());
+        else if (a == "-ncmoe") n_cpu_moe = std::atoi(next());
+        else { usage(argv[0]); return 2; }
     }
-    if (model_path.empty() || out_dir.empty() || ids_arg.empty() || n_gen < 0 || n_ub < 1 || ub1_from < 0) {
+    if (model_path.empty() || out_dir.empty() || ids_arg.empty() || n_gen < 0 || n_ub < 1 || ub1_from < 0 ||
+        n_gpu_layers < 0 || n_cpu_moe < 0 || (device == "none" && (n_gpu_layers || n_cpu_moe))) {
         usage(argv[0]);
         return 2;
     }
@@ -262,10 +268,28 @@ int main(int argc, char ** argv) {
 
     llama_backend_init();
 
-    ggml_backend_dev_t no_devices[] = { nullptr };  // same as common's --device none
+    ggml_backend_dev_t devices[] = { nullptr, nullptr };  // { nullptr } is common's --device none
+    if (device != "none") {
+        devices[0] = ggml_backend_dev_by_name(device.c_str());
+        if (!devices[0] || ggml_backend_dev_type(devices[0]) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            fprintf(stderr, "invalid device: %s\n", device.c_str());
+            return 2;
+        }
+    }
+    // -ncmoe: common's llm_add_n_cpu_ffn_overrides (LLM_FFN_EXPS_REGEX) without linking common.
+    std::vector<std::string> moe_patterns;
+    for (int il = 0; il < n_cpu_moe; il++) {
+        moe_patterns.push_back("blk\\." + std::to_string(il) + "\\.ffn_(up|down|gate|gate_up)_(ch|)exps");
+    }
+    ggml_backend_buffer_type_t cpu_buft = ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    std::vector<llama_model_tensor_buft_override> overrides;
+    for (const auto & p : moe_patterns) overrides.push_back({p.c_str(), cpu_buft});
+    overrides.push_back({nullptr, nullptr});
+
     llama_model_params mp = llama_model_default_params();
-    mp.devices = no_devices;
-    mp.n_gpu_layers = 0;
+    mp.devices = devices;
+    mp.n_gpu_layers = n_gpu_layers;
+    mp.tensor_buft_overrides = overrides.data();
     mp.use_extra_bufts = false;  // CPU repack would copy the 188 GB of weights out of the mmap
 
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mp);
@@ -382,6 +406,8 @@ int main(int argc, char ** argv) {
         fprintf(f, "  \"n_ctx\": %d, \"n_ubatch\": %d, \"n_threads\": %d, \"n_gen\": %d, \"dump_gen\": %s,\n",
                 n_ctx, n_ub, n_threads, n_gen, dump_gen ? "true" : "false");
         if (ub1_from != INT_MAX) fprintf(f, "  \"ub1_from\": %d,\n", ub1_from);
+        fprintf(f, "  \"device\": %s, \"n_gpu_layers\": %d, \"n_cpu_moe\": %d,\n", json_str(device).c_str(), n_gpu_layers,
+                n_cpu_moe);
         fprintf(f, "  \"filters\": [");
         for (size_t i = 0; i < filter_patterns.size(); i++) fprintf(f, "%s%s", i ? ", " : "", json_str(filter_patterns[i]).c_str());
         fprintf(f, "],\n  \"wall_s\": {\"load\": %.3f, \"prompt\": %.3f, \"gen\": %.3f, \"total\": %.3f},\n",

@@ -124,19 +124,72 @@ def one(name, oracle_dir, logits, rerun, vocab, first_equal, late_margin):
     }
 
 
+def margin(top):
+    return top[0][1] - top[1][1]
+
+
+def rel_l2(a_path, b_path):
+    """rel-L2 of two raw f32 files of equal size (the prompt-pass result_output), or None."""
+    if not (os.path.exists(a_path) and os.path.exists(b_path)) or os.path.getsize(a_path) != os.path.getsize(b_path):
+        return None
+    a, b = array("f"), array("f")
+    with open(a_path, "rb") as f:
+        a.frombytes(f.read())
+    with open(b_path, "rb") as f:
+        b.frombytes(f.read())
+    num = sum((x - y) * (x - y) for x, y in zip(a, b))
+    den = sum(x * x for x in a)
+    return (num / den) ** 0.5 if den else None
+
+
 def oracle_self(specs):
-    """NAME:REF_ORACLE_DIR:OTHER_ORACLE_DIR -> how two oracle runs of one prompt agree."""
+    """NAME:REF_ORACLE_DIR:OTHER_ORACLE_DIR[:LABEL] -> how two oracle runs of one prompt agree.
+
+    Disagreements are the first differing generated token and every prompt position whose argmax
+    differs (same inputs on both sides up to there); each is scored by the ref run's top-2 margin."""
     out = []
     for spec in specs:
-        name, a, b = spec.split(":")
+        name, a, b, *label = spec.split(":")
         ta, tb = (json.load(open(os.path.join(d, "tokens.json"))) for d in (a, b))
-        oa = json.load(open(os.path.join(a, "logits_top5.json")))
+        oa, ob = (json.load(open(os.path.join(d, "logits_top5.json"))) for d in (a, b))
+        if ta["prompt_ids"] != tb["prompt_ids"]:
+            raise ValueError(f"{name}: the two runs have different prompt ids")
         P, ga, gb = len(ta["prompt_ids"]), ta["gen_ids"], tb["gen_ids"]
         k = next((i for i in range(min(len(ga), len(gb))) if ga[i] != gb[i]), None)
-        m = None if k is None else oa[P - 1 + k]["top"][0][1] - oa[P - 1 + k]["top"][1][1]
-        out.append({"prompt": name, "ref": a, "other": b, "ref_gen": ga, "other_gen": gb,
-                    "first_divergence": k, "ref_margin_there": m})
+        agreed = range(P - 1, P - 1 + (min(len(ga), len(gb)) if k is None else k))  # gen steps both took
+        flips = [{"pos": i, "ref_top2": oa[i]["top"][:2], "other_top2": ob[i]["top"][:2],
+                  "ref_margin": margin(oa[i]["top"])}
+                 for i in range(P - 1) if oa[i]["top"][0][0] != ob[i]["top"][0][0]]
+        out.append({
+            "prompt": name, "label": label[0] if label else None, "ref": a, "other": b,
+            "ref_gen": ga, "other_gen": gb,
+            "first_divergence": k,
+            "ref_margin_there": None if k is None else margin(oa[P - 1 + k]["top"]),
+            "other_margin_there": None if k is None else margin(ob[P - 1 + k]["top"]),
+            "ref_top2_there": None if k is None else oa[P - 1 + k]["top"][:2],
+            "other_top2_there": None if k is None else ob[P - 1 + k]["top"][:2],
+            # ref top-1 minus the ref logit of the token the other run chose (None: outside the ref top-5)
+            "ref_gap_to_other_choice": None if k is None else next(
+                (oa[P - 1 + k]["top"][0][1] - v for t, v in oa[P - 1 + k]["top"] if t == gb[k]), None),
+            "min_ref_margin_agreed": min((margin(oa[i]["top"]) for i in agreed), default=None),
+            "prompt_argmax_flips": flips,
+            "prompt_logits_rel_l2": rel_l2(os.path.join(a, "result_output.bin"), os.path.join(b, "result_output.bin")),
+        })
     return out
+
+
+def self_floor(entries):
+    """Largest ref margin at which two oracle runs disagreed, per label and overall (DESIGN-v2b 7.2)."""
+    by = {}
+    for e in entries:
+        ms = [e["ref_margin_there"]] if e["ref_margin_there"] is not None else []
+        ms += [f["ref_margin"] for f in e["prompt_argmax_flips"]]
+        lab = e["label"] or "unlabelled"
+        by[lab] = max([by[lab]] + ms if by.get(lab) is not None else ms, default=None)
+    vals = [v for v in by.values() if v is not None]
+    return {"rule": "largest oracle (ref) top-2 margin at a first generated-token divergence or a prompt "
+                    "argmax flip between two oracle runs of an S-set prompt",
+            "by_label": by, "value": max(vals) if vals else None}
 
 
 def main():
@@ -144,8 +197,12 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--merge", nargs="+", metavar="REPORT.json",
                     help="combine per-mode reports into --out instead of running (keys by their mode)")
-    ap.add_argument("--oracle-self", action="append", default=[], metavar="NAME:REF_DIR:OTHER_DIR",
-                    help="with --merge: record how two oracle runs of a prompt agree (e.g. -ub 512 vs -ub 1)")
+    ap.add_argument("--oracle-self", action="append", default=[], metavar="NAME:REF_DIR:OTHER_DIR[:LABEL]",
+                    help="with --merge or --update: record how two oracle runs of a prompt agree "
+                         "(e.g. -ub 512 vs -ub 1, CPU vs Vulkan)")
+    ap.add_argument("--update", metavar="MERGED.json",
+                    help="rewrite only the oracle_self_agreement and self_disagreement_floor of a merged "
+                         "report from the --oracle-self runs into --out (modes kept as they are)")
     ap.add_argument("--run", action="append", help="NAME:ORACLE_DIR:LOGITS[:RERUN_LOGITS]")
     ap.add_argument("--mode", default="", help="label of the engine mode (e.g. Q4X_ACT_Q8=1)")
     ap.add_argument("--vocab", type=int, default=248320)
@@ -154,6 +211,21 @@ def main():
     ap.add_argument("--repo", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     args = ap.parse_args()
 
+    if args.update:
+        with open(args.update) as f:
+            merged = json.load(f)
+        merged["oracle_self_agreement"] = oracle_self(args.oracle_self)
+        merged["self_disagreement_floor"] = self_floor(merged["oracle_self_agreement"])
+        with open(args.out, "w") as f:
+            json.dump(merged, f, indent=1)
+        for e in merged["oracle_self_agreement"]:
+            d = e["first_divergence"]
+            print(f"{e['prompt']} {e['label']}: first divergence {'none' if d is None else d}"
+                  + ("" if d is None else f" (ref margin {e['ref_margin_there']:.4f}, other {e['other_margin_there']:.4f})")
+                  + f", prompt argmax flips {len(e['prompt_argmax_flips'])}, prompt logits rel-L2 "
+                  + ("n/a" if e["prompt_logits_rel_l2"] is None else f"{e['prompt_logits_rel_l2']:.3e}"))
+        print(f"self-disagreement floor: {merged['self_disagreement_floor']}")
+        return 0
     if args.merge:
         modes = {}
         for path in args.merge:
@@ -165,6 +237,7 @@ def main():
                   "all_accepted": {k: v["all_accepted"] for k, v in modes.items()},
                   "oracle_self_agreement": oracle_self(args.oracle_self),
                   "modes": modes}
+        merged["self_disagreement_floor"] = self_floor(merged["oracle_self_agreement"])
         with open(args.out, "w") as f:
             json.dump(merged, f, indent=1)
         print(f"merged {list(modes)} into {args.out}; accepted: {merged['all_accepted']}")
