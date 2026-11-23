@@ -38,6 +38,8 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <optional>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -131,12 +133,17 @@ class Dumper {
 public:
     bool on = false;
     std::string dir;
+    std::optional<std::regex> filter;   // Q4X_DUMP_FILTER: keep only keys it matches
 
     static std::string make_key(const std::string& name, int layer, int occ) {
         std::string k = name;
         if (layer >= 0) k += "-" + std::to_string(layer);
         if (occ > 0) k += ".dup" + std::to_string(occ);
         return k;
+    }
+
+    bool keep(const std::string& name, int layer, int occ) const {
+        return !filter || std::regex_search(make_key(name, layer, occ), *filter);
     }
 
     DumpTensor& get(const std::string& name, int layer, int occ) {
@@ -156,7 +163,9 @@ public:
     // Appends one token's worth of a device f32 tensor (synchronizes the stream).
     void put(const std::string& name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim,
              const float* dev, cudaStream_t s) {
+        if (!keep(name, layer, occ)) return;
         DumpTensor& t = get(name, layer, occ);
+        if (t.pending && t.ne != ne) close_chunk(t);
         t.ne = ne;
         t.tok_dim = tok_dim;
         const size_t n = (size_t)(ne[0] * ne[1] * ne[2] * ne[3]);
@@ -171,7 +180,9 @@ public:
     // Host values of one token (already converted to f32).
     void put_host(const std::string& name, int layer, int occ, std::array<int64_t, 4> ne,
                   int tok_dim, const float* host) {
+        if (!keep(name, layer, occ)) return;
         DumpTensor& t = get(name, layer, occ);
+        if (t.pending && t.ne != ne) close_chunk(t);
         t.ne = ne;
         t.tok_dim = tok_dim;
         const size_t n = (size_t)(ne[0] * ne[1] * ne[2] * ne[3]);
@@ -182,6 +193,7 @@ public:
     // Replaces the chunk's snapshot of a whole-cache tensor (indexer_k).
     void snapshot(const std::string& name, int layer, std::array<int64_t, 4> ne, const float* dev,
                   cudaStream_t s) {
+        if (!keep(name, layer, 0)) return;
         DumpTensor& t = get(name, layer, 0);
         t.snapshot = true;
         t.snap_ne = ne;
@@ -199,12 +211,10 @@ public:
             if (t.snapshot) {
                 t.data.insert(t.data.end(), t.snap.begin(), t.snap.end());
                 t.chunks.push_back(t.snap_ne);
+                t.pending = 0;
             } else {
-                std::array<int64_t, 4> ne = t.ne;
-                ne[t.tok_dim] *= t.pending;
-                t.chunks.push_back(ne);
+                close_chunk(t);
             }
-            t.pending = 0;
         }
     }
 
@@ -265,6 +275,16 @@ public:
     }
 
 private:
+    // Records the pending tokens as one chunk. put() also closes a chunk when the per-token
+    // shape changes (indexer_score's pool columns grow with the position), so every chunk in
+    // the manifest has a single shape.
+    static void close_chunk(DumpTensor& t) {
+        std::array<int64_t, 4> ne = t.ne;
+        ne[t.tok_dim] *= t.pending;
+        t.chunks.push_back(ne);
+        t.pending = 0;
+    }
+
     std::vector<DumpTensor> list_;
     std::unordered_map<std::string, size_t> index_;
 };
@@ -284,38 +304,55 @@ public:
 
     // Copies floats [off, off + len) of token t's row (row_n floats per token) of <key>.bin to
     // dev. Returns false (and remembers the key) when the file is absent or too short.
+    // Rows are read from the file on demand (pread), so a long prompt's oracle dump is never
+    // held in memory; a key's file stays open until the engine ends.
     bool row(const std::string& key, int t, size_t row_n, size_t off, size_t len, float* dev,
              cudaStream_t s) {
-        auto it = cache_.find(key);
-        if (it == cache_.end()) {
-            std::vector<float> v;
-            if (FILE* f = fopen((dir + "/" + key + ".bin").c_str(), "rb")) {
-                fseek(f, 0, SEEK_END);
-                const long sz = ftell(f);
-                fseek(f, 0, SEEK_SET);
-                v.resize(sz > 0 ? (size_t)sz / sizeof(float) : 0);
-                if (!v.empty() && fread(v.data(), sizeof(float), v.size(), f) != v.size()) v.clear();
-                fclose(f);
+        auto it = files_.find(key);
+        if (it == files_.end()) {
+            OracleFile of;
+            of.fd = open((dir + "/" + key + ".bin").c_str(), O_RDONLY | O_CLOEXEC);
+            if (of.fd >= 0) {
+                const off_t sz = lseek(of.fd, 0, SEEK_END);
+                of.n = sz > 0 ? (size_t)sz / sizeof(float) : 0;
             }
-            it = cache_.emplace(key, std::move(v)).first;
+            it = files_.emplace(key, of).first;
         }
-        const std::vector<float>& v = it->second;
-        if ((size_t)(t + 1) * row_n > v.size() || off + len > row_n) {
+        const OracleFile& of = it->second;
+        const size_t bytes = len * sizeof(float);
+        const off_t pos = (off_t)(((size_t)t * row_n + off) * sizeof(float));
+        bool ok = of.fd >= 0 && (size_t)(t + 1) * row_n <= of.n && off + len <= row_n;
+        if (ok) {
+            buf_.resize(len);
+            ok = pread(of.fd, buf_.data(), bytes, pos) == (ssize_t)bytes;
+        }
+        if (!ok) {
             if (missing_.insert(key).second)
                 fprintf(stderr, "qwen4exp: Q4X_FORCE: no oracle row for %s (token %d), not forced\n",
                         key.c_str(), t);
             return false;
         }
-        ck(cudaMemcpyAsync(dev, v.data() + (size_t)t * row_n + off, len * sizeof(float),
-                           cudaMemcpyHostToDevice, s),
-           "force H2D");
+        ck(cudaMemcpyAsync(dev, buf_.data(), bytes, cudaMemcpyHostToDevice, s), "force H2D");
         ck(cudaStreamSynchronize(s), "force sync");
         forced++;
         return true;
     }
 
+    Forcer() = default;
+    Forcer(const Forcer&) = delete;
+    Forcer& operator=(const Forcer&) = delete;
+    ~Forcer() {
+        for (auto& kv : files_)
+            if (kv.second.fd >= 0) close(kv.second.fd);
+    }
+
 private:
-    std::unordered_map<std::string, std::vector<float>> cache_;
+    struct OracleFile {
+        int fd = -1;
+        size_t n = 0;   // floats in the file
+    };
+    std::unordered_map<std::string, OracleFile> files_;
+    std::vector<float> buf_;
     std::set<std::string> missing_;
 };
 
@@ -338,6 +375,7 @@ void EngineOptions::from_env() {
     device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
+    if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
 }
@@ -952,6 +990,13 @@ struct Engine::Impl {
 
         dumper.on = !opt.dump_dir.empty();
         dumper.dir = opt.dump_dir;
+        if (!opt.dump_filter.empty()) {
+            try {
+                dumper.filter.emplace(opt.dump_filter);
+            } catch (const std::regex_error& e) {
+                throw std::runtime_error("qwen4exp: bad Q4X_DUMP_FILTER regex: " + std::string(e.what()));
+            }
+        }
         forcer.on = dumper.on && !opt.force_dir.empty();
         forcer.dir = opt.force_dir;
         if (!opt.force_dir.empty() && !dumper.on)

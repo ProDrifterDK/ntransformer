@@ -126,7 +126,7 @@ so each tensor checks one op); "free-running" means no forcing (`--free`).
 | Router top-10 set, free-running | diagnostic | misses only where p10 - p11 < 1e-3 |
 | `l_last`, logits, forced inputs | `l_last` rel-L2 <= 1e-2 (layer 0) to 5e-2 (layer 47), cos >= 0.999; logits argmax equal, rel-L2 <= 5e-2 | `l_last` rel-L2 <= 1e-3, cos >= 0.999; logits argmax equal, rel-L2 <= 5e-3 |
 | `l_last`, logits, free-running | diagnostic | `l_last-47` and logits rel-L2 <= 1.25x the oracle's own `-ub 512` vs `-ub 1` drift (S1: 8.080e-2 / 6.058e-2; `--self-drift` takes it from a compare report of two oracle runs) |
-| QSA top-512 pool set (positions >= 2051, from `indexer_score`) | reported | forced inputs: a differing set only where the oracle's 512th-513th score gap is <= 2x the row's max-abs score difference; free-running: reported |
+| QSA top-512 pool set (positions >= 2051, from `indexer_score`) | reported | forced inputs: a differing set only where every pool that switched sides scores (in the oracle) within 1e-5 x max\|ref\| of the oracle's 512th-513th boundary; free-running: reported |
 | S-set tokens (`tools/qwen4exp_parity.py`) | — | prompt argmax equal at every position; a first divergence only at a step whose oracle margin is below the oracle's self-disagreement floor (0.610 today: the largest margin at which two oracle runs disagreed on the S set) |
 
 - Free-running, the per-op rows (elementwise, GEMV, GDN) do not apply: their inputs already

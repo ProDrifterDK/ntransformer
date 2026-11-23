@@ -29,10 +29,10 @@ Special cases:
   chunk come from result_output, else from the indexer_score rows of the same dump.
 - QSA selection: for every indexer_score row with more visible pools than the indexer's
   top_k / kpool (512, positions >= 2051), the top-512 pool sets of REF and TEST are compared
-  (ties rank the lower pool first). A differing set fails only where REF's gap between its
-  512th and 513th score exceeds 2x the row's max-abs score difference (a real ranking
-  change, not a near-tie the scores' own noise can flip); in the default column and with
-  --free the selection is reported only.
+  (ties rank the lower pool first). A differing set is a near tie, and passes, only when
+  every pool that switched sides has a REF score within 1e-5 x the row's max|ref| (the
+  elementwise tolerance) of REF's 512th..513th score boundary; in the default column and
+  with --free the selection is reported only.
 - Equal infinities at the same index (masked scores) count as equal, not as non-finite.
 - Router top-10 sets (ffn_moe_topk / ffn_moe_argsort): default column, a (token, layer)
   mismatch is allowed only where the reference's p10 - p11 < 1e-3 (p from ffn_moe_probs of
@@ -227,11 +227,15 @@ def qsa_check(ctx, re, r, te, t, res, fails):
         if sa == sb:
             same += 1
             continue
-        gap = a[ra[QSA_TOP_POOLS - 1]] - a[ra[QSA_TOP_POOLS]]
-        row_max_abs = max(abs(x - y) for x, y in zip(a, b))
-        mism.append({"pos": pos, "gap_512_513": gap, "row_max_abs": row_max_abs,
+        # REF's selection boundary: its 512th and 513th scores. A pool that switched sides is a
+        # near tie when its REF score lies within the elementwise tolerance of that boundary.
+        s512, s513 = a[ra[QSA_TOP_POOLS - 1]], a[ra[QSA_TOP_POOLS]]
+        tol = 1e-5 * max(abs(x) for x in a)
+        switched = (sa - sb) | (sb - sa)
+        dist = max(max(s513 - a[j], a[j] - s512, 0.0) for j in switched)
+        mism.append({"pos": pos, "gap_512_513": s512 - s513, "max_dist_from_boundary": dist, "tol": tol,
                      "ref_only": sorted(sa - sb), "test_only": sorted(sb - sa)})
-    hard = [m for m in mism if m["gap_512_513"] > 2 * m["row_max_abs"]]
+    hard = [m for m in mism if m["max_dist_from_boundary"] > m["tol"]]
     res["qsa"] = {"rows": rows, "same": same, "first_pos": rr[0][0] if rr else None,
                   "mismatches": mism, "outside_near_tie": len(hard)}
     if ctx.act_q8 and not ctx.free and hard:
