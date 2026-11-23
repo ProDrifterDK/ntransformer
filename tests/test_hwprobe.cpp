@@ -269,12 +269,18 @@ static void check_live(const ProbeOptions& base, bool boxa, const std::string& o
         }
     }
     if (boxa) {
-        double best = 0.0;
-        for (const auto& r : p.nvme) best = std::max(best, r.gbps);
-        std::printf("Box A acceptance: H2D %.2f vs 14.5 GB/s (%+.1f %%), best SSD row %.2f vs 3.34 GB/s (%+.1f %%)\n", p.h2d,
-                    (p.h2d / 14.5 - 1) * 100, best, (best / 3.34 - 1) * 100);
+        // 3.34 GB/s is the Phase 1 bench on real 1,740,800 B slices, the plateau from 2 threads up
+        // (its 4 MiB control read 3.82-3.84), so it is compared with the 1.74 MB rows at QD > 1.
+        double slice = 0.0, best = 0.0;
+        for (const auto& r : p.nvme) {
+            best = std::max(best, r.gbps);
+            if (r.bytes == 1740800 && r.qd > 1) slice = std::max(slice, r.gbps);
+        }
+        std::printf("Box A acceptance: H2D %.2f vs 14.5 GB/s (%+.1f %%), 1.74 MB SSD rows QD>1 %.2f vs 3.34 GB/s (%+.1f %%); "
+                    "best row %.2f vs the 4 MiB control 3.83\n",
+                    p.h2d, (p.h2d / 14.5 - 1) * 100, slice, (slice / 3.34 - 1) * 100, best);
         CHECK(within(p.h2d, 14.5, 0.15));
-        CHECK(within(best, 3.34, 0.15));
+        CHECK(within(slice, 3.34, 0.15));
     }
 }
 
