@@ -1,0 +1,263 @@
+# QWEN4EXP MTP head: producing and checking the draft-block GGUF
+
+Row D-MTP of DESIGN-v2b (section 5), under binding upstream decisions 3, 4 and 11
+(`launch-v2/DECISIONS-upstream-2026-11-22.md`). The engine loads an MTP head GGUF when one is
+given (`Q4X_MTP_HEAD`, CLI `--mtp-head`); producing that GGUF is a **procedure outside this
+repository** (decision 3: no checkpoint-fetching code or artifacts in the repo), and the layout is
+Strata's `qwen4exp-mtp` layout (decision 11) — not llama.cpp's `blk.48.*` layout, which comes from
+the original implementation for single-block models without experts. No tool produces a
+`blk.48.*` qwen4exp MTP file today: llama.cpp's qwen4exp converter drops the head entirely
+(`supports_mtp_export = False`, per Strata's `mtp_pack.py` header). The engine side (loader, draft
+loop, verify windows) is task Q7c; this page is the contract it implements against and the whole of
+what the repo holds for head production.
+
+Everything below was measured on this box (Box A) on 2026-11-22/23 by reading the artifacts on
+disk: `~/.hermes/workspaces/strata-data/mtp/` and `~/.hermes/workspaces/strata-data/RESULTS.md`
+(preparation table, "Exact commands"), the Strata checkout, and the pack's own header. Nothing was
+downloaded for this page and nothing in the repo fetches the head.
+
+## 1. Tools and pins
+
+| Item | Value |
+|---|---|
+| Tool source | Strata checkout `~/.hermes/vendor/strata` (read-only), commit `c6f6427d9de9016fd92d13e29740f65625261df7` (release 0.2.19, engine 0.1.65) |
+| Tool licence | MIT, `Copyright (c) 2026 Niko1221 and the Strata contributors` (`LICENSE` in the checkout) |
+| Checkpoint | Hugging Face `Qwen/Qwen3.8-Flash-Next`, BF16, 360 GB in 131 safetensors shards |
+| Pinned checkpoint revision | `de4b8e4d43b917e7706784d8bb445c9af86a3540` (the `sha` from the model API; hard-coded in `mtp_fetch.py` as `PINNED_REVISION`) |
+| MTP block in the checkpoint | 31 `mtp.*` tensors scattered over 28 shards, 5,214,301,696 bytes (5.21 GB) |
+| Tools used | `terminal/tools/mtp_fetch.py` (inventory / fetch / verify), `terminal/tools/mtp_pack.py` |
+
+`mtp_fetch.py` never downloads the checkpoint: safetensors shards carry a JSON header
+(name -> dtype, shape, byte range) at the front, so it reads shard headers plus only the byte
+ranges of the `mtp.*` tensors, with HTTP range requests. Every range read must answer 206 with
+the exact `Content-Range` asked for (a mirror that ignores `Range` answers 200 with the whole
+shard, which neither a size nor a hash check would catch; `mtp_fetch.py` refuses it), every
+fetched tensor is checked against the pinned revision's SHA-256, and `fetch` is resumable — a
+tensor is kept only if it hashes to the pinned value. `HF_ENDPOINT` selects a mirror (the SHA-256
+checks still apply); `STRATA_MTP_REVISION` names another revision to fetch; the pinned revision
+itself is never silently replaced (`STRATA_ALLOW_UNPINNED=1` is the explicit opt-out if the pin
+ever 404s).
+
+`mtp_pack.py` packs the 31 fetched tensors into one GGUF: dense tensors (attention, indexer,
+hyper-connections, shared expert, router, fc/norms) stay BF16, 1-D norms are widened to F32, and
+the two routed-expert tensors are quantized to `--experts {q2_0,q4_0,q8_0}` keeping the
+checkpoint's fused layout, quantized along the input axis, streamed one expert at a time (the
+fused gate/up tensor alone would be 6.7 GB as float32 and is never materialized whole). It writes
+a per-tensor report next to the output (`<out>.report.json`).
+
+`mtp_rt.py` (+ `terminal/data/draft_vocab.bin`) builds Strata's **own** drafter runtime
+(`experts.bin`, `dense.bin`, a draft vocab subset). ntransformer does not need it: the engine reads
+the GGUF directly. It is listed here only because the Box A procedure ran it for Strata's
+baseline.
+
+## 2. The procedure, as run on this box (2026-11-22/23)
+
+CPU-only, no GPU involved. Each step ran under
+`systemd-run --user --scope -q -p MemoryHigh=9G -p MemoryMax=11G -p MemorySwapMax=0 -- nice -n 10
+ionice -c 3` from a Strata checkout; `--out mtp` is a directory of your choice (Box A:
+`~/.hermes/workspaces/strata-data/mtp`).
+
+```
+/usr/bin/python3 -B terminal/tools/mtp_fetch.py inventory --out mtp   # shard headers only (KBs per shard)
+/usr/bin/python3 -B terminal/tools/mtp_fetch.py fetch --out mtp      # the 31 tensors, resumable; 5.21 GB
+/usr/bin/python3 -B terminal/tools/mtp_fetch.py verify --out mtp     # re-hashes all tensors; exit 3 if any bad
+/usr/bin/python3 -B terminal/tools/mtp_pack.py --src mtp --experts q2_0 --out mtp/mtp-q2_0.gguf
+# Strata's own drafter only (not needed by ntransformer):
+/usr/bin/python3 -B terminal/tools/mtp_rt.py --gguf mtp/mtp-q2_0.gguf --out mtp/rt
+cp terminal/data/draft_vocab.bin mtp/rt/
+```
+
+What each step leaves behind (Box A sizes, `ls`/`du` of the directory):
+
+| Artifact | Content | Size |
+|---|---|---|
+| `mtp-inventory.json` / `.md` | shard map of the 31 tensors at the pinned revision (`repo` = the pinned URL, `total_bytes` 5,214,301,696) | 7.5 KB / 2.4 KB |
+| `tensors/` | 31 raw BF16 tensor files + `mtp-manifest.json` (dtype, shape, source shard, byte range, SHA-256 per tensor) | 4.9 GiB on disk |
+| `mtp-q2_0.gguf` | the pack | 889,017,216 B (889 MB) |
+| `mtp-q2_0.gguf.report.json` | per-tensor format/bytes; for the experts also the relative RMS error of the first 8 experts | 3.6 KB |
+| `rt/` (Strata only) | `experts.bin` 707,788,800 B, `dense.bin` 116,099,072 B, `draft_vocab.bin` 425,196 B | 0.8 GB |
+
+`verify` prints only bad tensors, so its pass record on Box A is the empty `mtp_verify.log` plus
+the run continuing; re-running it on 2026-11-23 gave rc=0, silent (all 31 SHA-256s match the
+pinned revision). Disk cost of the whole procedure: about 6.1 GB without `rt/`, 6.9 GB with it.
+Box A timings (file mtimes): fetch 02:15-02:17 (CDN waits visible in `mtp_fetch.log`), pack
+02:17-02:19 — the two expert tensors dominate it (38.5 s down, 74.6 s gate/up in the report).
+
+## 3. The pack: sizes and hashes (Box A, q2_0)
+
+| Quantity | Value |
+|---|---|
+| File size | 889,017,216 B (889 MB decimal, 848 MiB); tensor data 889,014,272 B, ending exactly at EOF |
+| sha256 (file) | `a22206a4d74eafbf31063a84610292535fb3b49af9a339963817fd04aed81e4d` |
+| Routed experts (Q2_0) | 707,788,800 B (0.71 GB): `gate_up_proj` 471,859,200 + `down_proj` 235,929,600 |
+| Dense BF16 + F32 norms | about 0.18 GB |
+| Quantizer | q2_0, 64-element blocks, per-block MSE scale search over the grid {-1, 0, 1, 2} x d (not ggml reference rounding; the ggml reference sets d = max|w| and never uses +2) |
+| Reconstruction error (sanity only, first 8 experts per tensor) | relative RMS 0.429 (gate/up), 0.424 (down) — draft acceptance is what decided the format, not this number |
+| Alternative arms | `--experts q4_0` ~1.42 GB, `q8_0` ~2.67 GB (Strata kept for acceptance comparison; the engine's contract is q2_0) |
+
+## 4. The GGUF contract the engine checks (Q7c)
+
+GGUF v3, alignment 32, 5 metadata keys, 31 tensors — 20 BF16, 9 F32, 2 Q2_0. Names, `ne` (ggml
+order, innermost dimension first, in elements) and byte counts exactly as in the Box A header:
+
+| Metadata key | Value |
+|---|---|
+| `general.architecture` | `qwen4exp-mtp` (anything else is refused) |
+| `strata.mtp.source` | `Qwen/Qwen3.8-Flash-Next BF16 checkpoint, mtp.* tensors` |
+| `strata.mtp.source_sha256` | `4ef372235caf4a756be32c0c62856c251d24df3d785a0c7a9e8c7181e27a6e8c` — sha256 of `json.dumps({name: sha256}, sort_keys=True)` over the fetch manifest; recomputed from the on-disk `mtp-manifest.json` it matches, so it ties the pack to the exact pinned-revision tensors |
+| `strata.mtp.expert_format` | `q2_0` |
+| `strata.mtp.expert_quantizer` | `per-block MSE scale search` |
+
+| Tensor | Type | ne | Bytes |
+|---|---|---|---:|
+| `mtp.fc_embedding.weight` | BF16 | [2560, 2560] | 13,107,200 |
+| `mtp.fc_hidden.weight` | BF16 | [2560, 2560] | 13,107,200 |
+| `mtp.hyper_connection_mixer.hc_norm.weight` | F32 | [10240] | 40,960 |
+| `mtp.hyper_connection_mixer.input_mix_weight_down.weight` | BF16 | [10240, 320] | 6,553,600 |
+| `mtp.hyper_connection_mixer.input_mix_weight_up.weight` | BF16 | [320, 10240] | 6,553,600 |
+| `mtp.layers.0.attn_hyper_connection.block_inject_weight.weight` | BF16 | [10240, 4] | 81,920 |
+| `mtp.layers.0.attn_hyper_connection.hc_norm.weight` | F32 | [10240] | 40,960 |
+| `mtp.layers.0.attn_hyper_connection.input_mix_weight_down.weight` | BF16 | [10240, 320] | 6,553,600 |
+| `mtp.layers.0.attn_hyper_connection.input_mix_weight_up.weight` | BF16 | [320, 10240] | 6,553,600 |
+| `mtp.layers.0.mlp.experts.down_proj` | **Q2_0 (type 42)** | [640, 2560, 512] | 235,929,600 |
+| `mtp.layers.0.mlp.experts.gate_up_proj` | **Q2_0 (type 42)** | [2560, 1280, 512] | 471,859,200 |
+| `mtp.layers.0.mlp.gate.weight` | BF16 | [2560, 512] | 2,621,440 |
+| `mtp.layers.0.mlp.shared_expert.down_proj.weight` | BF16 | [640, 2560] | 3,276,800 |
+| `mtp.layers.0.mlp.shared_expert.gate_proj.weight` | BF16 | [2560, 640] | 3,276,800 |
+| `mtp.layers.0.mlp.shared_expert.up_proj.weight` | BF16 | [2560, 640] | 3,276,800 |
+| `mtp.layers.0.mlp.shared_expert_gate.weight` | BF16 | [2560, 1] | 5,120 |
+| `mtp.layers.0.mlp_hyper_connection.block_inject_weight.weight` | BF16 | [10240, 4] | 81,920 |
+| `mtp.layers.0.mlp_hyper_connection.hc_norm.weight` | F32 | [10240] | 40,960 |
+| `mtp.layers.0.mlp_hyper_connection.input_mix_weight_down.weight` | BF16 | [10240, 320] | 6,553,600 |
+| `mtp.layers.0.mlp_hyper_connection.input_mix_weight_up.weight` | BF16 | [320, 10240] | 6,553,600 |
+| `mtp.layers.0.self_attn.indexer.index_qk_proj.weight` | BF16 | [2560, 640] | 3,276,800 |
+| `mtp.layers.0.self_attn.indexer.k_layernorm.weight` | F32 | [128] | 512 |
+| `mtp.layers.0.self_attn.indexer.q_layernorm.weight` | F32 | [128] | 512 |
+| `mtp.layers.0.self_attn.k_norm.weight` | F32 | [256] | 1,024 |
+| `mtp.layers.0.self_attn.k_proj.weight` | BF16 | [2560, 512] | 2,621,440 |
+| `mtp.layers.0.self_attn.o_proj.weight` | BF16 | [6144, 2560] | 31,457,280 |
+| `mtp.layers.0.self_attn.q_norm.weight` | F32 | [256] | 1,024 |
+| `mtp.layers.0.self_attn.q_proj.weight` | BF16 | [2560, 12288] | 62,914,560 |
+| `mtp.layers.0.self_attn.v_proj.weight` | BF16 | [2560, 512] | 2,621,440 |
+| `mtp.pre_fc_norm_embedding.weight` | F32 | [2560] | 10,240 |
+| `mtp.pre_fc_norm_hidden.weight` | F32 | [10240] | 40,960 |
+
+Notes the loader relies on:
+
+- **Type 42 is Q2_0 in Strata's GGUF numbering** (`strata_gguf.py:74`), the GSQ-RCO routed-expert
+  encoding; `gguf-py` has no member for it (as of 0.19), which is why stock GGUF tooling refuses
+  these files. The engine reads it with its existing type-42 parser (Q1). Block geometry: 64
+  elements -> 18 bytes, so a tensor's bytes = elements / 64 * 18.
+- **`ne` is in elements and ggml order** (innermost first). The checkpoint/manifest shapes are the
+  reverse: `gate_up_proj` is `[512, 1280, 2560]` in HF order (512 experts, rows, input). One
+  expert is [2560, 1280] fused gate+up (2 x 640 rows) plus [640, 2560] down, matching the main
+  model's expert geometry.
+- **Fused experts**: 2 tensors, not 3 — gate and up share one tensor, unlike the main model's
+  separate `ffn_gate_exps` / `ffn_up_exps`.
+- **The head carries no embedding and no LM head**: drafts reuse the main model's. The MTP
+  experts (0.71 GB) live in their own VRAM slots.
+
+Compatibility with the model (DESIGN-v2b 5: the loader refuses a head whose `n_embd`, `n_expert`
+or vocabulary differ from the model). Both supported files carry identical hparams (read from
+their GGUF headers): `embedding_length` 2560, `expert_count` 512, `expert_used_count` 10,
+`expert_feed_forward_length` 640, `block_count` 48, vocab 248,320, `hyper_connection.count` 4
+(hidden 4 x 2560 = 10,240 — exactly the HC tensor widths above). The head matches both.
+
+Runtime parameters (DESIGN-v2b 8): `Q4X_MTP_HEAD` (CLI `--mtp-head`); default none, MTP off and
+nothing allocated. `Q4X_MTP_DEPTH` (planner chooses, at most 3), `Q4X_MTP_MIN_P` (default 0.5).
+
+## 5. Licences
+
+- The tools are Strata's, MIT (`Copyright (c) 2026 Niko1221 and the Strata contributors`). This
+  page documents their use; no part of them is vendored here.
+- The fetched tensors and the packed GGUF are **weights of `Qwen/Qwen3.8-Flash-Next`**, under that
+  repository's licence (the Qwen licence), entirely separate from ntransformer and its MIT
+  licence. Do not redistribute the pack without checking that licence.
+- Nothing checkpoint-derived enters this repository (decision 3). The engine only ever *reads* a
+  head file the user produced and keeps it outside the repo.
+
+## 6. Check commands
+
+Integrity of a copy (Box A digest):
+
+```
+sha256sum mtp-q2_0.gguf
+# a22206a4d74eafbf31063a84610292535fb3b49af9a339963817fd04aed81e4d  mtp-q2_0.gguf
+```
+
+Fetched tensors (prints only bad ones; exit 3 if any):
+
+```
+/usr/bin/python3 -B <strata>/terminal/tools/mtp_fetch.py verify --out mtp
+```
+
+Header contract, read-only (header only, tensor data never read; handles type 42). Asserts the
+architecture, the KV set, 31 tensors with the 20/9/2 type split, the two expert tensors' exact
+`ne` and byte counts, per-tensor block geometry, and that the tensor data ends exactly at EOF:
+
+```
+/usr/bin/python3 - <<'PY'
+import pathlib, sys
+sys.path.insert(0, "<strata>/terminal/tools")     # Strata checkout (MIT), read-only
+from gguf_reader import GGUFFile
+g = GGUFFile(pathlib.Path("mtp-q2_0.gguf"))
+assert g.version == 3
+assert g.metadata["general.architecture"] == "qwen4exp-mtp"
+assert g.metadata["strata.mtp.expert_format"] == "q2_0"
+assert g.metadata["strata.mtp.expert_quantizer"] == "per-block MSE scale search"
+assert len(g.tensors) == 31
+assert g.by_type() == {"BF16": 20, "F32": 9, "Q2_0": 2}
+exp = {"mtp.layers.0.mlp.experts.gate_up_proj": ([2560, 1280, 512], 471859200),
+       "mtp.layers.0.mlp.experts.down_proj":   ([640, 2560, 512],  235929600)}
+for t in g.tensors:
+    b = t.expected_bytes()
+    assert b is not None, t.name                       # block geometry known for the type
+    assert g.data_start + t.offset + b <= g._size, t.name
+    if t.name in exp:
+        ne, want = exp[t.name]
+        assert t.shape == ne and b == want, t.name
+assert max(g.data_start + t.offset + t.expected_bytes() for t in g.tensors) == g._size
+print("mtp head contract OK")
+PY
+```
+
+All three were run on the Box A pack on 2026-11-23 and passed (the header check also refuses a
+mutated header: flipping one byte of `general.architecture` fails the first assert).
+
+Engine-side check (DESIGN-v2b 5; arrives with the Q7c head loader):
+
+```
+./build/ntransformer -m <model.gguf> --inspect --mtp-head mtp-q2_0.gguf
+```
+
+`--inspect` exists today for the model's hparams and tensor inventory; the `--mtp-head` form
+prints the head's names, shapes and types against section 4 and refuses a mismatch, naming the
+tensor (a head whose `n_embd`, `n_expert` or vocabulary differ from the model is refused with a
+clear error, not loaded).
+
+## 7. What to expect from this head (Q7c acceptance)
+
+The head is produced from the **original** checkpoint. Both supported quantizations therefore use
+a head whose dense weights differ (slightly for ISTA IQ2_XS, more for the huihui-abliterated
+Q8_0 fine-tune):
+
+- Acceptance measured by Strata with this exact head on Box A (drafts accepted / offered, greedy,
+  128 tokens): IQ2_XS 0.805 / 0.921 / 0.656 (S1 / S2 / P512); Q8_0 0.646 / 0.895 / 0.732.
+- The engine's MTP block check (Q7c) is acceptance-based, not oracle-based (llama.cpp has no MTP
+  for this model to compare bits with): within +/-0.05 of Strata's 0.805 / 0.921 / 0.656 on the
+  same prompts and head, plus a forced-wrong-draft test. A wrong MTP block cannot change committed
+  output (verify guarantees it); it only lowers acceptance.
+- Exactness (decision 4): in single-lane modes (parity-gpu, parity-cpu) greedy with MTP is
+  token-identical to greedy without; in default mixed mode it is repeatable (I7) and any
+  difference from plain greedy is reported with its first step and the margin there.
+- On Q8_0, MTP **loses** speed on this box (Strata: S1 decode 1.92 -> 1.50 tok/s; a 4-token verify
+  window routes more distinct experts and the extra misses come from the NVMe). The planner keeps
+  MTP off there; MTP is a Box B / RAM-resident lever (DESIGN-v2b 1.5, L5).
+
+## 8. Where the Box A artifacts live (read-only, outside the repo)
+
+`~/.hermes/workspaces/strata-data/mtp/`: `mtp-inventory.{json,md}`, `mtp-manifest.json`,
+`tensors/` (31 raw BF16 tensors, 4.9 GiB), `mtp-q2_0.gguf` + `.report.json`, `rt/` (Strata's own
+drafter, not used by ntransformer). Logs: `strata-data/logs/mtp_{fetch,inventory,verify,pack,rt}.log`.
+The Strata checkout pin and the checkpoint pin are in section 1; re-fetching reproduces the same
+tensors bit for bit (SHA-256 per tensor against the pinned revision).
