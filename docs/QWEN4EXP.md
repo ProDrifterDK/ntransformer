@@ -147,3 +147,70 @@ qwen4exp_dump -m <model> --ids "$(cat $D/prompt/prompt.ids | tr -d '[] ')" \
     --out $D/dump --n-gen 0 --device none -t 6 -ub 512 \
     --filter '(ffn_moe_topk|ffn_moe_weights_norm)(-[0-9]+)?$'
 ```
+
+## Runtime parameters: miss split (DESIGN-v2b 4.3, 4.4, 8)
+
+A miss is a routed expert of a layer that is not in VRAM: it sits in the pinned RAM arena or on
+the SSD. Each miss is computed either on the GPU (uploaded over PCIe into a slot, the PCIe lane)
+or by the CPU pool in place (the CPU lane). The upstream author's round-2 decision 9 makes the
+lane a runtime toggle with three modes. The rule and its parser are `src/moe/miss_split.h`
+(task S7). The test is `tests/test_moe_split.cpp`. The Phase 3B consumer reads the variables.
+
+In the terms of DESIGN-v2b section 8. "Exact" means no approximation and repeatable (I7):
+
+| Variable | Values | Default (exact) | Breaks I7? |
+|---|---|---|---|
+| `Q4X_MISS_SPLIT` | `cpu`, `gpu`, `hybrid` | `hybrid` | no |
+| `Q4X_MISS_SHARE` | `fixed`, `auto`, `<0..1>` (used by `hybrid` only) | `fixed` (probe share) | `auto` does |
+
+- `cpu`: every miss is computed by the CPU pool, from the arena or from the read buffer once an
+  SSD read lands. Nothing is uploaded for misses.
+- `gpu`: every miss is uploaded and computed on the GPU. This is the Phase 2 behaviour.
+- `hybrid`: the misses of a layer are ordered by (window routing count desc, expert id asc), and
+  the leading `(n * round(256 share)) >> 8` go over PCIe. The rest go to the CPU. The share is
+  chosen by `Q4X_MISS_SHARE`:
+  - `fixed` (the default): `link / (link + k(R) R)`, rounded to 0.05 and kept in [0.10, 0.95].
+    This is Strata's rule (`pcie_share_rule.hpp`, MIT). `link` is the probe's pinned H2D rate.
+    `R` is the probe's CPU rate for the layer's expert type pair. `k` is 1.85 at R >= 30 GB/s,
+    0.8 at R <= 12, and linear between. The inputs come from the hardware probe cache
+    (`~/.cache/ntransformer/hwprobe.json`, `src/platform/hw_probe.h`). The share does not change
+    during a run or between runs until the probe is re-run. Without a measured R, everything
+    goes over PCIe.
+  - `auto`: the same start, refined online from the pool's measured time per missed expert. It
+    is Strata's PcieAuto: readings after 48, 96 and 96 windows, at least 300 jobs per reading, at
+    most 3 updates, and a move only when the share changes by a 0.05 step. An SSD-landed miss
+    may also switch to the lane projected to finish first. The bits then depend on timing, so
+    this mode is opt-in.
+  - `<0..1>`: that share, fixed.
+
+Rules:
+- The lane comes from the stable order, whatever tier holds the expert (I7 rule 1). RAM-vs-SSD
+  membership, I/O completion order and thread timing never change it in `cpu`, `gpu`,
+  `hybrid fixed` or `hybrid <x>`. Only `hybrid auto` is not repeatable. `--plan` and the stats
+  line print the mode name: `cpu`, `gpu`, `hybrid fixed`, `hybrid auto` or `hybrid given`.
+- All three modes are exact in the precision sense: no approximation. The CPU lane uses the
+  exact CPU tier (S2, bit-equal to the llama.cpp CPU oracle). The GPU lane uses the expert
+  kernels (S4). The modes round differently, so their outputs differ by GEMV-level noise. Each
+  mode is repeatable on its own. For parity, the v2b 4.5 modes map to `Q4X_ACT_Q8=1` with:
+  `parity-cpu` = `cpu`, `parity-gpu` = `gpu`, and `mixed-fixed` = `hybrid fixed`.
+- An unknown value in either variable is refused. The engine does not guess a mode or a share.
+  `Q4X_MISS_SHARE` is checked even when `cpu` or `gpu` ignores it. The v2b-only
+  `Q4X_MISS_SPLIT=fixed|auto|<0..1>` spellings are refused. They are now `Q4X_MISS_SHARE`
+  values under `hybrid`.
+
+Fixed shares on the RX 9070 XT box with the probe of 2026-11-23. The artifact
+`docs/benchmarks/hwprobe-9070xt-2026-11-23.json` gives H2D 14.44 GB/s and a Q8_0 CPU rate of
+54.5 GB/s. Six probe runs on the model drive that day gave H2D 14.42-14.44 GB/s and Q8_0
+49.1-55.8 GB/s:
+
+| Expert pair | R (GB/s) | k | `hybrid fixed` share | Strata PcieAuto converged to |
+|---|---|---|---|---|
+| Q8_0 x Q8_0 | 49.1-55.8, measured; 54.5 in the artifact | 1.85 | 0.15 (0.10 at R >= 54.6) | 0.15 |
+| IQ2_S / IQ2_XXS / IQ1_M x Q2_0 | 19.55, Strata's Box A pool rate until S2/S5 measure it | 1.24 | 0.35 | 0.35-0.45 |
+
+The Q8_0 share sits next to a rounding edge. The raw share is 0.125 at R = 7 x link / 1.85,
+which is 54.6 GB/s at this link. One of the six runs (55.8 GB/s) rounds down to 0.10. Within a
+cached probe the share is fixed. Re-running the probe (`force`, or a new probe key) can move it
+by one 0.05 step on this box, and therefore change the bits. When comparing runs, record the
+probe artifact alongside the outputs. Pin the share with `Q4X_MISS_SHARE=0.15` when two
+machines or two probe runs must match.
