@@ -1,0 +1,157 @@
+# P2 L set, per-op compare on the 12 QSA layers, Q4X_FORCE + Q4X_ACT_Q8=1 (qwen4exp_compare.py --act-q8 --rechunk --allow-missing)
+
+## reference layers part 0
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_k_raw-3                  gemv         9.075e-08  1.000000000  1.431e-06  5.618e+00  ok
+Qcur-3                           elementwise  4.750e-08  1.000000000  2.861e-06  1.169e+01  ok
+Vcur-3                           gemv         0.000e+00  1.000000000  0.000e+00  7.853e+00  ok
+Vcur-3.dup1                      gemv         0.000e+00  1.000000000  0.000e+00  7.853e+00  ok
+Kcur-3                           gemv         0.000e+00  1.000000000  0.000e+00  5.742e+00  ok
+Kcur-3.dup1                      elementwise  4.574e-08  1.000000000  1.431e-06  6.299e+00  ok
+indexer_q-3                      elementwise  9.872e-08  1.000000000  1.431e-06  5.321e+00  ok
+indexer_score-3                  elementwise  9.832e-07  1.000000000  3.605e-04  1.344e+01  FAIL max_abs 3.605e-04 > 1.344e-04
+attn_pregate-3                   elementwise  6.446e-07  1.000000000  8.583e-06  6.574e+00  ok
+attn_gated-3                     elementwise  6.336e-07  1.000000000  3.457e-06  5.794e+00  ok
+attn_output-3                    gemv         0.000e+00  1.000000000  0.000e+00  1.123e+00  ok
+indexer_k_raw-19                 gemv         9.588e-08  1.000000000  2.384e-06  9.125e+00  ok
+Qcur-19                          elementwise  4.598e-08  1.000000000  1.907e-06  9.086e+00  ok
+Vcur-19                          gemv         0.000e+00  1.000000000  0.000e+00  2.008e+01  ok
+Vcur-19.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  2.008e+01  ok
+Kcur-19                          gemv         0.000e+00  1.000000000  0.000e+00  5.730e+00  ok
+Kcur-19.dup1                     elementwise  4.885e-08  1.000000000  1.431e-06  9.916e+00  ok
+indexer_q-19                     elementwise  1.033e-07  1.000000000  1.431e-06  4.946e+00  ok
+indexer_score-19                 elementwise  1.073e-07  1.000000000  6.676e-06  1.796e+01  ok
+attn_pregate-19                  elementwise  6.146e-07  1.000000000  4.387e-05  1.526e+01  ok
+attn_gated-19                    elementwise  5.128e-07  1.000000000  4.768e-06  4.709e+00  ok
+attn_output-19                   gemv         0.000e+00  1.000000000  0.000e+00  1.639e+00  ok
+indexer_k_raw-35                 gemv         1.060e-07  1.000000000  1.669e-06  5.875e+00  ok
+Qcur-35                          elementwise  4.547e-08  1.000000000  1.907e-06  1.243e+01  ok
+Vcur-35                          gemv         0.000e+00  1.000000000  0.000e+00  3.346e+01  ok
+Vcur-35.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  3.346e+01  ok
+Kcur-35                          gemv         0.000e+00  1.000000000  0.000e+00  9.495e+00  ok
+Kcur-35.dup1                     elementwise  4.244e-08  1.000000000  1.907e-06  1.072e+01  ok
+indexer_q-35                     elementwise  1.012e-07  1.000000000  9.537e-07  5.252e+00  ok
+indexer_score-35                 elementwise  1.071e-07  1.000000000  4.768e-06  1.607e+01  ok
+attn_pregate-35                  elementwise  7.497e-07  1.000000000  3.004e-05  8.680e+00  ok
+attn_gated-35                    elementwise  6.577e-07  1.000000000  3.695e-06  2.829e+00  ok
+attn_output-35                   gemv         0.000e+00  1.000000000  0.000e+00  1.013e+00  ok
+
+QSA top-512 pool sets: 846/846 (position, layer) equal over 3 layers; 0 differences outside the near-tie escape
+first failing tensor: indexer_score-3 (elementwise): max_abs 3.605e-04 > 1.344e-04
+
+## reference layers part 1
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_k_raw-7                  gemv         9.490e-08  1.000000000  9.537e-07  8.544e+00  ok
+Qcur-7                           elementwise  4.891e-08  1.000000000  1.907e-06  8.796e+00  ok
+Vcur-7                           gemv         0.000e+00  1.000000000  0.000e+00  1.040e+01  ok
+Vcur-7.dup1                      gemv         0.000e+00  1.000000000  0.000e+00  1.040e+01  ok
+Kcur-7                           gemv         0.000e+00  1.000000000  0.000e+00  3.094e+00  ok
+Kcur-7.dup1                      elementwise  4.643e-08  1.000000000  1.431e-06  7.289e+00  ok
+indexer_q-7                      elementwise  1.028e-07  1.000000000  9.537e-07  5.172e+00  ok
+indexer_score-7                  elementwise  3.818e-07  1.000000000  1.192e-04  1.596e+01  ok
+attn_pregate-7                   elementwise  6.372e-07  1.000000000  4.005e-05  1.041e+01  ok
+attn_gated-7                     elementwise  5.162e-07  1.000000000  6.616e-06  2.862e+00  ok
+attn_output-7                    gemv         0.000e+00  1.000000000  0.000e+00  2.513e+00  ok
+indexer_k_raw-23                 gemv         1.095e-07  1.000000000  2.861e-06  8.289e+00  ok
+Qcur-23                          elementwise  4.542e-08  1.000000000  1.907e-06  1.066e+01  ok
+Vcur-23                          gemv         0.000e+00  1.000000000  0.000e+00  9.869e+00  ok
+Vcur-23.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  9.869e+00  ok
+Kcur-23                          gemv         0.000e+00  1.000000000  0.000e+00  4.698e+00  ok
+Kcur-23.dup1                     elementwise  4.114e-08  1.000000000  1.907e-06  8.840e+00  ok
+indexer_q-23                     elementwise  1.057e-07  1.000000000  1.431e-06  5.062e+00  ok
+indexer_score-23                 elementwise  4.689e-06  1.000000000  1.354e-03  1.683e+01  FAIL max_abs 1.354e-03 > 1.683e-04
+attn_pregate-23                  elementwise  5.417e-07  1.000000000  4.005e-05  7.231e+00  ok
+attn_gated-23                    elementwise  4.595e-07  1.000000000  4.709e-06  1.693e+00  ok
+attn_output-23                   gemv         0.000e+00  1.000000000  0.000e+00  1.728e+00  ok
+indexer_k_raw-39                 gemv         1.093e-07  1.000000000  3.338e-06  1.142e+01  ok
+Qcur-39                          elementwise  4.646e-08  1.000000000  1.907e-06  1.058e+01  ok
+Vcur-39                          gemv         0.000e+00  1.000000000  0.000e+00  1.454e+01  ok
+Vcur-39.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  1.454e+01  ok
+Kcur-39                          gemv         0.000e+00  1.000000000  0.000e+00  6.570e+00  ok
+Kcur-39.dup1                     elementwise  4.589e-08  1.000000000  2.861e-06  1.275e+01  ok
+indexer_q-39                     elementwise  1.011e-07  1.000000000  1.192e-06  5.265e+00  ok
+indexer_score-39                 elementwise  1.034e-07  1.000000000  4.768e-06  1.693e+01  ok
+attn_pregate-39                  elementwise  6.768e-07  1.000000000  6.771e-05  1.365e+01  ok
+attn_gated-39                    elementwise  5.624e-07  1.000000000  8.523e-06  2.283e+00  ok
+attn_output-39                   gemv         0.000e+00  1.000000000  0.000e+00  2.469e+00  ok
+
+QSA top-512 pool sets: 846/846 (position, layer) equal over 3 layers; 0 differences outside the near-tie escape
+first failing tensor: indexer_score-23 (elementwise): max_abs 1.354e-03 > 1.683e-04
+
+## reference layers part 2
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_k_raw-11                 gemv         9.085e-08  1.000000000  9.537e-07  9.382e+00  ok
+Qcur-11                          elementwise  4.687e-08  1.000000000  1.907e-06  8.456e+00  ok
+Vcur-11                          gemv         0.000e+00  1.000000000  0.000e+00  1.581e+01  ok
+Vcur-11.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  1.581e+01  ok
+Kcur-11                          gemv         0.000e+00  1.000000000  0.000e+00  3.415e+00  ok
+Kcur-11.dup1                     elementwise  4.851e-08  1.000000000  1.431e-06  8.399e+00  ok
+indexer_q-11                     elementwise  1.009e-07  1.000000000  9.537e-07  4.767e+00  ok
+indexer_score-11                 elementwise  1.133e-07  1.000000000  5.722e-06  1.532e+01  ok
+attn_pregate-11                  elementwise  5.751e-07  1.000000000  2.766e-05  1.581e+01  ok
+attn_gated-11                    elementwise  4.999e-07  1.000000000  1.204e-05  5.971e+00  ok
+attn_output-11                   gemv         0.000e+00  1.000000000  0.000e+00  7.005e+00  ok
+indexer_k_raw-27                 gemv         9.914e-08  1.000000000  3.815e-06  1.144e+01  ok
+Qcur-27                          elementwise  4.617e-08  1.000000000  1.907e-06  1.106e+01  ok
+Vcur-27                          gemv         0.000e+00  1.000000000  0.000e+00  3.233e+01  ok
+Vcur-27.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  3.233e+01  ok
+Kcur-27                          gemv         0.000e+00  1.000000000  0.000e+00  4.723e+00  ok
+Kcur-27.dup1                     elementwise  4.388e-08  1.000000000  1.431e-06  8.492e+00  ok
+indexer_q-27                     elementwise  1.030e-07  1.000000000  9.537e-07  4.672e+00  ok
+indexer_score-27                 elementwise  1.276e-07  1.000000000  4.053e-05  1.832e+01  ok
+attn_pregate-27                  elementwise  6.627e-07  1.000000000  8.488e-05  3.234e+01  ok
+attn_gated-27                    elementwise  4.911e-07  1.000000000  5.782e-06  6.909e+00  ok
+attn_output-27                   gemv         0.000e+00  1.000000000  0.000e+00  3.362e+00  ok
+indexer_k_raw-43                 gemv         1.096e-07  1.000000000  7.153e-07  5.550e+00  ok
+Qcur-43                          elementwise  4.685e-08  1.000000000  2.384e-06  9.946e+00  ok
+Vcur-43                          gemv         0.000e+00  1.000000000  0.000e+00  6.702e+00  ok
+Vcur-43.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  6.702e+00  ok
+Kcur-43                          gemv         0.000e+00  1.000000000  0.000e+00  4.211e+00  ok
+Kcur-43.dup1                     elementwise  4.406e-08  1.000000000  1.431e-06  9.094e+00  ok
+indexer_q-43                     elementwise  1.060e-07  1.000000000  2.146e-06  5.308e+00  ok
+indexer_score-43                 elementwise  3.058e-07  1.000000000  2.933e-04  1.655e+01  FAIL max_abs 2.933e-04 > 1.655e-04
+attn_pregate-43                  elementwise  3.980e-07  1.000000000  1.204e-05  4.529e+00  ok
+attn_gated-43                    elementwise  3.981e-07  1.000000000  3.040e-06  1.899e+00  ok
+attn_output-43                   gemv         0.000e+00  1.000000000  0.000e+00  7.634e-01  ok
+
+QSA top-512 pool sets: 846/846 (position, layer) equal over 3 layers; 0 differences outside the near-tie escape
+first failing tensor: indexer_score-43 (elementwise): max_abs 2.933e-04 > 1.655e-04
+
+## reference layers part 3
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_k_raw-15                 gemv         9.731e-08  1.000000000  9.537e-07  5.660e+00  ok
+Qcur-15                          elementwise  4.439e-08  1.000000000  1.431e-06  8.802e+00  ok
+Vcur-15                          gemv         0.000e+00  1.000000000  0.000e+00  7.901e+00  ok
+Vcur-15.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  7.901e+00  ok
+Kcur-15                          gemv         0.000e+00  1.000000000  0.000e+00  3.820e+00  ok
+Kcur-15.dup1                     elementwise  3.839e-08  1.000000000  1.431e-06  8.412e+00  ok
+indexer_q-15                     elementwise  1.042e-07  1.000000000  9.537e-07  4.731e+00  ok
+indexer_score-15                 elementwise  1.098e-07  1.000000000  2.384e-05  1.897e+01  ok
+attn_pregate-15                  elementwise  4.168e-07  1.000000000  2.027e-05  7.902e+00  ok
+attn_gated-15                    elementwise  3.715e-07  1.000000000  2.682e-06  2.467e+00  ok
+attn_output-15                   gemv         0.000e+00  1.000000000  0.000e+00  1.238e+00  ok
+indexer_k_raw-31                 gemv         1.026e-07  1.000000000  9.537e-07  3.927e+00  ok
+Qcur-31                          elementwise  4.302e-08  1.000000000  1.907e-06  9.229e+00  ok
+Vcur-31                          gemv         0.000e+00  1.000000000  0.000e+00  1.809e+01  ok
+Vcur-31.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  1.809e+01  ok
+Kcur-31                          gemv         0.000e+00  1.000000000  0.000e+00  6.190e+00  ok
+Kcur-31.dup1                     elementwise  4.038e-08  1.000000000  1.431e-06  9.610e+00  ok
+indexer_q-31                     elementwise  1.023e-07  1.000000000  9.537e-07  4.906e+00  ok
+indexer_score-31                 elementwise  1.106e-07  1.000000000  5.722e-06  1.950e+01  ok
+attn_pregate-31                  elementwise  6.194e-07  1.000000000  2.646e-05  9.445e+00  ok
+attn_gated-31                    elementwise  5.527e-07  1.000000000  3.695e-06  1.779e+00  ok
+attn_output-31                   gemv         0.000e+00  1.000000000  0.000e+00  8.640e-01  ok
+indexer_k_raw-47                 gemv         1.121e-07  1.000000000  1.907e-06  9.424e+00  ok
+Qcur-47                          elementwise  4.760e-08  1.000000000  3.815e-06  1.696e+01  ok
+Vcur-47                          gemv         0.000e+00  1.000000000  0.000e+00  7.201e+00  ok
+Vcur-47.dup1                     gemv         0.000e+00  1.000000000  0.000e+00  7.201e+00  ok
+Kcur-47                          gemv         0.000e+00  1.000000000  0.000e+00  6.412e+00  ok
+Kcur-47.dup1                     elementwise  4.668e-08  1.000000000  2.861e-06  1.552e+01  ok
+indexer_q-47                     elementwise  1.037e-07  1.000000000  1.192e-06  5.880e+00  ok
+indexer_score-47                 elementwise  2.332e-07  1.000000000  8.249e-05  1.582e+01  ok
+attn_pregate-47                  elementwise  4.714e-07  1.000000000  1.931e-05  6.944e+00  ok
+attn_gated-47                    elementwise  5.559e-07  1.000000000  6.318e-06  4.967e+00  ok
+attn_output-47                   gemv         0.000e+00  1.000000000  0.000e+00  3.003e+00  ok
+
+QSA top-512 pool sets: 846/846 (position, layer) equal over 3 layers; 0 differences outside the near-tie escape
+first failing tensor: none

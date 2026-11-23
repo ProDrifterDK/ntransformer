@@ -1,0 +1,37 @@
+# P2 L set, free-running QSA scores and selection, Q4X_ACT_Q8=1 (qwen4exp_compare.py --act-q8 --free --rechunk --allow-missing; diagnostic)
+
+## reference layers part 0
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_score-3                  elementwise  3.648e-03  0.999993347  3.563e-01  1.344e+01  ok
+indexer_score-19                 elementwise  1.583e-02  0.999874669  5.094e+00  1.796e+01  ok
+indexer_score-35                 elementwise  3.750e-02  0.999297144  5.187e+00  1.607e+01  ok
+
+QSA top-512 pool sets: 278/846 (position, layer) equal over 3 layers; 486 differences outside the near-tie escape
+first failing tensor: none
+
+## reference layers part 1
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_score-7                  elementwise  4.690e-03  0.999989006  4.623e-01  1.596e+01  ok
+indexer_score-23                 elementwise  1.701e-02  0.999855767  3.804e+00  1.683e+01  ok
+indexer_score-39                 elementwise  3.617e-02  0.999346817  7.947e+00  1.693e+01  ok
+
+QSA top-512 pool sets: 225/846 (position, layer) equal over 3 layers; 573 differences outside the near-tie escape
+first failing tensor: none
+
+## reference layers part 2
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_score-11                 elementwise  7.569e-03  0.999971400  5.637e-01  1.532e+01  ok
+indexer_score-27                 elementwise  1.970e-02  0.999806567  3.753e+00  1.832e+01  ok
+indexer_score-43                 elementwise  3.662e-02  0.999330917  6.090e+00  1.655e+01  ok
+
+QSA top-512 pool sets: 162/846 (position, layer) equal over 3 layers; 619 differences outside the near-tie escape
+first failing tensor: none
+
+## reference layers part 3
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_score-15                 elementwise  9.848e-03  0.999951544  1.818e+00  1.897e+01  ok
+indexer_score-31                 elementwise  2.634e-02  0.999653364  7.388e+00  1.950e+01  ok
+indexer_score-47                 elementwise  2.987e-02  0.999553759  3.100e+00  1.582e+01  ok
+
+QSA top-512 pool sets: 98/846 (position, layer) equal over 3 layers; 713 differences outside the near-tie escape
+first failing tensor: none

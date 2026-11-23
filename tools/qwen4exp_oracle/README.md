@@ -35,7 +35,7 @@ qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]..
   `POS`). One-token calls in an `-ub 512` context give the same bits as a `-ub 1` context: on
   S1, `-ub 512 --ub1-from 0` reproduced T2.2's `-ub 1` dump byte for byte (all 1316 tensors,
   gen ids, top-5 logits). The L set uses `--ub1-from 2048`: a pure `-ub 1` run of its 2,333
-  tokens measured about 10 s per token here (about 6.5 h), the hybrid about 1 h.
+  tokens measured 10-13 s per token here (about 6.5 h); the hybrid took 72 min.
 
 - `--filter` uses the `--tensor-filter` mechanism (`"^" + pattern`, `std::regex_search` on the
   ggml tensor name). The default is the section 5.3 list, anchored at the end:
