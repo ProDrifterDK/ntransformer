@@ -114,8 +114,6 @@ set(CORE_SOURCES
     src/model/qwen4exp/q4x_model.cpp
     src/model/qwen4exp/q4x_ple.cpp
     src/model/qwen4exp/q4x_qsa.cpp
-    src/model/qwen4exp/q4x_reader.cpp
-    src/model/qwen4exp/q4x_streamer.cpp
     src/model/qwen4exp/q4x_prefetch.cpp
     src/model/qwen4exp/q4x_ple_store.cpp
     src/model/qwen4exp/q4x_forward.cpp

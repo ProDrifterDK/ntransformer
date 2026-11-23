@@ -14,6 +14,15 @@
 
 namespace nt::q4x {
 
+using io::DioSpan;
+using io::ReadGroup;
+using io::ReadPriority;
+using io::ReadRequest;
+using io::Reader;
+using io::dio_span;
+using io::dio_span_max;
+using io::round_up;
+
 namespace {
 constexpr uint32_t kNil = 0xffffffffu;
 }

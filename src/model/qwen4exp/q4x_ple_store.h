@@ -36,7 +36,7 @@
 //       A failed read surfaces as the reader's exception with nothing cached
 //       for it.
 
-#include "q4x_reader.h"
+#include "io/direct_reader.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -79,7 +79,7 @@ public:
     // The reader may be shared with the expert streamer (T1.5). Throws
     // std::invalid_argument on a bad config and std::logic_error when the
     // table does not fit in its file.
-    explicit PleRowStore(Reader& reader, const PleStoreConfig& cfg);
+    explicit PleRowStore(io::Reader& reader, const PleStoreConfig& cfg);
     ~PleRowStore();
     PleRowStore(const PleRowStore&) = delete;
     PleRowStore& operator=(const PleRowStore&) = delete;
@@ -94,7 +94,7 @@ public:
     // Row r's file offset and its aligned sector span (wiring, tests).
     // A row >= n_rows throws std::out_of_range.
     uint64_t row_offset(uint64_t row) const;
-    DioSpan  row_span(uint64_t row) const;
+    io::DioSpan row_span(uint64_t row) const;
     bool     row_straddles(uint64_t row) const;
 
     size_t   row_bytes() const;

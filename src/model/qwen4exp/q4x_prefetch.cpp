@@ -1,3 +1,3 @@
 // qwen4exp cross-layer expert prefetch (DESIGN 2.5). Owner: T4.2.
 
-#include "q4x_streamer.h"
+#include "moe/expert_store.h"

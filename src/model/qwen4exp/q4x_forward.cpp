@@ -20,9 +20,9 @@
 #include "q4x_ple.h"
 #include "q4x_ple_store.h"
 #include "q4x_qsa.h"
-#include "q4x_reader.h"
-#include "q4x_streamer.h"
 #include "model/loader.h"
+#include "io/direct_reader.h"
+#include "moe/expert_store.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -45,6 +45,25 @@
 #include <vector>
 
 namespace nt::q4x {
+
+using io::DioSpan;
+using io::ReadGroup;
+using io::ReadPriority;
+using io::ReadRequest;
+using io::Reader;
+using io::ReaderConfig;
+using io::ReaderStats;
+using io::dio_span;
+using io::dio_span_max;
+using io::reader_threads_from_env;
+using io::round_up;
+using moe::ExpertRef;
+using moe::ExpertSource;
+using moe::ExpertStore;
+using moe::ExpertStoreConfig;
+using moe::ExpertTensorPart;
+using moe::StoreStats;
+
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -380,7 +399,7 @@ struct Engine::Impl {
     std::unique_ptr<Reader> reader;
     std::vector<int> shard_file;       // GGUF shard index -> reader file id
     size_t io_align = 4096;
-    std::unique_ptr<Streamer> streamer;
+    std::unique_ptr<ExpertStore> streamer;
     std::unique_ptr<PleRowStore> ple_store;
     std::unique_ptr<PleHasher> hasher;
 
@@ -457,7 +476,7 @@ struct Engine::Impl {
 
     // stats
     EngineStats st;
-    StreamerStats st_base;
+    StoreStats st_base;
     ReaderStats rd_base;
 
     Impl(const GGUFLoader& l, const Config& c, const Inventory& i, const EngineOptions& o)
@@ -881,7 +900,7 @@ struct Engine::Impl {
 
         // ---- expert streamer ----
         {
-            StreamerConfig sc;
+            ExpertStoreConfig sc;
             sc.n_layers = NL;
             sc.n_experts = cfg.n_expert;
             sc.layers.resize(NL);
@@ -910,32 +929,37 @@ struct Engine::Impl {
             double vram_bytes = opt.vram_tier_gb * 1e9;
             vram_bytes = std::min(vram_bytes, (double)free_b - opt.device_reserve_gb * 1e9);
             vram_bytes = std::min(vram_bytes, device_max - used_now);
-            sc.vram_slots = vram_bytes > 0 ? (size_t)(vram_bytes / (double)dev_slot) : 0;
-            sc.ram_slots = (size_t)(opt.ram_tier_gib * 1073741824.0 / (double)host_slot);
+            // Budget in slots; one slot class (every layer has the same Q8_0 parts), the totals
+            // spread over the layers (the store sums them per class).
+            const size_t vram_total = vram_bytes > 0 ? (size_t)(vram_bytes / (double)dev_slot) : 0;
+            const size_t ram_total = (size_t)(opt.ram_tier_gib * 1073741824.0 / (double)host_slot);
             const size_t min_slots = (size_t)n_used;
-            if (sc.vram_slots < min_slots || sc.ram_slots < min_slots)
-                throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(sc.vram_slots) +
-                                         " slots, ram " + std::to_string(sc.ram_slots) +
+            if (vram_total < min_slots || ram_total < min_slots)
+                throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(vram_total) +
+                                         " slots, ram " + std::to_string(ram_total) +
                                          " slots; need >= n_expert_used)");
+            for (int l = 0; l < NL; ++l) {
+                sc.vram_slots.push_back(vram_total / NL + ((size_t)l < vram_total % NL ? 1 : 0));
+                sc.ram_slots.push_back(ram_total / NL + ((size_t)l < ram_total % NL ? 1 : 0));
+            }
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
             sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
             sc.part_h2d = opt.part_h2d;
-            streamer = std::make_unique<Streamer>(sc, *reader);
-            dev_bytes += sc.vram_slots * streamer->vram_slot_bytes();
-            pinned_bytes += sc.ram_slots * streamer->ram_slot_bytes();
-            st.vram_tier_slots = sc.vram_slots;
-            st.ram_tier_slots = sc.ram_slots;
+            streamer = std::make_unique<ExpertStore>(sc, *reader);
+            dev_bytes += streamer->vram_bytes();
+            pinned_bytes += streamer->pinned_bytes();
+            st.vram_tier_slots = streamer->vram_slots(0);
+            st.ram_tier_slots = streamer->ram_slots(0);
             if (opt.verbose)
                 fprintf(stderr,
                         "qwen4exp: expert tiers: VRAM %zu slots x %zu B = %.2f GB (SLRU protected %d%%), "
                         "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB; "
                         "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
-                        sc.vram_slots, streamer->vram_slot_bytes(),
-                        sc.vram_slots * (double)streamer->vram_slot_bytes() / 1e9, sc.vram_protected_percent,
-                        sc.ram_slots, streamer->ram_slot_bytes(),
-                        sc.ram_slots * (double)streamer->ram_slot_bytes() / 1073741824.0, sc.ram_protected_percent,
+                        vram_total, streamer->vram_slot_bytes(0), streamer->vram_bytes() / 1e9,
+                        sc.vram_protected_percent, ram_total, streamer->ram_slot_bytes(0),
+                        streamer->pinned_bytes() / 1073741824.0, sc.ram_protected_percent,
                         used_now / 1e9, reader->threads(), sc.read_chunk / 1024);
         }
         // the staging buffer is only needed for the upload
@@ -1177,7 +1201,7 @@ struct Engine::Impl {
         const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
         for (int k = 0; k < n_used; ++k) {
             const ExpertRef& r = streamer->ref(k);
-            for (int pidx = 0; pidx < 3; ++pidx) ht[pidx * n_used + k] = r.dev + streamer->part_offset(pidx);
+            for (int pidx = 0; pidx < 3; ++pidx) ht[pidx * n_used + k] = r.dev + streamer->part_offset(l, pidx);
         }
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
         ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
@@ -1280,7 +1304,7 @@ struct Engine::Impl {
         dumping = dump && dumper.on;
         const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
         const int hc = cfg.hc_mult;
-        StreamerStats ss0;
+        StoreStats ss0;
         ReaderStats rs0;
         if (step_log) {
             ss0 = streamer->stats();
@@ -1365,7 +1389,7 @@ struct Engine::Impl {
         ck(cudaStreamSynchronize(s), "forward sync");
         const double step_s = secs_since(t0);
         if (step_log) {
-            const StreamerStats ss = streamer->stats();
+            const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
             fprintf(step_log, "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\n", n_past, step_s,
                     router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
@@ -1421,7 +1445,7 @@ void Engine::dump_finish(const std::vector<int>& prompt_ids, const std::vector<i
 EngineStats Engine::stats() const {
     Impl& I = *impl_;
     EngineStats e = I.st;
-    const StreamerStats ss = I.streamer->stats();
+    const StoreStats ss = I.streamer->stats();
     const ReaderStats rs = I.reader->stats();
     e.vram_hits = ss.vram_hits - I.st_base.vram_hits;
     e.ram_hits = ss.ram_hits - I.st_base.ram_hits;
