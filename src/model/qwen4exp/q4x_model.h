@@ -1,6 +1,6 @@
 #pragma once
 
-// qwen4exp tensor inventory and model handle (GGUFLoader based). Owner: T0.2.
+// qwen4exp tensor inventory, routed-expert descriptors and MoE footprint (GGUFLoader based). Owners: T0.2, Q1.
 // The inventory reads only GGUF headers: names, types, shapes and file offsets.
 // No tensor data is touched.
 
@@ -42,6 +42,24 @@ struct LayerTensors {
     const GGUFTensorInfo* get(const std::string& suffix) const;
 };
 
+// One routed-expert matrix of a trunk layer. Expert e's slice is [base + e * stride, + bytes) in split
+// file `shard`. A merged ffn_gate_up_exps tensor gives gate and up the same stride, up one part later.
+struct ExpertPart {
+    GGMLType type = GGMLType::F32;
+    int shard = 0;
+    uint64_t base = 0;     // absolute file offset of expert 0's slice
+    uint64_t stride = 0;   // bytes from one expert's slice to the next
+    uint64_t bytes = 0;    // bytes of one expert's slice
+    int64_t cols = 0;      // ne0: input width
+    int64_t rows = 0;      // ne1: output rows
+};
+
+// Routed experts of one trunk layer. Mixed-precision files change the types and sizes per layer.
+struct ExpertLayer {
+    ExpertPart gate, up, down;
+    uint64_t bytes() const { return gate.bytes + up.bytes + down.bytes; }
+};
+
 // How a fused-or-separate weight pair is stored across the trunk layers.
 enum class Variant : int { Absent = 0, Separate, Merged, Mixed };
 const char* variant_name(Variant v);
@@ -71,8 +89,15 @@ struct Inventory {
 
     int64_t  ple_rows = 0;              // per_layer_token_embd ne[1]
     uint64_t ple_row_bytes = 0;         // bytes of one PLE row
-    uint64_t expert_part_bytes[3] = {0, 0, 0};   // per-expert bytes of gate, up, down (layer 0)
-    uint64_t expert_bytes = 0;          // gate + up + down of one expert
+    std::vector<ExpertLayer> experts;   // per trunk layer (n_layers)
+
+    // MoE footprint read from the GGUF: the file-side inputs of the planner's MoeFootprint (DESIGN-v2b 3.1).
+    // KV, state and scratch bytes depend on the context length and are not in the file.
+    uint64_t dense_gpu_bytes = 0;         // GPU-resident weights read every token: dense trunk, shared
+                                          // expert, output head (token_embd only when the head is tied);
+                                          // never routed experts or the PLE table
+    uint64_t routed_bytes = 0;            // every routed expert of every trunk layer
+    uint64_t routed_bytes_per_token = 0;  // n_expert_used * sum over layers of experts[l].bytes()
 
     uint64_t class_bytes[(int)TensorClass::Count] = {};
     uint64_t total_bytes = 0;
@@ -83,8 +108,9 @@ struct Inventory {
 // or misshapen tensor.
 bool build_inventory(const GGUFLoader& loader, const Config& cfg, Inventory& inv, std::string& err);
 
-// Prints the per-class byte and type table, offset alignment summary, variants, MTP,
-// .scale tensors and PLE facts. With per_tensor, also lists every tensor.
+// Prints the per-class byte and type table, offset alignment summary, routed experts per layer, expert
+// and dense type mix, MoE footprint, variants, MTP, .scale tensors and PLE facts. With per_tensor, also
+// lists every tensor.
 void print_inventory(const GGUFLoader& loader, const Config& cfg, const Inventory& inv,
                      bool per_tensor, FILE* out);
 

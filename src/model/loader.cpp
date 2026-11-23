@@ -42,6 +42,7 @@ static size_t ggml_type_nbytes(GGMLType t, uint64_t n, bool& known) {
         case GGMLType::F64: return n * 8;
         case GGMLType::IQ1_M: return (n / 256) * 56;
         case GGMLType::MXFP4: return (n / 32) * 17;
+        case GGMLType::Q2_0:  return (n / 64) * 18;
         default:
             known = false;
             return 0;
