@@ -38,3 +38,11 @@ target_compile_definitions(qwen4exp_dump PRIVATE ORACLE_SHA="${ORACLE_SHA}")
 target_link_libraries(qwen4exp_dump PRIVATE ${LLAMA_LIB} ${GGML_LIB} ${GGML_BASE_LIB})
 get_filename_component(LLAMA_RPATH "${LLAMA_LIB}" DIRECTORY)
 set_target_properties(qwen4exp_dump PROPERTIES BUILD_RPATH "${LLAMA_RPATH}")
+
+# Golden hashes of the oracle's ggml-cpu quant dots for tests/test_quant_cpu.cpp (DESIGN-v2b 9, S2).
+find_library(GGML_CPU_LIB ggml-cpu PATHS "${LLAMA_LIB_DIR}" "${LLAMA_BUILD_DIR}/ggml/src" NO_DEFAULT_PATH REQUIRED)
+add_executable(qwen4exp_quant_golden quant_golden.cpp)
+target_include_directories(qwen4exp_quant_golden PRIVATE "${LLAMA_DIR}/ggml/include")
+target_compile_definitions(qwen4exp_quant_golden PRIVATE ORACLE_SHA="${ORACLE_SHA}")
+target_link_libraries(qwen4exp_quant_golden PRIVATE ${GGML_CPU_LIB} ${GGML_LIB} ${GGML_BASE_LIB})
+set_target_properties(qwen4exp_quant_golden PROPERTIES BUILD_RPATH "${LLAMA_RPATH}")

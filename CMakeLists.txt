@@ -125,7 +125,32 @@ set(CORE_SOURCES
     src/inference/sampler.cpp
     src/inference/engine.cpp
     src/utils/profiler.cpp
+    # Shared MoE code (DESIGN-v2b section 9, Phase 3A)
+    src/core/cpu_pool.cpp
+    src/platform/hw_probe.cpp
+    src/io/direct_reader.cpp
+    src/quant/cpu/scalar.cpp
+    src/quant/cpu/act.cpp
+    src/moe/cpu_experts.cpp
+    src/moe/expert_store.cpp
+    src/moe/expert_store_adapt.cpp
+    src/moe/expert_profile.cpp
+    src/moe/planner.cpp
 )
+
+# x86 CPU quant tiers: each file carries its own ISA flags and is called only after a run-time CPU check,
+# so the library still runs on CPUs without AVX2 / AVX-512 (DESIGN-v2b 2.4).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    list(APPEND CORE_SOURCES src/quant/cpu/x86_avx2.cpp src/quant/cpu/x86_avx512.cpp)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set_source_files_properties(src/quant/cpu/x86_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set_source_files_properties(src/quant/cpu/x86_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+    else()
+        set_source_files_properties(src/quant/cpu/x86_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+        set_source_files_properties(src/quant/cpu/x86_avx512.cpp PROPERTIES COMPILE_OPTIONS
+            "-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512vnni;-mavx512vbmi;-mbmi2;-mf16c;-mfma")
+    endif()
+endif()
 
 # CUDA kernel sources (compiled with nvcc)
 set(CUDA_SOURCES
@@ -154,6 +179,26 @@ set(Q4X_PRECISE_SOURCES
     src/model/qwen4exp/q4x_qsa.cu
     src/model/qwen4exp/q4x_moe.cu
     src/model/qwen4exp/q4x_moe_prefill.cu
+    # Shared GPU quant and expert kernels (DESIGN-v2b 2.3), parity-checked like the q4x kernels
+    src/quant/gpu/gemv.cu
+    src/quant/gpu/dequant.cu
+    src/moe/expert_kernels.cu
+)
+# Phase 3A shared-code tests (DESIGN-v2b section 9); exit 77 means SKIP. Built without fast math
+# (NTRANSFORMER_PRECISE_MATH) so their CPU references keep IEEE semantics on HIP and CUDA.
+set(MOE_TEST_SOURCES
+    tests/test_hwprobe.cpp
+    tests/test_quant_cpu.cpp
+    tests/test_quant_cpu_avx512.cpp
+    tests/test_quant_gpu_a.cu
+    tests/test_quant_gpu_b.cu
+    tests/test_moe_kernels.cu
+    tests/test_cpu_pool.cpp
+    tests/test_moe_split.cpp
+    tests/test_moe_store.cpp
+    tests/test_moe_profile.cpp
+    tests/test_moe_planner.cpp
+    tests/test_blas_gemm.cu
 )
 set(Q4X_TEST_SOURCES
     tests/test_q4x_gdn.cu
@@ -212,7 +257,8 @@ if(USE_HIP)
     endforeach()
     if(NOT NT_MOE_ENGINES)
         message(STATUS "DS41/GLM5/qwen4exp MoE engines: disabled (wave64 HIP target in ${CMAKE_HIP_ARCHITECTURES})")
-        list(FILTER CORE_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5|qwen4exp)/")
+        # The shared MoE modules (src/moe, src/quant, src/platform, src/io) serve these engines only.
+        list(FILTER CORE_SOURCES EXCLUDE REGEX "^src/(model/(ds41|glm5|qwen4exp)|moe|quant|platform|io)/")
         list(FILTER CUDA_SOURCES EXCLUDE REGEX "^src/model/(ds41|glm5|qwen4exp)/")
         list(APPEND CORE_SOURCES src/model/moe_unavailable.cpp
             src/model/qwen4exp/q4x_unavailable.cpp)
@@ -223,6 +269,9 @@ if(USE_HIP)
         ${Q4X_PRECISE_SOURCES} tests/test_q4x_gdn.cu tests/test_q4x_hc_ple.cu
         tests/test_q4x_attn.cu tests/test_q4x_qsa.cu tests/test_q4x_moe.cu
         PROPERTIES LANGUAGE HIP)
+    set(MOE_TEST_CU ${MOE_TEST_SOURCES})
+    list(FILTER MOE_TEST_CU INCLUDE REGEX "\\.cu$")
+    set_source_files_properties(${MOE_TEST_CU} PROPERTIES LANGUAGE HIP)
     # nvcc's --use_fast_math keeps IEEE infinities; clang's -ffast-math also
     # implies -ffinite-math-only, under which the MoE kernels' -INFINITY
     # sentinels (top-k selection, indexer padding, pooled softmax max) are UB.
@@ -284,14 +333,18 @@ if(USE_HIP)
         ${CMAKE_SOURCE_DIR}/src/core/hip_compat
     )
     target_link_libraries(ntransformer_lib PUBLIC hip::host)
+    # hipBLAS for the FP16 prefill GEMM (DESIGN-v2b 6), called directly
+    find_package(hipblas REQUIRED)
+    target_link_libraries(ntransformer_lib PUBLIC roc::hipblas)
     set_target_properties(ntransformer_lib PROPERTIES
         POSITION_INDEPENDENT_CODE ON
     )
 else()
+    # cuBLAS for the FP16 prefill GEMM (DESIGN-v2b 6), called directly; static with the static runtime
     if(NTRANSFORMER_STATIC_CUDART)
-        target_link_libraries(ntransformer_lib PUBLIC CUDA::cudart_static)
+        target_link_libraries(ntransformer_lib PUBLIC CUDA::cudart_static CUDA::cublas_static)
     else()
-        target_link_libraries(ntransformer_lib PUBLIC CUDA::cudart)
+        target_link_libraries(ntransformer_lib PUBLIC CUDA::cudart CUDA::cublas)
     endif()
 
     # Enable position-independent code for potential shared library
@@ -486,6 +539,15 @@ if(BUILD_TESTING AND NT_MOE_ENGINES)
         get_filename_component(name ${source} NAME_WE)
         add_executable(${name} ${source})
         target_link_libraries(${name} PRIVATE ntransformer_lib)
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
+
+    foreach(source IN LISTS MOE_TEST_SOURCES)
+        get_filename_component(name ${source} NAME_WE)
+        add_executable(${name} ${source})
+        target_link_libraries(${name} PRIVATE ntransformer_lib)
+        set_target_properties(${name} PROPERTIES NTRANSFORMER_PRECISE_MATH ON)
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
