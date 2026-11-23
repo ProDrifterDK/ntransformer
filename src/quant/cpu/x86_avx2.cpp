@@ -21,7 +21,16 @@ namespace nt::quant {
 
 namespace {
 
-inline float h2f(uint16_t h) { return _cvtsh_ss(h); }
+// fp16 -> fp32 by F16C. The empty asm makes the whole vector live, so it is built by a zeroing vmovd: clang
+// otherwise builds it with a vpinsrw that merges into whatever register it picks (often a live FMA accumulator),
+// a false dependency that serialized the dot loops (Q8_0 2.2x slower under clang).
+inline float h2f(uint16_t h) {
+    __m128i x = _mm_cvtsi32_si128((int)h);
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+x"(x));
+#endif
+    return _mm_cvtss_f32(_mm_cvtph_ps(x));
+}
 
 inline float hsum_float_8(const __m256 x) {
     __m128 res = _mm256_extractf128_ps(x, 1);
@@ -88,7 +97,16 @@ inline __m256i get_scale_shuffle_k4(int i) {
     return _mm256_load_si256((const __m256i*)k_shuffle + i);
 }
 
-inline long long g64(uint64_t v) { return (long long)v; }
+// One table entry as a scalar load. The empty asm stops clang from fusing the lookups of a vector into a
+// vpgatherqq / vpgatherdq, microcoded on Zen 4 (the i-quant dots ran 1.5-1.8x slower under clang); g++ keeps the
+// scalar loads either way.
+inline long long g64(const uint64_t* table, uint32_t i) {
+    uint64_t v = table[i];
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(v));
+#endif
+    return (long long)v;
+}
 
 } // namespace
 
@@ -137,16 +155,16 @@ void vec_dot_iq2_xxs_q8_K_avx2(int n, float* s, const void* vx, const void* vy) 
             const __m256i q8_1 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
             const __m256i q8_2 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
             std::memcpy(aux32, q2, 4 * sizeof(uint32_t)); q2 += 8;
-            const __m256i q2_1 = _mm256_set_epi64x(g64(iq2xxs_grid[aux8[3]]), g64(iq2xxs_grid[aux8[2]]),
-                                                   g64(iq2xxs_grid[aux8[1]]), g64(iq2xxs_grid[aux8[0]]));
-            const __m256i q2_2 = _mm256_set_epi64x(g64(iq2xxs_grid[aux8[11]]), g64(iq2xxs_grid[aux8[10]]),
-                                                   g64(iq2xxs_grid[aux8[9]]), g64(iq2xxs_grid[aux8[8]]));
+            const __m256i q2_1 = _mm256_set_epi64x(g64(iq2xxs_grid, aux8[3]), g64(iq2xxs_grid, aux8[2]),
+                                                   g64(iq2xxs_grid, aux8[1]), g64(iq2xxs_grid, aux8[0]));
+            const __m256i q2_2 = _mm256_set_epi64x(g64(iq2xxs_grid, aux8[11]), g64(iq2xxs_grid, aux8[10]),
+                                                   g64(iq2xxs_grid, aux8[9]), g64(iq2xxs_grid, aux8[8]));
             // ggml applies keven_signs_q2xs (+-1 bytes) with _mm256_sign_epi8; ksigns64 (0x00 / 0xff bytes)
             // with xor-then-subtract negates the same bytes
-            const __m256i s2_1 = _mm256_set_epi64x(g64(ksigns64[(aux32[1] >> 21) & 127]), g64(ksigns64[(aux32[1] >> 14) & 127]),
-                                                   g64(ksigns64[(aux32[1] >> 7) & 127]), g64(ksigns64[(aux32[1] >> 0) & 127]));
-            const __m256i s2_2 = _mm256_set_epi64x(g64(ksigns64[(aux32[3] >> 21) & 127]), g64(ksigns64[(aux32[3] >> 14) & 127]),
-                                                   g64(ksigns64[(aux32[3] >> 7) & 127]), g64(ksigns64[(aux32[3] >> 0) & 127]));
+            const __m256i s2_1 = _mm256_set_epi64x(g64(ksigns64, (aux32[1] >> 21) & 127), g64(ksigns64, (aux32[1] >> 14) & 127),
+                                                   g64(ksigns64, (aux32[1] >> 7) & 127), g64(ksigns64, (aux32[1] >> 0) & 127));
+            const __m256i s2_2 = _mm256_set_epi64x(g64(ksigns64, (aux32[3] >> 21) & 127), g64(ksigns64, (aux32[3] >> 14) & 127),
+                                                   g64(ksigns64, (aux32[3] >> 7) & 127), g64(ksigns64, (aux32[3] >> 0) & 127));
             const __m256i q8s_1 = _mm256_sub_epi8(_mm256_xor_si256(s2_1, q8_1), s2_1);
             const __m256i q8s_2 = _mm256_sub_epi8(_mm256_xor_si256(s2_2, q8_2), s2_2);
             const __m256i dot1 = _mm256_maddubs_epi16(q2_1, q8s_1);
@@ -192,14 +210,14 @@ void vec_dot_iq2_s_q8_K_avx2(int n, float* s, const void* vx, const void* vy) {
         for (int ib32 = 0; ib32 < QK_K / 32; ib32 += 2) {
             const __m256i q8_1 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
             const __m256i q8_2 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
-            const __m256i q2_1 = _mm256_set_epi64x(g64(iq2s_grid[qs[3] | ((qh[ib32 + 0] << 2) & 0x300)]),
-                                                   g64(iq2s_grid[qs[2] | ((qh[ib32 + 0] << 4) & 0x300)]),
-                                                   g64(iq2s_grid[qs[1] | ((qh[ib32 + 0] << 6) & 0x300)]),
-                                                   g64(iq2s_grid[qs[0] | ((qh[ib32 + 0] << 8) & 0x300)]));
-            const __m256i q2_2 = _mm256_set_epi64x(g64(iq2s_grid[qs[7] | ((qh[ib32 + 1] << 2) & 0x300)]),
-                                                   g64(iq2s_grid[qs[6] | ((qh[ib32 + 1] << 4) & 0x300)]),
-                                                   g64(iq2s_grid[qs[5] | ((qh[ib32 + 1] << 6) & 0x300)]),
-                                                   g64(iq2s_grid[qs[4] | ((qh[ib32 + 1] << 8) & 0x300)]));
+            const __m256i q2_1 = _mm256_set_epi64x(g64(iq2s_grid, qs[3] | ((qh[ib32 + 0] << 2) & 0x300)),
+                                                   g64(iq2s_grid, qs[2] | ((qh[ib32 + 0] << 4) & 0x300)),
+                                                   g64(iq2s_grid, qs[1] | ((qh[ib32 + 0] << 6) & 0x300)),
+                                                   g64(iq2s_grid, qs[0] | ((qh[ib32 + 0] << 8) & 0x300)));
+            const __m256i q2_2 = _mm256_set_epi64x(g64(iq2s_grid, qs[7] | ((qh[ib32 + 1] << 2) & 0x300)),
+                                                   g64(iq2s_grid, qs[6] | ((qh[ib32 + 1] << 4) & 0x300)),
+                                                   g64(iq2s_grid, qs[5] | ((qh[ib32 + 1] << 6) & 0x300)),
+                                                   g64(iq2s_grid, qs[4] | ((qh[ib32 + 1] << 8) & 0x300)));
             qs += 8;
             uint32_t sg[2];
             std::memcpy(sg, signs, 8);
@@ -255,11 +273,11 @@ void vec_dot_iq1_m_q8_K_avx2(int n, float* s, const void* vx, const void* vy) {
         __m256i sumi2 = _mm256_setzero_si256();
         for (int ib = 0; ib < QK_K / 32; ib += 2) {
             const __m256i q1b_1 = _mm256_set_epi64x(
-                g64(iq1s_grid[qs[3] | (((uint16_t)qh[1] << 4) & 0x700)]), g64(iq1s_grid[qs[2] | (((uint16_t)qh[1] << 8) & 0x700)]),
-                g64(iq1s_grid[qs[1] | (((uint16_t)qh[0] << 4) & 0x700)]), g64(iq1s_grid[qs[0] | (((uint16_t)qh[0] << 8) & 0x700)]));
+                g64(iq1s_grid, qs[3] | (((uint16_t)qh[1] << 4) & 0x700)), g64(iq1s_grid, qs[2] | (((uint16_t)qh[1] << 8) & 0x700)),
+                g64(iq1s_grid, qs[1] | (((uint16_t)qh[0] << 4) & 0x700)), g64(iq1s_grid, qs[0] | (((uint16_t)qh[0] << 8) & 0x700)));
             const __m256i q1b_2 = _mm256_set_epi64x(
-                g64(iq1s_grid[qs[7] | (((uint16_t)qh[3] << 4) & 0x700)]), g64(iq1s_grid[qs[6] | (((uint16_t)qh[3] << 8) & 0x700)]),
-                g64(iq1s_grid[qs[5] | (((uint16_t)qh[2] << 4) & 0x700)]), g64(iq1s_grid[qs[4] | (((uint16_t)qh[2] << 8) & 0x700)]));
+                g64(iq1s_grid, qs[7] | (((uint16_t)qh[3] << 4) & 0x700)), g64(iq1s_grid, qs[6] | (((uint16_t)qh[3] << 8) & 0x700)),
+                g64(iq1s_grid, qs[5] | (((uint16_t)qh[2] << 4) & 0x700)), g64(iq1s_grid, qs[4] | (((uint16_t)qh[2] << 8) & 0x700)));
             const __m256i delta1 = _mm256_set_epi64x(qh[1] & 0x80 ? kneg : kpos, qh[1] & 0x08 ? kneg : kpos,
                                                      qh[0] & 0x80 ? kneg : kpos, qh[0] & 0x08 ? kneg : kpos);
             const __m256i delta2 = _mm256_set_epi64x(qh[3] & 0x80 ? kneg : kpos, qh[3] & 0x08 ? kneg : kpos,
