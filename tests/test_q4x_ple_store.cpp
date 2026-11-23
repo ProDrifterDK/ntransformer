@@ -39,7 +39,7 @@
 #include "model/loader.h"
 #include "model/qwen4exp/q4x_model.h"
 #include "model/qwen4exp/q4x_ple_store.h"
-#include "model/qwen4exp/q4x_reader.h"
+#include "io/direct_reader.h"
 
 #include <unistd.h>
 
@@ -59,6 +59,7 @@
 #include <vector>
 
 using namespace nt::q4x;
+using namespace nt::io;
 using nt::GGUFTensorInfo;
 using nt::GGUFLoader;
 using Clock = std::chrono::steady_clock;

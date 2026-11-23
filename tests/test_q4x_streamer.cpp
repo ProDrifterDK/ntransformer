@@ -1,5 +1,7 @@
 // qwen4exp O_DIRECT reader and expert streamer, I/O E2E on a synthetic file
-// (DESIGN 5.4). Owner: T1.5.
+// (DESIGN 5.4). Owner: T1.5. Since S8a it drives nt::io::Reader and nt::moe::ExpertStore
+// (moved from q4x_reader / q4x_streamer); the store's new behaviour (slot classes, exclusive
+// tiers, profile part, CPU lane, I7) is covered by tests/test_moe_store.cpp.
 //
 // Failure modes this test must catch:
 //   - misaligned O_DIRECT request (EINVAL) for offsets misaligned by 32 B
@@ -45,8 +47,8 @@
 // Exit 77 (SKIP) when no GPU is visible.
 
 #include "model/loader.h"
-#include "model/qwen4exp/q4x_reader.h"
-#include "model/qwen4exp/q4x_streamer.h"
+#include "io/direct_reader.h"
+#include "moe/expert_store.h"
 
 #include <cuda_runtime.h>
 
@@ -79,7 +81,11 @@
 #define q4x_test_launch_host_func cudaLaunchHostFunc
 #endif
 
-using namespace nt::q4x;
+using namespace nt::io;
+using namespace nt::moe;
+using Streamer = ExpertStore;
+using StreamerConfig = ExpertStoreConfig;
+using StreamerStats = StoreStats;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -292,8 +298,10 @@ struct Env {
         StreamerConfig c;
         c.n_layers = kL;
         c.n_experts = kE;
-        c.vram_slots = vram;
-        c.ram_slots = ram;
+        c.vram_slots.assign(kL, 0);   // every layer is one slot class: the counts are summed
+        c.ram_slots.assign(kL, 0);
+        c.vram_slots[0] = vram;
+        c.ram_slots[0] = ram;
         c.layers.resize(kL);
         for (int l = 0; l < kL; ++l)
             for (int p = 0; p < kP; ++p) c.layers[(size_t)l].push_back({fid, sy.base[l][p], kLen, kLen});
@@ -308,13 +316,13 @@ uint64_t verify_ref(Env& env, Streamer& s, int k, int layer, int expert, const c
     const ExpertRef& r = s.ref(k);
     if (r.ready) cuda_ok(cudaStreamWaitEvent(env.vs, r.ready, 0), "wait ready");
     for (int p = 0; p < kP; ++p)
-        cuda_ok(cudaMemcpyAsync(env.check_host + s.part_offset(p), r.dev + s.part_offset(p), kLen,
+        cuda_ok(cudaMemcpyAsync(env.check_host + s.part_offset(layer, p), r.dev + s.part_offset(layer, p), kLen,
                                 cudaMemcpyDeviceToHost, env.vs), "D2H verify");
     cuda_ok(cudaStreamSynchronize(env.vs), "sync verify");
     uint64_t h = kHashInit;
     bool ok = r.key == s.key(layer, expert);
     for (int p = 0; p < kP; ++p) {
-        const uint64_t got = hash_bytes(env.check_host + s.part_offset(p), kLen);
+        const uint64_t got = hash_bytes(env.check_host + s.part_offset(layer, p), kLen);
         const uint64_t want = env.expected(layer, expert, p);
         if (got != want) ok = false;
         h = hash_step(h, got);
@@ -480,8 +488,8 @@ void test_basic(Env& env, Json& js) {
     StreamerConfig cfg = env.config(f, 24, 64);
     cfg.vram_protected_percent = 0;
     Streamer s(cfg, rd);
-    check(s.parts() == 3 && s.part_len(0) == kLen && s.vram_slot_bytes() == 3 * kLen, "slot layout");
-    check(s.ram_slot_bytes() % 4096 == 0 && s.ram_slot_bytes() >= 3 * (kLen + 4096), "RAM slot sizing (I5)");
+    check(s.parts(0) == 3 && s.part_len(0, 0) == kLen && s.vram_slot_bytes(0) == 3 * kLen, "slot layout");
+    check(s.ram_slot_bytes(0) % 4096 == 0 && s.ram_slot_bytes(0) >= 3 * (kLen + 4096), "RAM slot sizing (I5)");
     std::string src;
     // Every layer touches all 3 tensors: 18 distinct residues.
     for (int l = 0; l < kL; ++l) run_batch(env, s, l, {0, (int32_t)(kE - 1), (int32_t)(l * 7 % kE)}, "basic", &src);
@@ -553,6 +561,7 @@ void test_fence(Env& env, Json& js) {
     {
         StreamerConfig cfg = env.config(f, 20, 24);
         cfg.vram_protected_percent = 0;
+        cfg.vram_victims = VictimPolicy::SkipFenced;   // the T1.5 policy (Ordered waits instead)
         Streamer s(cfg, rd);
         std::vector<int32_t> a, b, c;
         for (int i = 0; i < 10; ++i) { a.push_back(i); b.push_back(10 + i); c.push_back(20 + i); }
