@@ -21,6 +21,9 @@
 //     from the output hash, so a reader bug is not reported as a kernel bug).
 //  F8 dispatch: wrong kernel, wrong activation type or row size for a type -> dispatch checks.
 //  F9 test inputs drifted from the golden tool's copy -> input hashes of every case.
+//  F10 (S2c) the AVX-512 tier or any tier's multi-token rows (vec_dot_rows_fn, 8 rows x 8 activations a call,
+//     diagonal kept) give other bits than the oracle -> the same hashes and per-row compares on avx2x8,
+//     avx512 and avx512x8 (SKIP on a CPU without the AVX-512 set).
 //
 // Real rows come from the two GGUF files (env Q4X_QUANT_GGUF_Q8 / Q4X_QUANT_GGUF_IQ, defaulting to Box A's
 // paths); when a file is absent those cases print SKIP and the rest still decides the exit code. The AVX2
@@ -395,8 +398,18 @@ void check(bool ok, const char* what) {
     if (!ok) { std::printf("FAIL: %s\n", what); ++g_fail; }
 }
 
+// A tier as the test runs it: group 0 = one vec_dot_fn call per row; group G = vec_dot_rows_fn on G consecutive
+// rows and their G activations at once (G x G dots), keeping the diagonal (row r with activation r).
+struct Tier { CpuIsa isa; int group; };
+
+std::string tier_name(const Tier& t) {
+    std::string s = cpu_isa_name(t.isa);
+    if (t.group) s += "x" + std::to_string(t.group);
+    return s;
+}
+
 // Runs one case on every tier in `tiers`; failures increment g_fail.
-void run_case(int idx, const golden::Case& c, const std::vector<CpuIsa>& tiers) {
+void run_case(int idx, const golden::Case& c, const std::vector<Tier>& tiers) {
     const Golden* gold = golden_for(c.name);
     if (!gold) { std::printf("FAIL: %s has no fixture line\n", c.name); ++g_fail; return; }
     const int n = c.n;
@@ -420,37 +433,62 @@ void run_case(int idx, const golden::Case& c, const std::vector<CpuIsa>& tiers) 
         if (!f) { std::printf("FAIL: %s cannot open %s\n", c.name, loc.path.c_str()); ++g_fail; return; }
     }
     const size_t nt = tiers.size();
+    constexpr int kChunk = 8;   // rows handled together (the largest tier group); kRows is a multiple
+    const size_t wb = c.kind == 0 ? 0 : row_bytes(wt, n), qb = row_bytes(at, n);
     std::vector<float> x(n);
-    std::vector<uint8_t> w(c.kind == 0 ? 0 : row_bytes(wt, n));
-    std::vector<std::vector<uint8_t>> q(nt, std::vector<uint8_t>(row_bytes(at, n)));
+    std::vector<uint8_t> w(kChunk * wb);
+    std::vector<std::vector<uint8_t>> q(nt, std::vector<uint8_t>(kChunk * qb));
     std::vector<std::vector<float>> res(nt, std::vector<float>(golden::kRows));
     std::vector<golden::Sha256> out(nt);
+    std::vector<float> grid(kChunk * kChunk);
     golden::Sha256 in;
-    int first_diff = -1;
-    for (int r = 0; r < golden::kRows; ++r) {
-        if (c.kind == 1) golden::weight_row(idx, r, c.type, n, w.data());
-        if (c.kind == 2) {
-            const uint64_t off = loc.offset + (uint64_t)r * c.stride * w.size();
-            if (fseeko(f, (int64_t)off, SEEK_SET) != 0 || std::fread(w.data(), 1, w.size(), f) != w.size()) {
-                std::printf("FAIL: %s short read at row %d\n", c.name, r);
-                ++g_fail;
-                std::fclose(f);
-                return;
+    std::vector<int> first_diff(nt, -1);
+    for (int r0 = 0; r0 < golden::kRows; r0 += kChunk) {
+        for (int k = 0; k < kChunk; ++k) {
+            const int r = r0 + k;
+            uint8_t* wr = w.data() + k * wb;
+            if (c.kind == 1) golden::weight_row(idx, r, c.type, n, wr);
+            if (c.kind == 2) {
+                const uint64_t off = loc.offset + (uint64_t)r * c.stride * wb;
+                if (fseeko(f, (int64_t)off, SEEK_SET) != 0 || std::fread(wr, 1, wb, f) != wb) {
+                    std::printf("FAIL: %s short read at row %d\n", c.name, r);
+                    ++g_fail;
+                    std::fclose(f);
+                    return;
+                }
+            }
+            golden::act_row(idx, r, n, x.data());
+            in.update(wr, wb);
+            in.update(x.data(), x.size() * sizeof(float));
+            for (size_t t = 0; t < nt; ++t) {
+                uint8_t* qr = q[t].data() + k * qb;
+                std::memset(qr, 0x5a, qb);   // every byte must be written
+                quantize_row_fn(at, tiers[t].isa)(x.data(), qr, n);
+                if (c.kind == 0) out[t].update(qr, qb);
+                else if (tiers[t].group == 0) vec_dot_fn(wt, tiers[t].isa)(n, &res[t][r], wr, qr);
             }
         }
-        golden::act_row(idx, r, n, x.data());
-        in.update(w.data(), w.size());
-        in.update(x.data(), x.size() * sizeof(float));
         for (size_t t = 0; t < nt; ++t) {
-            std::memset(q[t].data(), 0x5a, q[t].size());   // every byte must be written
-            quantize_row_fn(at, tiers[t])(x.data(), q[t].data(), n);
-            if (c.kind == 0) out[t].update(q[t].data(), q[t].size());
-            else vec_dot_fn(wt, tiers[t])(n, &res[t][r], w.data(), q[t].data());
+            const int G = tiers[t].group;
+            if (c.kind == 0 || G == 0) continue;
+            for (int g0 = 0; g0 < kChunk; g0 += G) {
+                const void* act[kChunk];
+                float* o[kChunk];
+                for (int k = 0; k < G; ++k) {
+                    act[k] = q[t].data() + (g0 + k) * qb;
+                    o[k] = grid.data() + k * G;
+                }
+                vec_dot_rows_fn(wt, tiers[t].isa)(n, w.data() + g0 * wb, wb, G, act, G, o);
+                for (int k = 0; k < G; ++k) res[t][r0 + g0 + k] = grid[k * G + k];
+            }
         }
-        if (nt == 2 && first_diff < 0) {
-            const bool same = c.kind == 0 ? q[0] == q[1] : std::memcmp(&res[0][r], &res[1][r], 4) == 0;
-            if (!same) first_diff = r;
-        }
+        for (size_t t = 1; t < nt; ++t)
+            for (int k = 0; k < kChunk && first_diff[t] < 0; ++k) {
+                const int r = r0 + k;
+                const bool same = c.kind == 0 ? std::memcmp(q[0].data() + k * qb, q[t].data() + k * qb, qb) == 0
+                                              : std::memcmp(&res[0][r], &res[t][r], 4) == 0;
+                if (!same) first_diff[t] = r;
+            }
     }
     if (f) std::fclose(f);
     const std::string in_hex = in.hex();
@@ -464,12 +502,14 @@ void run_case(int idx, const golden::Case& c, const std::vector<CpuIsa>& tiers) 
         if (c.kind != 0) out[t].update(res[t].data(), res[t].size() * sizeof(float));
         const std::string hex = out[t].hex();
         const bool ok = hex == gold->out;
-        std::printf("%s: %-13s %-7s %s\n", ok ? "ok  " : "FAIL", c.name, cpu_isa_name(tiers[t]), hex.c_str());
+        std::printf("%s: %-13s %-9s %s\n", ok ? "ok  " : "FAIL", c.name, tier_name(tiers[t]).c_str(), hex.c_str());
         if (!ok) ++g_fail;
     }
-    if (first_diff >= 0) {
-        std::printf("FAIL: %s scalar != avx2 from row %d", c.name, first_diff);
-        if (c.kind != 0) std::printf(" (%.9g vs %.9g)", res[0][first_diff], res[1][first_diff]);
+    for (size_t t = 1; t < nt; ++t) {
+        const int r = first_diff[t];
+        if (r < 0) continue;
+        std::printf("FAIL: %s %s != %s from row %d", c.name, tier_name(tiers[0]).c_str(), tier_name(tiers[t]).c_str(), r);
+        if (c.kind != 0) std::printf(" (%.9g vs %.9g)", res[0][r], res[t][r]);
         std::printf("\n");
         ++g_fail;
     }
@@ -487,6 +527,7 @@ void bench(const std::vector<int>& threads, size_t mib) {
                        {"IQ2_S", QType::IQ2_S, 2560}, {"IQ1_M", QType::IQ1_M, 2560}};
     std::vector<CpuIsa> tiers = {CpuIsa::generic};
     if (cpu_has_avx2()) tiers.push_back(CpuIsa::avx2);
+    if (cpu_supports(CpuIsa::avx512)) tiers.push_back(CpuIsa::avx512);
     for (const B& b : types) {
         const size_t rb = row_bytes(b.t, b.n);
         const size_t rows = mib * 1024 * 1024 / rb;
@@ -558,9 +599,12 @@ int main(int argc, char** argv) {
     check(vec_dot_fn(QType::Q8_K, CpuIsa::generic) == nullptr, "no kernel for an activation-only type");
     check(vec_dot_fn(QType::IQ2_S, CpuIsa::generic) == vec_dot_iq2_s_q8_K_scalar, "generic tier is the scalar kernel");
 
-    std::vector<CpuIsa> tiers = {CpuIsa::generic};
-    if (cpu_has_avx2()) tiers.push_back(CpuIsa::avx2);
+    std::vector<Tier> tiers = {{CpuIsa::generic, 0}};
+    if (cpu_has_avx2()) tiers.insert(tiers.end(), {{CpuIsa::avx2, 0}, {CpuIsa::avx2, 8}});
     else std::printf("SKIP: avx2 tier (CPU lacks AVX2+FMA+F16C)\n");
+    // S2c: the AVX-512 tier must give the same bits, one token at a time and as 8 x 8 multi-token rows
+    if (cpu_supports(CpuIsa::avx512)) tiers.insert(tiers.end(), {{CpuIsa::avx512, 0}, {CpuIsa::avx512, 8}});
+    else std::printf("SKIP: avx512 tier (CPU lacks AVX-512 F/BW/VL/DQ/VNNI/VBMI/VPOPCNTDQ+BMI2)\n");
     std::printf("process ISA: %s\n", cpu_isa_name(cpu_isa()));
 
     int idx = 0;

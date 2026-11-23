@@ -8,6 +8,7 @@ Each ported file also carries the notice in its header (DESIGN-v2b 2.4). Owner: 
 | `src/quant/cpu/scalar.cpp` | ggml `ggml/src/ggml-common.h` (grids, sign masks); dot order of `ggml/src/ggml-cpu/arch/x86/quants.c` | llama.cpp `e6d624b9a` |
 | `src/quant/cpu/act.cpp` | ggml `ggml/src/ggml-cpu/arch/x86/quants.c` (`quantize_row_q8_0`), `ggml/src/ggml-quants.c` (`quantize_row_q8_K_ref`) | llama.cpp `e6d624b9a` |
 | `src/quant/cpu/x86_avx2.cpp` | ggml `ggml/src/ggml-cpu/arch/x86/quants.c` (AVX2 dots, `quantize_row_q8_0`); Strata `engine/src/quant/x86/q8k_avx2.inc` (`quantize_row_q8_K`) | llama.cpp `e6d624b9a`; Strata v0.2.19 `c6f6427d9de9` |
+| `src/quant/cpu/x86_avx512.cpp` | Strata `engine/src/kernels/cpu/iq_avx512.cpp` (IQ2_XXS / IQ2_S decode, `row_dot_x`, IQ1_M `rows_m`), `engine/src/kernels/cpu/expert.cpp` (Q2_0 VPMULTISHIFTQB unpack, VNNI dot); dot order of ggml `ggml/src/ggml-cpu/arch/x86/quants.c` | Strata v0.2.19 `c6f6427d9de9`; llama.cpp `e6d624b9a` |
 | `tests/test_quant_cpu.cpp`, `tools/qwen4exp_oracle/quant_golden.cpp` | none (fixtures call the oracle's own functions) | llama.cpp `e6d624b9a` |
 | `src/moe/miss_split.h` | Strata `engine/include/strata/core/pcie_share_rule.hpp` + `engine/src/program/generate.cpp` (PcieAuto) | v0.2.19 `c6f6427d9de9` |
 | `src/quant/gpu/vecdot_q.cuh` | ggml `ggml/src/ggml-cuda/vecdotq.cuh`, `ggml/src/ggml-common.h`, `ggml/src/ggml-quants.c` (`dequantize_row_*`) | llama.cpp `e6d624b9a` |

@@ -13,6 +13,7 @@
 #include "../../core/types.h"
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -203,21 +204,64 @@ bool cpu_has_avx2_fma_f16c() {
 #endif
 }
 
-CpuIsa pick_isa() {
-    const bool avx2 = cpu_has_avx2_fma_f16c();
-    const char* env = std::getenv("Q4X_CPU_ISA");
-    if (env && std::strcmp(env, "generic") == 0) return CpuIsa::generic;
-    return avx2 ? CpuIsa::avx2 : CpuIsa::generic;
+// What x86_avx512.cpp is compiled for (CMakeLists.txt), with the OS saving the zmm and mask state.
+bool cpu_has_avx512_tier() {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    __builtin_cpu_init();
+    return cpu_has_avx2_fma_f16c() && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+           __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") &&
+           __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512vbmi") &&
+           __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("bmi2");
+#elif defined(_MSC_VER) && defined(_M_X64)
+    if (!cpu_has_avx2_fma_f16c() || (_xgetbv(0) & 0xe6) != 0xe6) return false;
+    int r[4];
+    __cpuidex(r, 7, 0);
+    const unsigned b = (unsigned)r[1], c = (unsigned)r[2];
+    const unsigned need_b = (1u << 16) | (1u << 17) | (1u << 30) | (1u << 31) | (1u << 8);   // F DQ BW VL BMI2
+    const unsigned need_c = (1u << 1) | (1u << 11) | (1u << 14);                             // VBMI VNNI VPOPCNTDQ
+    return (b & need_b) == need_b && (c & need_c) == need_c;
+#else
+    return false;
+#endif
+}
+
+// The generic and avx2 tiers' multi-token rows: one dot per (row, token).
+template <VecDotFn F>
+void rows_of(int n, const void* w, size_t stride, int nrows, const void* const* act, int nt, float* const* out) {
+    for (int r = 0; r < nrows; ++r)
+        for (int t = 0; t < nt; ++t) F(n, &out[t][r], (const uint8_t*)w + (size_t)r * stride, act[t]);
 }
 
 } // namespace
 
+CpuIsa cpu_isa_from(const char* env, bool has_avx2, bool has_avx512) {
+    const CpuIsa dflt = has_avx2 ? CpuIsa::avx2 : CpuIsa::generic;
+    if (!env) return dflt;
+    if (std::strcmp(env, "generic") == 0) return CpuIsa::generic;
+    if (std::strcmp(env, "avx512") == 0 && has_avx512) return CpuIsa::avx512;
+    return dflt;   // unset, empty, "avx2", unknown, or a tier the CPU lacks
+}
+
+bool cpu_supports(CpuIsa isa) {
+    static const bool avx2 = cpu_has_avx2_fma_f16c(), avx512 = cpu_has_avx512_tier();
+    return isa == CpuIsa::generic || (isa == CpuIsa::avx2 && avx2) || (isa == CpuIsa::avx512 && avx512);
+}
+
 CpuIsa cpu_isa() {
-    static const CpuIsa isa = pick_isa();
+    static const CpuIsa isa = [] {
+        const char* env = std::getenv("Q4X_CPU_ISA");
+        const CpuIsa picked = cpu_isa_from(env, cpu_supports(CpuIsa::avx2), cpu_supports(CpuIsa::avx512));
+        if (env && *env && std::strcmp(env, cpu_isa_name(picked)) != 0)
+            std::fprintf(stderr, "Q4X_CPU_ISA=%s: unknown (generic|avx2|avx512) or not supported by this CPU, using %s\n",
+                         env, cpu_isa_name(picked));
+        return picked;
+    }();
     return isa;
 }
 
-const char* cpu_isa_name(CpuIsa isa) { return isa == CpuIsa::avx2 ? "avx2" : "generic"; }
+const char* cpu_isa_name(CpuIsa isa) {
+    return isa == CpuIsa::avx512 ? "avx512" : isa == CpuIsa::avx2 ? "avx2" : "generic";
+}
 
 QType vec_dot_type(QType weight) {
     switch (weight) {
@@ -229,6 +273,16 @@ QType vec_dot_type(QType weight) {
 
 VecDotFn vec_dot_fn(QType weight, CpuIsa isa) {
 #if defined(__x86_64__) || defined(_M_X64)
+    if (isa == CpuIsa::avx512) {
+        switch (weight) {
+            case QType::Q8_0:    return vec_dot_q8_0_q8_0_avx512;
+            case QType::Q2_0:    return vec_dot_q2_0_q8_0_avx512;
+            case QType::IQ2_XXS: return vec_dot_iq2_xxs_q8_K_avx512;
+            case QType::IQ2_S:   return vec_dot_iq2_s_q8_K_avx512;
+            case QType::IQ1_M:   return vec_dot_iq1_m_q8_K_avx512;
+            default:             return nullptr;
+        }
+    }
     if (isa == CpuIsa::avx2) {
         switch (weight) {
             case QType::Q8_0:    return vec_dot_q8_0_q8_0_avx2;
@@ -252,9 +306,44 @@ VecDotFn vec_dot_fn(QType weight, CpuIsa isa) {
     }
 }
 
+VecDotRowsFn vec_dot_rows_fn(QType weight, CpuIsa isa) {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (isa == CpuIsa::avx512) {
+        switch (weight) {
+            case QType::Q8_0:    return vec_dot_rows_q8_0_q8_0_avx512;
+            case QType::Q2_0:    return vec_dot_rows_q2_0_q8_0_avx512;
+            case QType::IQ2_XXS: return vec_dot_rows_iq2_xxs_q8_K_avx512;
+            case QType::IQ2_S:   return vec_dot_rows_iq2_s_q8_K_avx512;
+            case QType::IQ1_M:   return vec_dot_rows_iq1_m_q8_K_avx512;
+            default:             return nullptr;
+        }
+    }
+    if (isa == CpuIsa::avx2) {
+        switch (weight) {
+            case QType::Q8_0:    return rows_of<vec_dot_q8_0_q8_0_avx2>;
+            case QType::Q2_0:    return rows_of<vec_dot_q2_0_q8_0_avx2>;
+            case QType::IQ2_XXS: return rows_of<vec_dot_iq2_xxs_q8_K_avx2>;
+            case QType::IQ2_S:   return rows_of<vec_dot_iq2_s_q8_K_avx2>;
+            case QType::IQ1_M:   return rows_of<vec_dot_iq1_m_q8_K_avx2>;
+            default:             return nullptr;
+        }
+    }
+#else
+    (void)isa;
+#endif
+    switch (weight) {
+        case QType::Q8_0:    return rows_of<vec_dot_q8_0_q8_0_scalar>;
+        case QType::Q2_0:    return rows_of<vec_dot_q2_0_q8_0_scalar>;
+        case QType::IQ2_XXS: return rows_of<vec_dot_iq2_xxs_q8_K_scalar>;
+        case QType::IQ2_S:   return rows_of<vec_dot_iq2_s_q8_K_scalar>;
+        case QType::IQ1_M:   return rows_of<vec_dot_iq1_m_q8_K_scalar>;
+        default:             return nullptr;
+    }
+}
+
 QuantizeRowFn quantize_row_fn(QType act, CpuIsa isa) {
 #if defined(__x86_64__) || defined(_M_X64)
-    if (isa == CpuIsa::avx2) {
+    if (isa == CpuIsa::avx2 || isa == CpuIsa::avx512) {
         if (act == QType::Q8_0) return quantize_row_q8_0_avx2;
         if (act == QType::Q8_K) return quantize_row_q8_K_avx2;
         return nullptr;

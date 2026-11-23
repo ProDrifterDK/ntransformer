@@ -44,16 +44,28 @@ using VecDotFn = void (*)(int n, float* s, const void* vx, const void* vy);
 // Quantize k floats into activation blocks; k is a multiple of the activation block size.
 using QuantizeRowFn = void (*)(const float* x, void* y, int64_t k);
 
-enum class CpuIsa { generic, avx2 };
+// Multi-token rows: out[t][r] = dot(weight row r, act[t]) for r in [0, nrows) and t in [0, nt); weight row r
+// starts at w + r * row_stride, act[t] is one activation row of n values. Window-invariant on every tier:
+// out[t][r] has the bits of vec_dot_fn(weight, isa) on that row and token for any nt, nrows or split of
+// tokens and rows into calls.
+using VecDotRowsFn = void (*)(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt,
+                              float* const* out);
 
-// Picked once per process: Q4X_CPU_ISA=generic|avx2 (avx512 is S2c's opt-in and maps to avx2 here);
-// default avx2 when the CPU has AVX2+FMA+F16C, else generic. Both give the same bits.
+enum class CpuIsa { generic, avx2, avx512 };
+
+// Picked once per process from Q4X_CPU_ISA (cpu_isa_from with the CPU's features): generic | avx2 | avx512.
+// Default (unset) avx2 when the CPU has AVX2+FMA+F16C, else generic; avx512 only when asked and supported
+// (AVX-512 F/BW/VL/DQ/VNNI/VBMI/VPOPCNTDQ + BMI2), else the default; unknown values give the default with a
+// warning on stderr. Every tier gives the oracle's bits; avx512 is faster per token on multi-token rows.
 CpuIsa cpu_isa();
+CpuIsa cpu_isa_from(const char* env, bool has_avx2, bool has_avx512);
+bool cpu_supports(CpuIsa isa);
 const char* cpu_isa_name(CpuIsa isa);
 
 // Kernel for a weight type (nullptr when the type has no CPU kernel), the activation type it consumes,
-// and that activation type's quantizer (nullptr for other types).
+// and that activation type's quantizer (nullptr for other types). The avx512 tier uses the avx2 quantizers.
 VecDotFn vec_dot_fn(QType weight, CpuIsa isa);
+VecDotRowsFn vec_dot_rows_fn(QType weight, CpuIsa isa);
 QType vec_dot_type(QType weight);
 QuantizeRowFn quantize_row_fn(QType act, CpuIsa isa);
 size_t row_bytes(QType t, int64_t n);  // bytes of n values of type t; 0 for an unknown type
@@ -76,6 +88,18 @@ void vec_dot_iq2_s_q8_K_avx2(int n, float* s, const void* vx, const void* vy);
 void vec_dot_iq1_m_q8_K_avx2(int n, float* s, const void* vx, const void* vy);
 void quantize_row_q8_0_avx2(const float* x, void* y, int64_t k);
 void quantize_row_q8_K_avx2(const float* x, void* y, int64_t k);
+
+// AVX-512 tier (x86_avx512.cpp, S2c); call only when cpu_supports(CpuIsa::avx512). Same bits as the AVX2 tier.
+void vec_dot_q8_0_q8_0_avx512(int n, float* s, const void* vx, const void* vy);
+void vec_dot_q2_0_q8_0_avx512(int n, float* s, const void* vx, const void* vy);
+void vec_dot_iq2_xxs_q8_K_avx512(int n, float* s, const void* vx, const void* vy);
+void vec_dot_iq2_s_q8_K_avx512(int n, float* s, const void* vx, const void* vy);
+void vec_dot_iq1_m_q8_K_avx512(int n, float* s, const void* vx, const void* vy);
+void vec_dot_rows_q8_0_q8_0_avx512(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt, float* const* out);
+void vec_dot_rows_q2_0_q8_0_avx512(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt, float* const* out);
+void vec_dot_rows_iq2_xxs_q8_K_avx512(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt, float* const* out);
+void vec_dot_rows_iq2_s_q8_K_avx512(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt, float* const* out);
+void vec_dot_rows_iq1_m_q8_K_avx512(int n, const void* w, size_t row_stride, int nrows, const void* const* act, int nt, float* const* out);
 #endif
 
 } // namespace nt::quant
