@@ -198,19 +198,94 @@ Rules:
   `Q4X_MISS_SPLIT=fixed|auto|<0..1>` spellings are refused. They are now `Q4X_MISS_SHARE`
   values under `hybrid`.
 
-Fixed shares on the RX 9070 XT box with the probe of 2026-11-23. The artifact
-`docs/benchmarks/hwprobe-9070xt-2026-11-23.json` gives H2D 14.44 GB/s and a Q8_0 CPU rate of
-54.5 GB/s. Six probe runs on the model drive that day gave H2D 14.42-14.44 GB/s and Q8_0
-49.1-55.8 GB/s:
+Fixed shares on the RX 9070 XT box with the probe of 2026-11-23. The probe measures `R` for every
+pair on the CPU lane itself (`moe::lane_rate`: S5's `CpuExperts` on the engine's default pool, one
+token, 10 experts per layer, about 96 MB of synthetic experts so the weights come from DRAM, median
+of 5 readings of 0.12 s), in the shipped HIP build. The artifact
+`docs/benchmarks/hwprobe-9070xt-2026-11-23.json` is the median of three runs on the model drive
+(H2D 14.42-14.43 GB/s in all three):
 
-| Expert pair | R (GB/s) | k | `hybrid fixed` share | Strata PcieAuto converged to |
-|---|---|---|---|---|
-| Q8_0 x Q8_0 | 49.1-55.8, measured; 54.5 in the artifact | 1.85 | 0.15 (0.10 at R >= 54.6) | 0.15 |
-| IQ2_S / IQ2_XXS / IQ1_M x Q2_0 | 19.55, Strata's Box A pool rate until S2/S5 measure it | 1.24 | 0.35 | 0.35-0.45 |
+| Expert pair | R in the artifact (3 runs) | k | `hybrid fixed` share (3 runs) | before (placeholder) | Strata PcieAuto converged to |
+|---|---|---|---|---|---|
+| Q8_0 x Q8_0 | 45.6 (43.2-45.6, one 32.0 under load) | 1.85 | 0.15 (0.15, 0.15, 0.20) | 0.15 at 54.5 (probe-local kernel) | 0.15 |
+| IQ2_S x Q2_0 | 21.3 (20.9-23.7) | 1.34 | 0.35 (0.35, 0.30, 0.35) | 0.35 at 19.55 | 0.35-0.45 (whole mix) |
+| IQ2_XXS x Q2_0 | 14.6 (14.6-17.8) | 0.95 | 0.50 (0.50, 0.45, 0.40) | 0.35 at 19.55 | |
+| IQ1_M x Q2_0 | 13.2 (12.7-13.9) | 0.87 | 0.55 (0.55, 0.55, 0.60) | 0.35 at 19.55 | |
 
-The Q8_0 share sits next to a rounding edge. The raw share is 0.125 at R = 7 x link / 1.85,
-which is 54.6 GB/s at this link. One of the six runs (55.8 GB/s) rounds down to 0.10. Within a
-cached probe the share is fixed. Re-running the probe (`force`, or a new probe key) can move it
-by one 0.05 step on this box, and therefore change the bits. When comparing runs, record the
-probe artifact alongside the outputs. Pin the share with `Q4X_MISS_SHARE=0.15` when two
-machines or two probe runs must match.
+So on the IQ2_XS file the 11 IQ2_XXS layers now send half their misses over PCIe and the 3 IQ1_M
+layers 55 %, where the placeholder gave 35 % for all 48 layers; the 34 IQ2_S layers keep 0.35. The
+Q8_0 rate moved from 54.5 (the old probe-local dot, next to the 0.15 -> 0.10 step at 54.6) to 45.6
+(the lane), 16 % below that step and 24 % above the 0.15 -> 0.20 step at 36.8.
+
+The table also shows the problem: a 0.05 step of the share is about +-8 % wide in `R`, and lane
+readings swing more than that between probe runs under desktop load. A re-probe must not move the
+share (and the hybrid output bits) on noise, so the probe has hysteresis (`keep_share_inputs` in
+`src/platform/hw_probe.h`): a forced re-measure on a machine whose cache has the same key keeps the
+cached H2D and each cached measured CPU rate unless the new reading differs by more than 35 % of it
+(`kShareInputBand`). It is deterministic: the result depends only on the cached and the new
+readings. Placeholder and zero rates are always replaced. Other hardware has another key and is
+measured afresh. To take a new rate after a smaller real change, delete the cache. The first probe
+on a machine still decides that machine's shares, so pin the share (for example
+`Q4X_MISS_SHARE=0.15`) when two machines must match bit for bit, and record the probe artifact with
+the outputs of a gated run.
+
+## Expert formats and their bandwidth gates (DESIGN-v2b 2.2, 9)
+
+Where each S3a/S3b GPU format occurs in the supported files, from the engine's `--inspect` of the
+ISTA IQ2_XS file (bytes by class and type) and the Q8_0 file:
+
+| Format | Occurs as | GPU kernel | Bandwidth gate |
+|---|---|---|---|
+| Q8_0 | Q8_0 file: dense and routed experts; IQ2_XS file: 7 small shared-expert tensors | `k_dense_gemv`, K4/K5 | existing |
+| Q2_0 | IQ2_XS file: routed-expert down (48 layers), 5 shared-expert down; MTP pack experts | S3a GEMV, S4 | S3a: 2560 x 10240 >= 384 GB/s (met, 421-460) |
+| IQ4_NL, IQ4_XS, Q6_K, IQ3_S | IQ2_XS file: dense projections, shared expert, embeddings, PLE table | S3a / S3b GEMV | dense GEMV at 2560 x 10240 >= 384 GB/s (IQ3_S 412 met) |
+| IQ2_S, IQ2_XXS, IQ1_M | IQ2_XS file: routed-expert gate/up only (34 / 11 / 3 layers, [2560, 640] per expert); nothing dense | S3b GEMV (correctness), S4 expert kernels | moved to S4 (below) |
+
+Operator decision on S3b's bandwidth finding (2026-11-23, recorded here, no kernel work):
+IQ2_S, IQ2_XXS and IQ1_M appear in the supported files only as routed-expert gate/up matrices,
+so their bandwidth gate is not the dense 10240 x 2560 GEMV gate. It moves to S4's expert kernels,
+measured at the real expert shapes (gate and up [2560, 640] per expert, with the Q2_0 down
+[640, 2560]) and at the decode and verify batch sizes those kernels run. S3b keeps its correctness
+acceptance (rel <= 4.7e-8 vs f64, every column of ncols 1..8 bit-equal to ncols 1, oracle dequant
+and grid hashes). S3b's measured numbers at 10240 rows x 2560 cols, ncols 1, gfx1201, more than
+512 MB rotated (`stage-s3b-b2.out`; gate 384 GB/s = 60 % of 640):
+
+| Format | GB/s | vs 384 |
+|---|---|---|
+| IQ3_S | 412.3 | met (stays a dense gate) |
+| IQ2_S | 350.4 | -9 % |
+| IQ2_XXS | 343.2 | -11 % |
+| IQ1_M | 333.9 | -13 % |
+
+At ncols 8 the same kernels give IQ3_S 228, IQ2_S 187, IQ2_XXS 121, IQ1_M 137 GB/s. S3b's
+diagnosis: cache-resident times equal the DRAM ones, so the kernels are not DRAM-bound at this
+shape. An empty kernel of the same grid takes about 4.9 us to launch, and the dependent weight-load
+-> grid-gather chain over 3 short iterations per row (2560 cols = 10 blocks) sets the time. About
+15 bit-preserving variants (LDS grids, rows per warp, persistent CTAs) stay within 5 %. llama.cpp's
+own HIP `mul_mat_vec_q` is 1.9-2.5x slower at 4096 x 14336.
+
+## CPU lane swiglu: `Q4X_CPU_SILU`
+
+| Variable | Values | Default (exact) | Breaks I7? |
+|---|---|---|---|
+| `Q4X_CPU_SILU` | `native`, `avx2`, `avx512` | `native` | no |
+
+The CPU lane's swiglu (`src/moe/cpu_experts.cpp`, S5) reproduces the oracle's
+`ggml_vec_swiglu_f32`. Unlike the five dots, that function is not ISA-independent in ggml: it calls
+`ggml_v_expf`, whose AVX-512 form (polynomial ending in + 1, then `scalef`) and AVX2 form
+(exponent add) round differently on 8,195 of 84,256 test inputs. A `GGML_NATIVE` oracle build uses
+the AVX-512 form on a CPU with AVX512F+DQ (Box A, Zen 4) and the AVX2 form otherwise (Box B, Zen 3).
+`native`, the default, picks the form of a native oracle build on the CPU it runs on, so the CPU
+lane stays bit-equal to ggml's native build on each box. S5's E4 check: the `avx512` emulation
+hashes to the oracle binary's own `ggml_vec_swiglu_f32` (FNV d07bc4b3669a0430 over the 84,256
+inputs) and the `avx2` emulation is bit-equal to ggml's AVX2 intrinsics.
+
+This does not contradict "AVX2 first-class, AVX-512 opt-in" (DESIGN-v2b 2.4). That rule is about
+the instructions and kernels the engine runs: the dot tier (`Q4X_CPU_ISA`) is AVX2 by default and
+the AVX-512 kernels run only when asked. `Q4X_CPU_SILU` does not choose instructions. Both forms are
+the same portable C++ (one lane at a time, `std::fma`, contraction off), so `avx512` runs on an
+AVX2-only CPU too. It chooses which rounding to reproduce, and the exact default is the rounding of
+the oracle the box is compared with. The dots need no such switch because the oracle's dots use the
+AVX2 order on both boxes. The consequence is that CPU-lane bits on Box A and Box B differ in swiglu,
+each matching its own oracle. To compare the two boxes bit for bit, set `Q4X_CPU_SILU=avx2` on
+Box A. The GPU lane's `k_silu_glu` (`q4x_moe.cu`) matches neither form; that belongs to Q3/Q5.
