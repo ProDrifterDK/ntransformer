@@ -34,11 +34,15 @@ void dequant_launch(const void* src, int64_t n, __half* dst, cudaStream_t stream
 
 DequantF16Fn dequant_f16_fn(GGMLType type) {
     switch ((int)type) {
-        case (int)kGGMLTypeQ2_0:    return dequant_launch<FmtQ2_0>;
-        case (int)GGMLType::IQ4_NL: return dequant_launch<FmtIQ4_NL>;
-        case (int)GGMLType::IQ4_XS: return dequant_launch<FmtIQ4_XS>;
-        case (int)GGMLType::Q6_K:   return dequant_launch<FmtQ6_K>;
-        default:                    return nullptr;
+        case (int)kGGMLTypeQ2_0:     return dequant_launch<FmtQ2_0>;
+        case (int)GGMLType::IQ4_NL:  return dequant_launch<FmtIQ4_NL>;
+        case (int)GGMLType::IQ4_XS:  return dequant_launch<FmtIQ4_XS>;
+        case (int)GGMLType::Q6_K:    return dequant_launch<FmtQ6_K>;
+        case (int)GGMLType::IQ3_S:   return dequant_launch<FmtIQ3_S>;
+        case (int)GGMLType::IQ2_S:   return dequant_launch<FmtIQ2_S>;
+        case (int)GGMLType::IQ2_XXS: return dequant_launch<FmtIQ2_XXS>;
+        case (int)GGMLType::IQ1_M:   return dequant_launch<FmtIQ1_M>;
+        default:                     return nullptr;
     }
 }
 
