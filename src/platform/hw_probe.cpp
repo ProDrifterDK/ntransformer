@@ -6,7 +6,7 @@
 
 #include "hw_probe.h"
 
-#include "model/qwen4exp/q4x_reader.h"
+#include "io/direct_reader.h"
 
 #include <cuda_runtime.h>
 
@@ -41,7 +41,7 @@
 
 namespace nt::platform {
 
-namespace rd = nt::q4x;   // the engine's O_DIRECT reader pool (moves to nt::io with S8a)
+namespace rd = nt::io;   // the engine's O_DIRECT reader pool (moved from nt::q4x by S8a)
 
 namespace {
 
