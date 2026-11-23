@@ -27,7 +27,9 @@
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
-//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does
+//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does;
+//                    other weight types take their ggml-cpu vec_dot_type activations
+//                    (q4x_dense.h: q8_0, q8_K or BF16)
 //   Q4X_DUMP=<dir>   oracle-format activation dump of the prompt pass (qwen4exp-dump-v1)
 //   Q4X_DUMP_GEN=1   also dump the generated tokens (one chunk per token)
 //   Q4X_DUMP_FILTER=<regex>  with Q4X_DUMP: keep only the tensors whose key (e.g. Kcur-3.dup1)

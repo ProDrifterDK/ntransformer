@@ -13,6 +13,7 @@
 
 #include "q4x_attn.h"
 #include "q4x_config.h"
+#include "q4x_dense.h"
 #include "q4x_gdn.h"
 #include "q4x_hc.h"
 #include "q4x_model.h"
@@ -407,20 +408,23 @@ struct LayerW {
     bool recr = false;
     HcMixWeights hc_attn, hc_ffn;
     // gated DeltaNet
-    const uint8_t *qkv = nullptr, *zgate = nullptr, *beta = nullptr, *alpha = nullptr, *ssm_out = nullptr;
+    DenseW qkv, zgate, beta, alpha, ssm_out;
     const float *conv1d = nullptr, *dt_bias = nullptr, *ssm_a = nullptr, *ssm_norm = nullptr;
     // full attention + QSA indexer
-    const uint8_t *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr;
+    DenseW wq, wk, wv, wo;
     const float *q_norm = nullptr, *k_norm = nullptr;
     const float *idx_k = nullptr, *idx_q = nullptr, *idx_k_norm = nullptr, *idx_q_norm = nullptr;
-    // MoE
+    // MoE. The router and the shared-expert gate are widened to F32 at load; *_bf16 records a
+    // BF16 source, whose activations the parity mode rounds to BF16 as ggml-cpu does.
     const float *router = nullptr, *sh_gate_inp = nullptr;
-    const uint8_t *sh_gate = nullptr, *sh_up = nullptr, *sh_down = nullptr;
+    bool router_bf16 = false, sh_gate_inp_bf16 = false;
+    DenseW sh_gate, sh_up, sh_down;
     // PLE
     bool ple = false;
     PleWeights plew;
-    // streamed expert tensors
+    // streamed expert tensors and their types (gate and up share one)
     const GGUFTensorInfo* exps[3] = {nullptr, nullptr, nullptr};   // gate, up, down
+    GGMLType gu_type = GGMLType::Q8_0, down_type = GGMLType::Q8_0;
 };
 
 struct Engine::Impl {
@@ -452,9 +456,12 @@ struct Engine::Impl {
 
     std::vector<LayerW> L;
     HcMixWeights head_mix;
-    const uint8_t* w_out = nullptr;
+    DenseW w_out;
     const uint8_t* tok_embd_host = nullptr;   // mmap
     size_t tok_row_bytes = 0;
+    GGMLType tok_type = GGMLType::Q8_0;
+    uint8_t* h_tokrow = nullptr;   // non-Q8_0 token_embd: the row's bytes, dequantized on the device
+    uint8_t* tokrow_d = nullptr;
 
     // states
     std::vector<float*> gdn_conv, gdn_state;   // per layer (null for full layers)
@@ -486,6 +493,10 @@ struct Engine::Impl {
     // pipelined experts reuse for their h, so that a late expert's gate/up still reads x.
     int8_t* aqx = nullptr;
     float* adx = nullptr;
+    // Non-Q8_0 routed experts (q4x_dense.h): x prepared once per layer for gate/up (xqx / xfx),
+    // and each slot's h prepared for down at slot k's offset (xqh / xfh).
+    uint8_t *xqx = nullptr, *xqh = nullptr;
+    float *xfx = nullptr, *xfh = nullptr;
     float *result_norm = nullptr, *logits_d = nullptr, *amax_scratch = nullptr;
     int32_t* amax_idx = nullptr;
     uint8_t* rows_d = nullptr;
@@ -622,13 +633,17 @@ struct Engine::Impl {
         return dev;
     }
 
-    const uint8_t* q8(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
+    // A dense matrix of any type with a GEMV in q4x_dense.h, uploaded as stored.
+    DenseW dense(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
         need(ti, what);
-        if (ti->ggml_type != GGMLType::Q8_0)
-            throw std::runtime_error("qwen4exp: " + what + " is not Q8_0");
+        if (!dense_gemv_supported(ti->ggml_type))
+            throw std::runtime_error("qwen4exp: " + what + " has type " + std::to_string((int)ti->ggml_type) +
+                                     ", which has no GEMV");
         if (ti->shape.size() < 2 || ti->shape[0] != cols || ti->shape[1] != rows)
             throw std::runtime_error("qwen4exp: " + what + " has an unexpected shape");
-        return static_cast<const uint8_t*>(upload_raw(ti));
+        if (dense_row_bytes(ti->ggml_type, cols) * (size_t)rows != ti->nbytes)
+            throw std::runtime_error("qwen4exp: " + what + " size does not match its type and shape");
+        return DenseW{upload_raw(ti), ti->ggml_type};
     }
 
     // F32 tensor; BF16 and F16 are converted to F32 on the host (exact).
@@ -678,8 +693,8 @@ struct Engine::Impl {
                  inv.attn_qkv == Variant::Separate,
              "merged GDN/attention projections (not wired in T2.1)");
         want(inv.ple_table_scale == nullptr, "per_layer_token_embd scale tensor (not wired in T2.1)");
-        want(inv.token_embd && inv.token_embd->ggml_type == GGMLType::Q8_0, "token_embd must be Q8_0");
-        want(inv.output && inv.output->ggml_type == GGMLType::Q8_0, "output.weight must be Q8_0");
+        want(inv.token_embd && dense_dequant_supported(inv.token_embd->ggml_type), "token_embd type has no dequant");
+        want(inv.output && dense_gemv_supported(inv.output->ggml_type), "output.weight type has no GEMV");
     }
 
     void init() {
@@ -695,6 +710,9 @@ struct Engine::Impl {
         pd.kernel = cfg.ple_conv_kernel;
         pd.dilation = cfg.ple_ngram_size;
         pd.eps = cfg.norm_eps;
+        if (inv.ple_table) pd.row_type = inv.ple_table->ggml_type;
+        if (pd.row_type != GGMLType::Q8_0 && pd.row_type != GGMLType::IQ4_NL)
+            throw std::runtime_error("qwen4exp: per_layer_token_embd must be Q8_0 or IQ4_NL");
         ashape.n_head = cfg.n_head;
         ashape.n_head_kv = cfg.n_head_kv;
         ashape.head_dim = cfg.head_dim_k;
@@ -745,33 +763,41 @@ struct Engine::Impl {
             auto hc = [&](const char* side, HcMixWeights& hw) {
                 const std::string sd = side;
                 hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
+                std::vector<DenseW> ws;
                 if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
-                    hw.down_inject = q8(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult);
+                    ws.push_back(dense(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult));
+                    hw.down_inject = static_cast<const uint8_t*>(ws.back().w);
                 } else {
-                    hw.down = q8(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
-                                 cfg.hc_low_rank);
-                    hw.inject = q8(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
-                                   cfg.hc_mult);
+                    ws.push_back(dense(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
+                                       cfg.hc_low_rank));
+                    hw.down = static_cast<const uint8_t*>(ws.back().w);
+                    ws.push_back(dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
+                                       cfg.hc_mult));
+                    hw.inject = static_cast<const uint8_t*>(ws.back().w);
                 }
-                hw.up = q8(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD);
+                ws.push_back(dense(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
+                hw.up = static_cast<const uint8_t*>(ws.back().w);
+                hw.type = ws[0].type;
+                for (const DenseW& d : ws)
+                    if (d.type != hw.type) throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_* mix weight types");
             };
             hc("attn", w.hc_attn);
             hc("ffn", w.hc_ffn);
             if (w.recr) {
-                w.qkv = q8(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
-                w.zgate = q8(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
-                w.beta = q8(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
-                w.alpha = q8(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
-                w.ssm_out = q8(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
+                w.qkv = dense(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
+                w.zgate = dense(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
+                w.beta = dense(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
+                w.alpha = dense(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
+                w.ssm_out = dense(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
                 w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)kGdnConvK * kGdnConvDim);
                 w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", kGdnVHeads);
                 w.ssm_a = f32(T("ssm_a"), p + "ssm_a", kGdnVHeads);
                 w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", kGdnHeadDim);
             } else {
-                w.wq = q8(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
-                w.wk = q8(T("attn_k.weight"), p + "attn_k", H, nkv);
-                w.wv = q8(T("attn_v.weight"), p + "attn_v", H, nkv);
-                w.wo = q8(T("attn_output.weight"), p + "attn_output", nq, H);
+                w.wq = dense(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
+                w.wk = dense(T("attn_k.weight"), p + "attn_k", H, nkv);
+                w.wv = dense(T("attn_v.weight"), p + "attn_v", H, nkv);
+                w.wo = dense(T("attn_output.weight"), p + "attn_output", nq, H);
                 w.q_norm = f32(T("attn_q_norm.weight"), p + "attn_q_norm", cfg.head_dim_k);
                 w.k_norm = f32(T("attn_k_norm.weight"), p + "attn_k_norm", cfg.head_dim_k);
                 const int idn = cfg.indexer_n_head * cfg.indexer_head_dim;
@@ -781,18 +807,38 @@ struct Engine::Impl {
                 w.idx_q_norm = f32(T("indexer.q_norm.weight"), p + "indexer.q_norm", cfg.indexer_head_dim);
             }
             w.router = f32(T("ffn_gate_inp.weight"), p + "ffn_gate_inp", (int64_t)H * cfg.n_expert);
+            w.router_bf16 = T("ffn_gate_inp.weight")->ggml_type == GGMLType::BF16;
             w.sh_gate_inp = f32(T("ffn_gate_inp_shexp.weight"), p + "ffn_gate_inp_shexp", H);
-            w.sh_gate = q8(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
-            w.sh_up = q8(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
-            w.sh_down = q8(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
+            w.sh_gate_inp_bf16 = T("ffn_gate_inp_shexp.weight")->ggml_type == GGMLType::BF16;
+            w.sh_gate = dense(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
+            w.sh_up = dense(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
+            w.sh_down = dense(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
             w.exps[0] = need(T("ffn_gate_exps.weight"), p + "ffn_gate_exps");
             w.exps[1] = need(T("ffn_up_exps.weight"), p + "ffn_up_exps");
             w.exps[2] = need(T("ffn_down_exps.weight"), p + "ffn_down_exps");
+            w.gu_type = w.exps[0]->ggml_type;
+            w.down_type = w.exps[2]->ggml_type;
+            if (w.exps[1]->ggml_type != w.gu_type)
+                throw std::runtime_error("qwen4exp: " + p + "ffn_gate_exps / ffn_up_exps types differ");
+            for (int pidx = 0; pidx < 3; ++pidx) {
+                const GGUFTensorInfo* ti = w.exps[pidx];
+                const int64_t cols = pidx < 2 ? H : cfg.n_ff_exp, rows = pidx < 2 ? cfg.n_ff_exp : H;
+                if (!dense_gemv_supported(ti->ggml_type) || ti->ggml_type == GGMLType::BF16 || ti->shape.size() != 3 ||
+                    ti->shape[0] != cols || ti->shape[1] != rows || ti->shape[2] != cfg.n_expert ||
+                    dense_row_bytes(ti->ggml_type, cols) * (size_t)rows * (size_t)cfg.n_expert != ti->nbytes)
+                    throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
+            }
+            if ((w.gu_type == GGMLType::Q8_0) != (w.down_type == GGMLType::Q8_0))
+                throw std::runtime_error("qwen4exp: " + p + "mixes Q8_0 and other expert types");
             w.ple = cfg.is_ple(l);
             if (w.ple) {
                 const int ed = pd.emb_dim();
-                w.plew.key = q8(T("ple_key.weight"), p + "ple_key", ed, HD);
-                w.plew.value = q8(T("ple_value.weight"), p + "ple_value", ed, H);
+                const DenseW pk = dense(T("ple_key.weight"), p + "ple_key", ed, HD);
+                const DenseW pv = dense(T("ple_value.weight"), p + "ple_value", ed, H);
+                if (pk.type != pv.type) throw std::runtime_error("qwen4exp: " + p + "ple_key/ple_value types differ");
+                w.plew.key = static_cast<const uint8_t*>(pk.w);
+                w.plew.value = static_cast<const uint8_t*>(pv.w);
+                w.plew.type = pk.type;
                 w.plew.norm_key = f32(T("ple_norm_key.weight"), p + "ple_norm_key", HD);
                 w.plew.norm_query = f32(T("ple_norm_query.weight"), p + "ple_norm_query", HD);
                 w.plew.norm_conv = f32(T("ple_norm_conv.weight"), p + "ple_norm_conv", HD);
@@ -804,12 +850,21 @@ struct Engine::Impl {
                         resident_bytes / 1e9, secs_since(t0));
         }
         head_mix.norm = f32(need(inv.hc_head_norm, "output_hc_norm"), "output_hc_norm", HD);
-        head_mix.down = q8(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
-        head_mix.up = q8(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
-        w_out = q8(inv.output, "output", H, cfg.vocab_size);
+        {
+            const DenseW hdn = dense(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
+            const DenseW hup = dense(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
+            if (hdn.type != hup.type) throw std::runtime_error("qwen4exp: output_hc_* mix weight types");
+            head_mix.down = static_cast<const uint8_t*>(hdn.w);
+            head_mix.up = static_cast<const uint8_t*>(hup.w);
+            head_mix.type = hdn.type;
+        }
+        w_out = dense(inv.output, "output", H, cfg.vocab_size);
         tok_embd_host = static_cast<const uint8_t*>(ld.tensor_data(inv.token_embd->name));
         if (!tok_embd_host) throw std::runtime_error("qwen4exp: token_embd not mapped");
-        tok_row_bytes = (size_t)H / 32 * 34;
+        tok_type = inv.token_embd->ggml_type;
+        tok_row_bytes = dense_row_bytes(tok_type, H);
+        if (tok_row_bytes == 0 || tok_row_bytes * (size_t)cfg.vocab_size != inv.token_embd->nbytes)
+            throw std::runtime_error("qwen4exp: token_embd size does not match its type");
         ck(cudaDeviceSynchronize(), "upload sync");
         st.load_seconds = secs_since(t0);
         st.resident_bytes = resident_bytes;
@@ -898,6 +953,16 @@ struct Engine::Impl {
         actx.mode = act;
         actx.qs = aq;
         actx.d = ad;
+        actx.xq = dalloc<uint8_t>(dense_xq_bytes(aq_n), false);
+        actx.xf = dalloc<float>(aq_n, false);
+        xqx = dalloc<uint8_t>(dense_xq_bytes(H), false);
+        xfx = dalloc<float>(H, false);
+        xqh = dalloc<uint8_t>(dense_xq_bytes((size_t)n_used * xs.ff), false);
+        xfh = dalloc<float>((size_t)n_used * xs.ff, false);
+        if (tok_type != GGMLType::Q8_0) {
+            h_tokrow = halloc<uint8_t>(tok_row_bytes);
+            tokrow_d = dalloc<uint8_t>(tok_row_bytes, false);
+        }
         m_bf16 = dalloc<float>(H);
         result_norm = dalloc<float>(H);
         logits_d = dalloc<float>(cfg.vocab_size);
@@ -919,7 +984,8 @@ struct Engine::Impl {
         // ---- PLE store and hash ----
         {
             const GGUFTensorInfo* pt = need(inv.ple_table, "per_layer_token_embd");
-            if (pt->ggml_type != GGMLType::Q8_0) throw std::runtime_error("qwen4exp: PLE table must be Q8_0");
+            if (pt->ggml_type != pd.row_type || pd.row_bytes() != inv.ple_row_bytes)
+                throw std::runtime_error("qwen4exp: PLE table type/row size mismatch");
             PleStoreConfig pc;
             pc.file = shard_file.at(pt->shard);
             pc.table_offset = abs_offset(pt);
@@ -942,23 +1008,23 @@ struct Engine::Impl {
             sc.n_layers = NL;
             sc.n_experts = cfg.n_expert;
             sc.layers.resize(NL);
-            size_t dev_slot = 0, host_slot = 0;
+            // Slot bytes per layer (the ISTA file has three expert sizes).
+            std::vector<size_t> dev_slot(NL, 0), host_slot(NL, 0);
+            size_t dev_sum = 0, host_sum = 0;
             for (int l = 0; l < NL; ++l) {
                 for (int pidx = 0; pidx < 3; ++pidx) {
                     const GGUFTensorInfo* ti = L[l].exps[pidx];
-                    if (ti->ggml_type != GGMLType::Q8_0 || ti->shape.size() != 3 || ti->shape[2] != cfg.n_expert)
-                        throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
                     ExpertTensorPart part;
                     part.file = shard_file.at(ti->shard);
                     part.base = abs_offset(ti);
                     part.stride = ti->nbytes / (size_t)cfg.n_expert;
                     part.len = part.stride;
                     sc.layers[l].push_back(part);
-                    if (l == 0) {
-                        dev_slot += round_up(part.len, 256);
-                        host_slot += dio_span_max(part.len, 4096);
-                    }
+                    dev_slot[l] += round_up(part.len, 256);
+                    host_slot[l] += dio_span_max(part.len, 4096);
                 }
+                dev_sum += dev_slot[l];
+                host_sum += host_slot[l];
             }
             size_t free_b = 0, total_b = 0;
             ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
@@ -967,18 +1033,37 @@ struct Engine::Impl {
             double vram_bytes = opt.vram_tier_gb * 1e9;
             vram_bytes = std::min(vram_bytes, (double)free_b - opt.device_reserve_gb * 1e9);
             vram_bytes = std::min(vram_bytes, device_max - used_now);
-            // Budget in slots; one slot class (every layer has the same Q8_0 parts), the totals
-            // spread over the layers (the store sums them per class).
-            const size_t vram_total = vram_bytes > 0 ? (size_t)(vram_bytes / (double)dev_slot) : 0;
-            const size_t ram_total = (size_t)(opt.ram_tier_gib * 1073741824.0 / (double)host_slot);
-            const size_t min_slots = (size_t)n_used;
-            if (vram_total < min_slots || ram_total < min_slots)
-                throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(vram_total) +
-                                         " slots, ram " + std::to_string(ram_total) +
-                                         " slots; need >= n_expert_used)");
+            // Budget in slots: the same count for every layer, then the bytes left over go one
+            // slot per layer in layer order (the store sums the counts per slot class). With equal
+            // layers this is total / NL slots each plus one for the first total % NL layers.
+            auto spread = [&](double budget, const std::vector<size_t>& slot, size_t sum) {
+                std::vector<size_t> n(NL, 0);
+                if (budget <= 0) return n;
+                const size_t base = (size_t)(budget / (double)sum);
+                double left = budget - (double)base * (double)sum;
+                for (int l = 0; l < NL; ++l) n[l] = base;
+                for (int l = 0; l < NL && left >= (double)slot[l]; ++l) {
+                    n[l]++;
+                    left -= (double)slot[l];
+                }
+                return n;
+            };
+            sc.vram_slots = spread(vram_bytes, dev_slot, dev_sum);
+            sc.ram_slots = spread(opt.ram_tier_gib * 1073741824.0, host_slot, host_sum);
+            // begin_layer reserves a slot of the layer's class for every routed expert.
+            std::map<size_t, std::pair<size_t, size_t>> cls;   // slot bytes -> (vram, ram) slots
             for (int l = 0; l < NL; ++l) {
-                sc.vram_slots.push_back(vram_total / NL + ((size_t)l < vram_total % NL ? 1 : 0));
-                sc.ram_slots.push_back(ram_total / NL + ((size_t)l < ram_total % NL ? 1 : 0));
+                cls[dev_slot[l]].first += sc.vram_slots[l];
+                cls[dev_slot[l]].second += sc.ram_slots[l];
+            }
+            size_t vram_total = 0, ram_total = 0;
+            for (const auto& kv : cls) {
+                vram_total += kv.second.first;
+                ram_total += kv.second.second;
+                if (kv.second.first < (size_t)n_used || kv.second.second < (size_t)n_used)
+                    throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(kv.second.first) +
+                                             " slots, ram " + std::to_string(kv.second.second) + " slots of " +
+                                             std::to_string(kv.first) + " B; need >= n_expert_used)");
             }
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
@@ -1052,14 +1137,10 @@ struct Engine::Impl {
     }
 
     // ---- GEMV helpers ---------------------------------------------------------------------
-    void gemv(const uint8_t* W, const float* x, float* out, int rows, int cols) {
-        if (act.enabled) {
-            launch_q8_act_quantize(x, cols, aq, ad, act.round, s);
-            const Q8Act a{aq, ad};
-            launch_lm_head(W, nullptr, &a, act.order, out, rows, cols, s);
-        } else {
-            launch_lm_head(W, x, nullptr, act.order, out, rows, cols, s);
-        }
+    // Dense GEMV by weight type (q4x_dense.h). For Q8_0 it issues the calls this helper made
+    // before (K2 on aq/ad in Q4X_ACT_Q8, else the ds41 projection), so Q8_0 bits are unchanged.
+    void gemv(const DenseW& W, const float* x, float* out, int rows, int cols) {
+        launch_dense_gemv(W, x, out, rows, cols, &actx, s);
     }
 
     // ---- dump helpers -----------------------------------------------------------------------
@@ -1209,7 +1290,11 @@ struct Engine::Impl {
     void moe_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        launch_f32_gemv(w.router, m2, rlog, cfg.n_expert, H, s);
+        // BF16 router / shared-expert gate (ISTA file): ggml-cpu rounds their activations to BF16.
+        const float* m2r = m2;
+        if (act.enabled && (w.router_bf16 || w.sh_gate_inp_bf16)) launch_round_bf16(m2, m_bf16, H, s);
+        if (act.enabled && w.router_bf16) m2r = m_bf16;
+        launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
         launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
         ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
         if (trace || dumping)
@@ -1251,9 +1336,37 @@ struct Engine::Impl {
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
         ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
         const Q8Act ax{aqx, adx};
-        if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
         const int ff = xs.ff;
+        const bool q8x = w.gu_type == GGMLType::Q8_0;
+        if (q8x) {
+            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
+        } else {
+            launch_dense_prepare(w.gu_type, m2, H, &actx, xqx, xfx, s);
+        }
+        // Non-Q8_0 experts (Q2 simple GPU path; S4's batched kernels replace it in Q3): per slot,
+        // gate and up on the prepared x, SiLU-GLU, then h prepared for the down type at slot k's
+        // offset, so slots are independent and land in their own rows (I4 as for Q8_0).
+        auto launch_slots_fmt = [&](int k0, int cnt) {
+            for (int k = k0; k < k0 + cnt; ++k) {
+                launch_dense_gemv_prepared(DenseW{ht[k], w.gu_type}, m2, xqx, xfx, eg + (size_t)k * ff, ff, H, &actx, s);
+                launch_dense_gemv_prepared(DenseW{ht[n_used + k], w.gu_type}, m2, xqx, xfx, eu + (size_t)k * ff, ff, H,
+                                           &actx, s);
+            }
+            launch_expert_silu_glu(eg + (size_t)k0 * ff, eu + (size_t)k0 * ff, eh + (size_t)k0 * ff, cnt * ff, s);
+            for (int k = k0; k < k0 + cnt; ++k) {
+                const float* h = eh + (size_t)k * ff;
+                uint8_t* xq = xqh + dense_xq_bytes((size_t)k * ff);
+                float* xf = xfh + (size_t)k * ff;
+                launch_dense_prepare(w.down_type, h, ff, &actx, xq, xf, s);
+                launch_dense_gemv_prepared(DenseW{ht[2 * n_used + k], w.down_type}, h, xq, xf, yd + (size_t)k * H, H, ff,
+                                           &actx, s);
+            }
+        };
         auto launch_slots = [&](int k0, int cnt) {
+            if (!q8x) {
+                launch_slots_fmt(k0, cnt);
+                return;
+            }
             launch_expert_gate_up(dt, n_used, k0, cnt, m2, act.enabled ? &ax : nullptr, act.order, eg, eu, xs, s);
             launch_expert_silu_glu(eg + (size_t)k0 * ff, eu + (size_t)k0 * ff, eh + (size_t)k0 * ff, cnt * ff, s);
             if (act.enabled) {
@@ -1293,7 +1406,7 @@ struct Engine::Impl {
         gemv(w.sh_up, m2, su, ffs, H);
         launch_expert_silu_glu(sg, su, sh_h, ffs, s);
         gemv(w.sh_down, sh_h, sh, H, ffs);
-        launch_f32_gemv(w.sh_gate_inp, m2, gl, 1, H, s);
+        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
 
         for (int k = 0; k < n_used; ++k)
             if (queued[k]) ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
@@ -1370,8 +1483,11 @@ struct Engine::Impl {
             st.ple_lru_hits += bs.lru_hits;
             st.ple_seconds += secs_since(tp);
         }
-        // embedding row: Q8_0 dequant on the host (ggml dequantize_row_q8_0)
-        {
+        // embedding row: Q8_0 dequant on the host (ggml dequantize_row_q8_0); other types are
+        // dequantized on the device from the row's bytes (ggml's dequantize_row_<type>)
+        if (tok_type != GGMLType::Q8_0) {
+            std::memcpy(h_tokrow, tok_embd_host + (size_t)token * tok_row_bytes, tok_row_bytes);
+        } else {
             const uint8_t* row = tok_embd_host + (size_t)token * tok_row_bytes;
             for (int b = 0; b < H / 32; ++b) {
                 const uint8_t* blk = row + (size_t)b * 34;
@@ -1385,7 +1501,12 @@ struct Engine::Impl {
         int32_t pos = n_past;
         attn_text_positions(&pos, 1, h_pos4);
         ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
-        ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        if (tok_type != GGMLType::Q8_0) {
+            ck(cudaMemcpyAsync(tokrow_d, h_tokrow, tok_row_bytes, cudaMemcpyHostToDevice, s), "embd row H2D");
+            launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
+        } else {
+            ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        }
         ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
            "PLE rows H2D");
         launch_hc_init(X, emb, H, hc, 1, s);
@@ -1422,13 +1543,7 @@ struct Engine::Impl {
         ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
         D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
         DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
-        if (act.enabled) {
-            launch_q8_act_quantize(result_norm, H, aq, ad, act.round, s);
-            const Q8Act a{aq, ad};
-            launch_lm_head(w_out, nullptr, &a, act.order, logits_d, cfg.vocab_size, H, s);
-        } else {
-            launch_lm_head(w_out, result_norm, nullptr, act.order, logits_d, cfg.vocab_size, H, s);
-        }
+        gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);
         D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");

@@ -1,0 +1,283 @@
+// qwen4exp dense GEMV and row dequant per weight format (q4x_dense.h). Owner: Q2.
+// Built in ntransformer_q4x_precise (no fast math).
+//
+// The quantized formats are S3's (quant/gpu): the default path calls its q8_1 GEMV kernels; the
+// parity path uses its ggml-exact per-element dequant. The q8_K activation quantizer below is an
+// engine-native port of ggml quantize_row_q8_K_ref (llama.cpp e6d624b9a ggml/src/ggml-quants.c,
+// the routine the oracle's x86 build calls on every ISA). MIT License, Copyright (c) 2023-2026 The
+// ggml authors (third_party/NOTICE-ggml-strata.md).
+
+#include "q4x_dense.h"
+#include "q4x_moe.h"
+
+#include "model/ds41/ds41_q8.cuh"
+#include "quant/gpu/gemv.h"
+#include "quant/gpu/vecdot_q.cuh"
+#include "quant/gpu/vecdot_iq.cuh"
+
+#include <cuda_fp16.h>
+
+#include <stdexcept>
+#include <string>
+
+namespace nt::q4x {
+namespace {
+
+using namespace nt::quant;
+
+constexpr int kThreads = 256;
+constexpr int kWarps = kThreads / 32;
+constexpr int kQK_K8 = 256;   // q8_K block
+
+void require(bool ok, const char* what) {
+    if (!ok) throw std::invalid_argument(std::string("q4x_dense: ") + what);
+}
+
+unsigned blocks_for(int64_t n, int per) { return (unsigned)((n + per - 1) / per); }
+
+// --------------------------------------------------------------------------- GEMV kernels ----
+
+// BF16 weights, f32 activations; warp per row, lane-strided columns, xor butterfly.
+__global__ void __launch_bounds__(kThreads) k_bf16_gemv(const uint16_t* __restrict__ W, const float* __restrict__ x,
+                                                       float* __restrict__ y, int rows, int cols) {
+    const int row = (int)(((int64_t)blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (row >= rows) return;   // whole warps
+    const uint16_t* w = W + (size_t)row * cols;
+    float acc = 0.0f;
+    for (int c = lane; c < cols; c += 32) acc += __uint_as_float((uint32_t)w[c] << 16) * x[c];
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) y[row] = acc;
+}
+
+// Parity path: f32 activations (already the oracle's quantized values) times the format's
+// ggml-exact dequantized weights.
+template<class F>
+__global__ void __launch_bounds__(kThreads) k_gemv_deq(const uint8_t* __restrict__ W, const float* __restrict__ xf,
+                                                      float* __restrict__ y, int rows, int cols) {
+    const int row = (int)(((int64_t)blockIdx.x * blockDim.x + threadIdx.x) >> 5);
+    const int lane = threadIdx.x & 31;
+    if (row >= rows) return;
+    const uint8_t* w = W + (size_t)row * (size_t)(cols / F::qk) * F::bs;
+    float acc = 0.0f;
+    for (int c = lane; c < cols; c += 32) acc += F::dequant(w, c) * xf[c];
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) y[row] = acc;
+}
+
+// ------------------------------------------------------------------ activation kernels ----
+
+// xf[i] = float(qs[i]) * d[i / 32]: the value the oracle's q8_0 activation stands for (exact).
+__global__ void k_q8_0_values(const int8_t* __restrict__ qs, const float* __restrict__ d, float* __restrict__ xf,
+                              int64_t n) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) xf[i] = (float)qs[i] * d[i / 32];
+}
+
+// quantize_row_q8_K_ref, then the represented values: per 256 block, max = the element of largest
+// |x| (first one on ties, as the scalar loop's strict >), iscale = -127 / max,
+// q = min(127, nearest_int(iscale * x)) (round half to even), d = 1 / iscale, xf = float(q) * d.
+// An all-zero block gives zeros. One 256-thread CTA per block.
+__global__ void __launch_bounds__(kQK_K8) k_q8_K_values(const float* __restrict__ x, float* __restrict__ xf) {
+    __shared__ float s_ax[kQK_K8 / 32];
+    __shared__ int s_ix[kQK_K8 / 32];
+    const int64_t base = (int64_t)blockIdx.x * kQK_K8;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const float v = x[base + t];
+    float ax = fabsf(v);
+    int ix = t;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        const float oa = __shfl_xor_sync(0xffffffffu, ax, o);
+        const int oi = __shfl_xor_sync(0xffffffffu, ix, o);
+        if (oa > ax || (oa == ax && oi < ix)) { ax = oa; ix = oi; }
+    }
+    if (lane == 0) { s_ax[warp] = ax; s_ix[warp] = ix; }
+    __syncthreads();
+    float amax = s_ax[0];
+    int imax = s_ix[0];
+    for (int w = 1; w < kQK_K8 / 32; ++w)
+        if (s_ax[w] > amax || (s_ax[w] == amax && s_ix[w] < imax)) { amax = s_ax[w]; imax = s_ix[w]; }
+    if (!(amax > 0.0f)) {   // amax == 0 (the oracle zeroes the block)
+        xf[base + t] = 0.0f;
+        return;
+    }
+    const float mx = x[base + imax];
+    const float iscale = __fdiv_rn(-127.0f, mx);
+    const float p = __fmul_rn(iscale, v);
+    int q = (int)rintf(p);
+    q = q < 127 ? q : 127;
+    const float d = __fdiv_rn(1.0f, iscale);
+    xf[base + t] = __fmul_rn((float)q, d);
+}
+
+// ------------------------------------------------------------------------ row dequant ----
+
+template<class F>
+__global__ void k_deq_rows(const void* __restrict__ src, int64_t n, float scale, float* __restrict__ dst) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float v = F::dequant(src, i);
+    dst[i] = scale == 1.0f ? v : __fmul_rn(v, scale);
+}
+
+// ggml dequantize_row_q8_0: q * d.
+__global__ void k_deq_rows_q8_0(const uint8_t* __restrict__ src, int64_t n, float scale, float* __restrict__ dst) {
+    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const uint8_t* blk = src + (size_t)(i / 32) * 34;
+    const uint16_t dh = (uint16_t)(blk[0] | (blk[1] << 8));
+    const float v = __fmul_rn((float)(int8_t)blk[2 + (i % 32)], __half2float(__ushort_as_half(dh)));
+    dst[i] = scale == 1.0f ? v : __fmul_rn(v, scale);
+}
+
+// ----------------------------------------------------------------------------- dispatch ----
+
+using DeqGemvFn = void (*)(const void*, const float*, float*, int, int, cudaStream_t);
+using DeqRowsFn = void (*)(const void*, int64_t, float, float*, cudaStream_t);
+
+template<class F>
+void deq_gemv(const void* W, const float* xf, float* y, int rows, int cols, cudaStream_t s) {
+    require(cols % F::qk == 0, "cols must be whole blocks");
+    k_gemv_deq<F><<<blocks_for(rows, kWarps), kThreads, 0, s>>>(static_cast<const uint8_t*>(W), xf, y, rows, cols);
+}
+
+template<class F>
+void deq_rows(const void* src, int64_t n, float scale, float* dst, cudaStream_t s) {
+    require(n % F::qk == 0, "rows must be whole blocks");
+    k_deq_rows<F><<<blocks_for(n, kThreads), kThreads, 0, s>>>(src, n, scale, dst);
+}
+
+template<class F>
+constexpr int fmt_qk() { return F::qk; }
+
+// The S3 formats; Fmt-generic helpers receive the format through f(F{}).
+template<class Fn>
+bool with_fmt(GGMLType t, Fn&& f) {
+    switch ((int)t) {
+        case (int)GGMLType::Q2_0:    f(FmtQ2_0{});    return true;
+        case (int)GGMLType::IQ4_NL:  f(FmtIQ4_NL{});  return true;
+        case (int)GGMLType::IQ4_XS:  f(FmtIQ4_XS{});  return true;
+        case (int)GGMLType::Q6_K:    f(FmtQ6_K{});    return true;
+        case (int)GGMLType::IQ3_S:   f(FmtIQ3_S{});   return true;
+        case (int)GGMLType::IQ2_S:   f(FmtIQ2_S{});   return true;
+        case (int)GGMLType::IQ2_XXS: f(FmtIQ2_XXS{}); return true;
+        case (int)GGMLType::IQ1_M:   f(FmtIQ1_M{});   return true;
+        default:                     return false;
+    }
+}
+
+bool is_s3(GGMLType t) { return with_fmt(t, [](auto) {}); }
+
+// ggml-cpu vec_dot_type of an S3 format: q8_0 for Q2_0 and IQ4_NL, q8_K for the rest.
+bool q8_K_act(GGMLType t) { return t != GGMLType::Q2_0 && t != GGMLType::IQ4_NL; }
+
+bool parity(const ActQ8Ctx* act) { return act && act->mode.enabled; }
+
+} // namespace
+
+bool dense_gemv_supported(GGMLType t) {
+    return t == GGMLType::Q8_0 || t == GGMLType::BF16 || is_s3(t);
+}
+
+int dense_block_elems(GGMLType t) {
+    if (t == GGMLType::Q8_0) return 32;
+    if (t == GGMLType::BF16) return 1;
+    int qk = 0;
+    with_fmt(t, [&](auto f) { qk = decltype(f)::qk; });
+    return qk;
+}
+
+size_t dense_row_bytes(GGMLType t, int64_t cols) {
+    const int qk = dense_block_elems(t);
+    if (qk <= 0 || cols <= 0 || cols % qk != 0) return 0;
+    if (t == GGMLType::Q8_0) return (size_t)cols / 32 * 34;
+    if (t == GGMLType::BF16) return (size_t)cols * 2;
+    size_t bs = 0;
+    with_fmt(t, [&](auto f) { bs = (size_t)decltype(f)::bs; });
+    return (size_t)cols / (size_t)qk * bs;
+}
+
+void launch_dense_prepare(GGMLType t, const float* x, int n, const ActQ8Ctx* act, void* xq, float* xf,
+                          cudaStream_t stream) {
+    require(n > 0 && n % 32 == 0, "activation length must be a positive multiple of 32");
+    if (t == GGMLType::Q8_0) {
+        if (parity(act)) {
+            require(act->qs && act->d, "Q4X_ACT_Q8 needs the q8_0 scratch");
+            launch_q8_act_quantize(x, n, act->qs, act->d, act->mode.round, stream);
+        }
+        return;
+    }
+    if (t == GGMLType::BF16) {
+        if (parity(act)) {
+            require(xf != nullptr, "BF16 parity needs the f32 scratch");
+            launch_round_bf16(x, xf, n, stream);
+        }
+        return;
+    }
+    require(is_s3(t), "unsupported weight type");
+    if (!parity(act)) {
+        require(xq != nullptr, "q8_1 scratch required");
+        quantize_q8_1(x, xq, n, 1, stream);
+        return;
+    }
+    require(xf != nullptr, "parity needs the f32 scratch");
+    if (q8_K_act(t)) {
+        require(n % kQK_K8 == 0, "q8_K activations need whole 256 blocks");
+        k_q8_K_values<<<(unsigned)(n / kQK_K8), kQK_K8, 0, stream>>>(x, xf);
+    } else {
+        require(act->qs && act->d, "Q4X_ACT_Q8 needs the q8_0 scratch");
+        launch_q8_act_quantize(x, n, act->qs, act->d, act->mode.round, stream);
+        k_q8_0_values<<<blocks_for(n, kThreads), kThreads, 0, stream>>>(act->qs, act->d, xf, n);
+    }
+}
+
+void launch_dense_gemv_prepared(const DenseW& W, const float* x, const void* xq, const float* xf, float* y,
+                                int rows, int cols, const ActQ8Ctx* act, cudaStream_t stream) {
+    require(W.w != nullptr && rows > 0 && cols > 0, "empty GEMV");
+    const uint8_t* w8 = static_cast<const uint8_t*>(W.w);
+    if (W.type == GGMLType::Q8_0) {
+        require(cols % 32 == 0, "Q8_0 cols must be whole blocks");
+        if (parity(act)) launch_q8q8_gemv(w8, Q8Act{act->qs, act->d}, y, rows, cols, act->mode.order, stream);
+        else ds41::detail::launch_q8_projection(w8, x, y, rows, cols, 1, true, stream);
+        return;
+    }
+    if (W.type == GGMLType::BF16) {
+        k_bf16_gemv<<<blocks_for(rows, kWarps), kThreads, 0, stream>>>(static_cast<const uint16_t*>(W.w),
+                                                                       parity(act) ? xf : x, y, rows, cols);
+        return;
+    }
+    if (!parity(act)) {
+        const GemvFn fn = gemv_fn(W.type);
+        require(fn != nullptr, "unsupported weight type");
+        fn(W.w, xq, y, rows, cols, 1, stream);
+        return;
+    }
+    const bool ok = with_fmt(W.type, [&](auto f) { deq_gemv<decltype(f)>(W.w, xf, y, rows, cols, stream); });
+    require(ok, "unsupported weight type");
+}
+
+void launch_dense_gemv(const DenseW& W, const float* x, float* y, int rows, int cols, const ActQ8Ctx* act,
+                       cudaStream_t stream) {
+    launch_dense_prepare(W.type, x, cols, act, act ? act->xq : nullptr, act ? act->xf : nullptr, stream);
+    launch_dense_gemv_prepared(W, x, act ? act->xq : nullptr, act ? act->xf : nullptr, y, rows, cols, act, stream);
+}
+
+bool dense_dequant_supported(GGMLType t) { return t == GGMLType::Q8_0 || is_s3(t); }
+
+void launch_dequant_rows_f32(GGMLType t, const void* src, int64_t n, float scale, float* dst,
+                             cudaStream_t stream) {
+    require(src && dst && n > 0, "empty dequant");
+    if (t == GGMLType::Q8_0) {
+        require(n % 32 == 0, "rows must be whole blocks");
+        k_deq_rows_q8_0<<<blocks_for(n, kThreads), kThreads, 0, stream>>>(static_cast<const uint8_t*>(src), n, scale,
+                                                                          dst);
+        return;
+    }
+    const bool ok = with_fmt(t, [&](auto f) { deq_rows<decltype(f)>(src, n, scale, dst, stream); });
+    require(ok, "unsupported row type");
+}
+
+} // namespace nt::q4x
