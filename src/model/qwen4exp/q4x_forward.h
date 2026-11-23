@@ -30,6 +30,9 @@
 //                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does
 //   Q4X_DUMP=<dir>   oracle-format activation dump of the prompt pass (qwen4exp-dump-v1)
 //   Q4X_DUMP_GEN=1   also dump the generated tokens (one chunk per token)
+//   Q4X_DUMP_FILTER=<regex>  with Q4X_DUMP: keep only the tensors whose key (e.g. Kcur-3.dup1)
+//                    the ECMAScript regex matches anywhere; Q4X_FORCE still forces every
+//                    tensor the oracle dump holds (long prompts, e.g. the L set)
 //   Q4X_FORCE=<dir>  with Q4X_DUMP: after each dumped tensor of the prompt pass, the oracle
 //                    dump's value replaces ours, so each tensor checks one op on the
 //                    reference's inputs (DESIGN 5.3); not with Q4X_DUMP_GEN
@@ -88,6 +91,7 @@ struct EngineOptions {
     double device_reserve_gb = 1.0;    // device memory left free when sizing the VRAM tier
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
+    std::string dump_filter;           // Q4X_DUMP_FILTER (empty: every tensor)
     std::string trace_path;            // Q4X_TRACE
     std::string force_dir;             // Q4X_FORCE: oracle dump whose values replace ours after
                                        // each dumped tensor of the prompt pass (needs Q4X_DUMP)

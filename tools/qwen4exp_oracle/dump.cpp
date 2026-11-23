@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <clocale>
 #include <cstdint>
 #include <cstdio>
@@ -200,7 +201,8 @@ static std::vector<std::pair<int, float>> top_k(const float * logits, int n_voca
 static void usage(const char * argv0) {
     fprintf(stderr,
         "usage: %s -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]... [--dump-gen]\n"
-        "          [--device none] [-t N] [-c N_CTX] [-ub N]\n"
+        "          [--device none] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]\n"
+        "  --ub1-from: prompt positions >= POS are decoded one token per call (the -ub 1 path)\n"
         "  --filter: anchored at the start like --tensor-filter; default is the DESIGN.md 5.3 list\n", argv0);
 }
 
@@ -209,6 +211,7 @@ int main(int argc, char ** argv) {
     std::string model_path, out_dir, ids_arg;
     std::vector<std::string> filter_patterns;
     int n_gen = 8, n_threads = 6, n_ctx = 4096, n_ub = 512;
+    int ub1_from = INT_MAX;   // --ub1-from: prompt positions from here on go one token per call
     bool dump_gen = false;
 
     for (int i = 1; i < argc; i++) {
@@ -226,11 +229,12 @@ int main(int argc, char ** argv) {
         else if (a == "-t") n_threads = std::atoi(next());
         else if (a == "-c") n_ctx = std::atoi(next());
         else if (a == "-ub") n_ub = std::atoi(next());
+        else if (a == "--ub1-from") ub1_from = std::atoi(next());
         else if (a == "--device") {
             if (std::string(next()) != "none") { fprintf(stderr, "only --device none is supported\n"); return 2; }
         } else { usage(argv[0]); return 2; }
     }
-    if (model_path.empty() || out_dir.empty() || ids_arg.empty() || n_gen < 0 || n_ub < 1) {
+    if (model_path.empty() || out_dir.empty() || ids_arg.empty() || n_gen < 0 || n_ub < 1 || ub1_from < 0) {
         usage(argv[0]);
         return 2;
     }
@@ -289,10 +293,12 @@ int main(int argc, char ** argv) {
     std::vector<llama_token> gen;
     std::vector<double> step_s;
 
-    // Decode a run of tokens in chunks of n_ub; every position outputs logits.
+    // Decode a run of tokens in chunks of n_ub (1-token chunks from position ub1_from on); every
+    // position outputs logits.
     auto run_tokens = [&](const llama_token * toks, int n, int pos0, bool dump) -> int {
-        for (int c0 = 0; c0 < n; c0 += n_ub) {
-            const int nc = std::min(n_ub, n - c0);
+        for (int c0 = 0, nc = 0; c0 < n; c0 += nc) {
+            const int ub = pos0 + c0 >= ub1_from ? 1 : n_ub;
+            nc = std::min({ub, n - c0, std::max(1, ub1_from - pos0 - c0)});
             llama_batch_ext_clear(batch);
             for (int i = 0; i < nc; i++) {
                 const int idx = llama_batch_ext_add_token(batch, 0, toks[c0 + i]);
@@ -375,6 +381,7 @@ int main(int argc, char ** argv) {
         fprintf(f, "  \"system_info\": %s,\n", json_str(llama_print_system_info()).c_str());
         fprintf(f, "  \"n_ctx\": %d, \"n_ubatch\": %d, \"n_threads\": %d, \"n_gen\": %d, \"dump_gen\": %s,\n",
                 n_ctx, n_ub, n_threads, n_gen, dump_gen ? "true" : "false");
+        if (ub1_from != INT_MAX) fprintf(f, "  \"ub1_from\": %d,\n", ub1_from);
         fprintf(f, "  \"filters\": [");
         for (size_t i = 0; i < filter_patterns.size(); i++) fprintf(f, "%s%s", i ? ", " : "", json_str(filter_patterns[i]).c_str());
         fprintf(f, "],\n  \"wall_s\": {\"load\": %.3f, \"prompt\": %.3f, \"gen\": %.3f, \"total\": %.3f},\n",

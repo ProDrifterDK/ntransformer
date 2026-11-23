@@ -27,8 +27,15 @@ It links `libllama`, `libggml` and `libggml-base` from `$LLAMA_DIR/build/bin` (r
 
 ```
 qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]... [--dump-gen]
-              [--device none] [-t N] [-c N_CTX] [-ub N]
+              [--device none] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]
 ```
+
+- `--ub1-from POS`: prompt positions from `POS` on are decoded one token per `llama_process`
+  call (the `-ub 1` decode path; earlier positions in chunks of `-ub`, the last one cut at
+  `POS`). One-token calls in an `-ub 512` context give the same bits as a `-ub 1` context: on
+  S1, `-ub 512 --ub1-from 0` reproduced T2.2's `-ub 1` dump byte for byte (all 1316 tensors,
+  gen ids, top-5 logits). The L set uses `--ub1-from 2048`: a pure `-ub 1` run of its 2,333
+  tokens measured 10-13 s per token here (about 6.5 h); the hybrid took 72 min.
 
 - `--filter` uses the `--tensor-filter` mechanism (`"^" + pattern`, `std::regex_search` on the
   ggml tensor name). The default is the section 5.3 list, anchored at the end:
@@ -72,8 +79,9 @@ python3 tools/qwen4exp_compare.py REF_DIR TEST_DIR [--act-q8] [--allow-missing] 
 ```
 
 Standard library only. Per tensor: rel-L2, cosine, max-abs, max|ref|, the op class and its
-section 5.3 tolerance; the first failing tensor in graph order; exit 0 when all pass, 1 on any
-failure or missing tensor, 2 on usage or I/O errors.
+tolerance (the corrected table of DESIGN-v2b 7.2, `docs/QWEN4EXP.md` "Parity tolerances";
+`--act-q8` is the gate, `--free` for runs without `Q4X_FORCE`); the first failing tensor in
+graph order; exit 0 when all pass, 1 on any failure or missing tensor, 2 on usage or I/O errors.
 
 ## Recorded runs (S1)
 
