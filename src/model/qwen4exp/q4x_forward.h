@@ -19,15 +19,24 @@
 //   Q4X_READERS      reader threads (default 6)
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
 //                    request per expert matrix); smaller requests raise the NVMe queue depth
-//   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3)
+//   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
+//                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed
 //   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
 //                    for A/B measurement only, the logits are the same bits either way
 //   Q4X_PART_H2D=0   copy an NVMe miss to VRAM only once all its matrices are read (default 1:
 //                    each matrix is copied as soon as it lands); A/B only, same bits
+//   Q4X_MISS_SPLIT   cpu | gpu | hybrid (default): where the routed experts that miss VRAM (in
+//                    the RAM arena or on the SSD) are computed, moe/miss_split.h; gpu is the
+//                    Phase 2 behaviour (no CPU pool)
+//   Q4X_MISS_SHARE   fixed (default: from the hardware probe cache, measured once when absent) |
+//                    auto (refined online, not repeatable) | <0..1>: hybrid's PCIe share
+//   Q4X_CPU_WORKERS  CPU lane pool workers besides the caller (default physical cores - 1)
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
-//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does
+//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does;
+//                    other weight types take their ggml-cpu vec_dot_type activations
+//                    (q4x_dense.h: q8_0, q8_K or BF16)
 //   Q4X_DUMP=<dir>   oracle-format activation dump of the prompt pass (qwen4exp-dump-v1)
 //   Q4X_DUMP_GEN=1   also dump the generated tokens (one chunk per token)
 //   Q4X_DUMP_FILTER=<regex>  with Q4X_DUMP: keep only the tensors whose key (e.g. Kcur-3.dup1)
@@ -108,6 +117,10 @@ struct EngineStats {
     double   step_seconds = 0;          // summed wall time of step()
     double   io_wait_seconds = 0;       // time blocked in the streamer (begin_layer/next_ready)
     double   ple_seconds = 0;           // time in PLE row fetches
+    double   ssd_wait_seconds = 0;      // blocked in the store waiting for reads (step time - this = work)
+    double   cpu_lane_seconds = 0;      // CPU pool computing misses
+    double   host_gap_seconds = 0;      // router readback -> first expert launch, last expert -> ordered sum
+    uint64_t cpu_experts = 0, gpu_misses = 0;   // misses computed by the CPU lane / uploaded to the GPU
     uint64_t vram_hits = 0, ram_hits = 0, nvme_misses = 0;
     uint64_t read_bytes = 0, h2d_bytes = 0;
     double   reader_busy_seconds = 0;

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "core/types.h"
+
 namespace nt::q4x {
 
 struct Config;
@@ -72,19 +74,21 @@ struct PleDims {
     int n_embd   = 2560;
     int hc       = 4;
     int n_heads  = 16;     // (ngram - 1) * heads_per_ngram
-    int head_dim = 160;    // a multiple of 32 (Q8_0 rows)
+    int head_dim = 160;    // a multiple of 32 (whole Q8_0 / IQ4_NL blocks per row)
     int kernel   = 4;      // ple.conv_kernel
     int dilation = 3;      // = ngram size
     float eps    = 1e-6f;
+    GGMLType row_type = GGMLType::Q8_0;   // per_layer_token_embd: Q8_0 or IQ4_NL (ISTA file)
     int hist() const { return (kernel - 1) * dilation; }
     int hc_dim() const { return hc * n_embd; }
     int emb_dim() const { return n_heads * head_dim; }
-    size_t row_bytes() const { return (size_t)head_dim / 32 * 34; }
+    size_t row_bytes() const { return (size_t)head_dim / 32 * (row_type == GGMLType::IQ4_NL ? 18 : 34); }
 };
 
 struct PleWeights {
-    const uint8_t* key        = nullptr;  // Q8_0 rows = hc * n_embd, cols = n_heads * head_dim
-    const uint8_t* value      = nullptr;  // Q8_0 rows = n_embd,      cols = n_heads * head_dim
+    const uint8_t* key        = nullptr;  // rows = hc * n_embd, cols = n_heads * head_dim
+    const uint8_t* value      = nullptr;  // rows = n_embd,      cols = n_heads * head_dim
+    GGMLType       type       = GGMLType::Q8_0;   // of key and value (BF16 in the ISTA file)
     const float*   norm_key   = nullptr;  // F32 [hc * n_embd]
     const float*   norm_query = nullptr;  // F32 [hc * n_embd]
     const float*   norm_conv  = nullptr;  // F32 [hc * n_embd]
@@ -108,8 +112,8 @@ PleScratch ple_scratch_from(float* base, const PleDims& d, int n_tokens);
 // Conv history: [hist][hc * n_embd] f32, oldest first. Zero it at sequence start.
 size_t ple_conv_state_floats(const PleDims& d);
 
-// Dequantizes the gathered Q8_0 rows: rows_q8 is [T][n_heads][row_bytes] (the table row each
-// head selected); emb[t][h*head_dim + j] = d * q * emb_scale.
+// Dequantizes the gathered rows (d.row_type): rows_q8 is [T][n_heads][row_bytes] (the table row
+// each head selected); emb[t][h*head_dim + j] = dequant * emb_scale.
 void launch_ple_dequant_rows(const uint8_t* rows_q8, float* emb, const PleDims& d, int n_tokens,
                              float emb_scale, cudaStream_t stream);
 
