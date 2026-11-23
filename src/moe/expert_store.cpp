@@ -2,6 +2,8 @@
 
 #include "expert_store.h"
 
+#include "expert_profile.h"
+
 #include <algorithm>
 #include <condition_variable>
 #include <list>
@@ -220,6 +222,10 @@ struct ExpertStore::Impl {
     std::vector<Item> items;
     std::vector<int> pending;   // primary items not usable yet
     StoreStats st;
+    // Adaptive swaps (S8b), indexed by key: routed entries since the last round (decayed after
+    // each round) and the counts summed over the session (heat, for the learned profile).
+    std::vector<float> usage;
+    std::vector<double> heat;
 
     Impl(const ExpertStoreConfig& c, io::Reader& r) : cfg(c), reader(r) {}
 
@@ -269,6 +275,13 @@ struct ExpertStore::Impl {
             throw std::invalid_argument("expert store: io_align must be a power of two");
         if (cfg.read_chunk % cfg.io_align)
             throw std::invalid_argument("expert store: read_chunk must be a multiple of io_align");
+        if (adapt_on()) {
+            const SwapConfig& w = cfg.swaps;
+            if (!(w.decay >= 0.0f && w.decay <= 1.0f) || !(w.min_gain >= 0.0f) || !(w.min_count >= 0.0f))
+                throw std::invalid_argument("expert store: swap decay must be 0..1, min_gain and min_count >= 0");
+            usage.assign((size_t)cfg.n_layers * (size_t)cfg.n_experts, 0.0f);
+            heat.assign(usage.size(), 0.0);
+        }
         layer_cls.assign((size_t)cfg.n_layers, -1);
         for (int l = 0; l < cfg.n_layers; ++l) {
             const auto& parts = cfg.layers[(size_t)l];
@@ -798,6 +811,8 @@ struct ExpertStore::Impl {
 
         ++batch_id;
         ++st.batches;
+        if (adapt_on())
+            for (int k = 0; k < n; ++k) usage[(size_t)keys[(size_t)k]] += 1.0f;   // every routed entry
         active = true;
         active_layer = layer;
         items.assign((size_t)n, Item{});
@@ -1030,6 +1045,133 @@ struct ExpertStore::Impl {
         if (err) std::rethrow_exception(err);
     }
 
+    // --- adaptive swaps (S8b; policy in expert_store_adapt.cpp) ------------
+    bool adapt_on() const { return cfg.swaps.every > 0 && cfg.swaps.max > 0; }
+
+    std::vector<uint8_t> vram_resident() const {
+        std::vector<uint8_t> res((size_t)cfg.n_layers * (size_t)cfg.n_experts, 0);
+        for (const auto& c : cls) c.vram_idx.for_each([&](uint64_t key, size_t) { res[(size_t)key] = 1; });
+        return res;
+    }
+
+    void commit_tokens(int n) {
+        std::unique_lock<std::mutex> lk(mu);
+        if (active) throw std::logic_error("expert store: commit_tokens during a batch");
+        if (n < 0) throw std::invalid_argument("expert store: negative committed token count");
+        const uint64_t before = st.committed_tokens;
+        st.committed_tokens += (uint64_t)n;
+        if (!adapt_on()) return;
+        const uint64_t every = (uint64_t)cfg.swaps.every;
+        std::exception_ptr err;
+        for (uint64_t r = before / every; r < st.committed_tokens / every; ++r) {
+            std::exception_ptr e = swap_round(lk);
+            if (e && !err) err = e;
+        }
+        if (cfg.check_invariants) check_state(nullptr, 0, true);
+        if (err) std::rethrow_exception(err);
+    }
+
+    // One round: choose from (usage, VRAM residency) only (I7), then decay. Swaps run in chunks
+    // no larger than the smallest admission part, because every source slot of a chunk stays
+    // claimed until its H2D is enqueued. Returns the first read failure (its swaps are dropped).
+    std::exception_ptr swap_round(std::unique_lock<std::mutex>& lk) {
+        ++st.swap_rounds;
+        const std::vector<uint8_t> res = vram_resident();
+        const std::vector<SwapPick> picks = choose_swaps(cfg.n_layers, cfg.n_experts, usage.data(), res.data(), cfg.swaps);
+        for (size_t i = 0; i < usage.size(); ++i) {
+            heat[i] += (double)usage[i];
+            usage[i] *= cfg.swaps.decay;
+        }
+        size_t chunk = SIZE_MAX;
+        for (const auto& c : cls) chunk = std::min(chunk, c.ram_idx.capacity());
+        std::exception_ptr err;
+        std::vector<Item> moves;
+        for (size_t i0 = 0; i0 < picks.size(); i0 += chunk) {
+            const size_t i1 = std::min(picks.size(), i0 + chunk);
+            moves.assign(i1 - i0, Item{});
+            // 1. Claim the arena copies first, so no demotion below evicts a source.
+            for (size_t i = i0; i < i1; ++i) {
+                const SwapPick& p = picks[i];
+                Item& it = moves[i - i0];
+                it.ref.key = key_of(p.layer, p.in);
+                it.cls = layer_cls[(size_t)p.layer];
+                SlotClass& c = cls[(size_t)it.cls];
+                NT_STORE_INVARIANT(c.vram_idx.find(it.ref.key) == npos &&
+                                       c.vram_idx.find(key_of(p.layer, p.out)) != npos,
+                                   "I7", "swap pick inconsistent with VRAM residency");
+                const size_t rs = ram_find(c, it.ref.key);
+                if (rs == npos) continue;
+                RamSlot& r = c.ram[rs];
+                NT_STORE_INVARIANT(!r.claimed && r.state != RamState::Failed, "I2", "swap source claimed or failed");
+                r.claimed = true;   // a prefetch still READING is waited for below
+                it.ram_slot = rs;
+                ++st.swap_ram;
+            }
+            // 2. VRAM membership: the candidate takes a free slot of its class or its victim's.
+            for (size_t i = i0; i < i1; ++i) {
+                Item& it = moves[i - i0];
+                SlotClass& c = cls[(size_t)it.cls];
+                const size_t out_slot = c.vram_idx.find(key_of(picks[i].layer, picks[i].out));
+                uint64_t evicted;
+                const size_t s = c.vram_idx.insert(
+                    it.ref.key, batch_id, [](size_t) { return true; }, [&](size_t v) { return v == out_slot; },
+                    &evicted);
+                NT_STORE_INVARIANT(s != npos, "I7", "no VRAM slot for a swap");
+                VramSlot& v = c.vram[s];
+                if (!event_done(v.fence, v.fence_set) || !event_done(v.copy_done, v.copy_set)) {
+                    ++st.vram_fence_waits;   // the last window's consumer; fixed by the pick, not timing
+                    wait_vram_slot(v, lk);
+                }
+                st.vram_digest = mix(mix(mix(st.vram_digest, it.ref.key), s), evicted);
+                if (evicted != UINT64_MAX) {
+                    ++st.vram_evictions;
+                    demote(it.cls, s, evicted);
+                }
+                v.key = it.ref.key;
+                v.batch = batch_id;
+                it.ref.vram_slot = (int)s;
+                it.ref.dev = v.dev;
+            }
+            // 3. Candidates in neither tier are read from the file (claimed, so never stolen).
+            for (Item& it : moves) {
+                if (it.ram_slot != npos) continue;
+                it.ram_slot = reserve_ram(it.cls, it.ref.key, true, &lk);
+                submit_reads(it.cls, it.ram_slot, ReadPriority::Demand);
+                ++st.swap_reads;
+            }
+            cv.wait(lk, [&] {
+                for (const Item& it : moves)
+                    if (cls[(size_t)it.cls].ram[it.ram_slot].state == RamState::Reading) return false;
+                return true;
+            });
+            // 4. Copies; the expert leaves the arena (exclusive tiers).
+            for (Item& it : moves) {
+                SlotClass& c = cls[(size_t)it.cls];
+                if (c.ram[it.ram_slot].state == RamState::Failed) {
+                    if (!err) err = c.ram[it.ram_slot].err;
+                    c.vram_idx.erase(it.ref.key);
+                    c.vram[(size_t)it.ref.vram_slot].key = UINT64_MAX;
+                    c.vram[(size_t)it.ref.vram_slot].batch = 0;
+                    st.vram_digest = mix(mix(st.vram_digest, it.ref.key), UINT64_MAX - 1);
+                    free_ram(c, it.ram_slot);
+                    ++st.swap_failed;
+                    continue;
+                }
+                enqueue_h2d(it);
+                move_out(it);
+                ++st.swaps;
+            }
+        }
+        return err;
+    }
+
+    std::vector<std::pair<int, int>> learned_profile(const std::vector<std::pair<int, int>>& prior) const {
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<double> h = heat;
+        for (size_t i = 0; i < h.size(); ++i) h[i] += (double)usage[i];
+        return rank_learned_profile(cfg.n_layers, cfg.n_experts, vram_resident(), h, prior);
+    }
+
     // Full-state scan (check_invariants). quiescent: no batch is active, so no expert may be
     // in transit between the tiers.
     void check_state(const int32_t* ids, int n, bool quiescent) {
@@ -1135,6 +1277,12 @@ void ExpertStore::prefetch(int layer, const int32_t* ids, int n) { impl_->prefet
 void ExpertStore::drain_reads() {
     std::unique_lock<std::mutex> lk(impl_->mu);
     impl_->cv.wait(lk, [&] { return impl_->inflight_reads == 0; });
+}
+
+void ExpertStore::commit_tokens(int n) { impl_->commit_tokens(n); }
+
+std::vector<std::pair<int, int>> ExpertStore::learned_profile(const std::vector<std::pair<int, int>>& prior) const {
+    return impl_->learned_profile(prior);
 }
 
 StoreStats ExpertStore::stats() const {

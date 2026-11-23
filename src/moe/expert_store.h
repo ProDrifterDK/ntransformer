@@ -56,9 +56,10 @@
 //   I5  every O_DIRECT buffer, offset and length is DIO-aligned (direct_reader).
 //   I7  (VictimPolicy::Ordered, the default) the VRAM tier is a function of the demand sequence
 //       alone: the victim is the SLRU tail outside the current batch, waited for when fenced,
-//       never chosen by fence or I/O timing, and only begin_layer changes VRAM membership
-//       (prefetch, reads, demotions, end_layer never do). stats().vram_digest hashes every
-//       VRAM membership change so runs can be compared. VictimPolicy::SkipFenced (T1.5)
+//       never chosen by fence or I/O timing, and only begin_layer and commit_tokens (swaps)
+//       change VRAM membership (prefetch, reads, demotions, end_layer never do).
+//       stats().vram_digest hashes every VRAM membership change so runs can be compared.
+//       VictimPolicy::SkipFenced (T1.5)
 //       passes over fenced victims and is timing-dependent.
 //   Exclusive tiers as above (scan only).
 //
@@ -94,6 +95,32 @@ enum class VictimPolicy : int {
     SkipFenced = 1,   // T1.5: pass over fenced victims, wait only when all are fenced
 };
 
+// Adaptive VRAM swaps (task S8b; Strata's adaptive tier, DESIGN-v2 M5, count-based only). Every
+// begin_layer adds 1 to the usage of each routed entry; commit_tokens() runs a round each time
+// the committed-token count reaches a multiple of `every`: per layer the most-used experts not
+// in VRAM (usage >= min_count) are paired with the least-used VRAM experts of the same layer,
+// best against worst, stopping at the first pair whose candidate does not beat its victim by
+// min_gain; the `max` largest gains over all layers are swapped; then usage *= decay.
+// every == 0 or max == 0: no counting, no swaps.
+struct SwapConfig {
+    int every = 16;           // Q4X_SWAP_EVERY: committed tokens per round
+    int max = 96;             // Q4X_SWAP_MAX: swaps per round
+    float decay = 0.7f;       // Strata --adapt-decay
+    float min_gain = 1.5f;    // Strata --adapt-min-gain
+    float min_count = 2.0f;   // Strata's candidate floor
+};
+
+struct SwapPick {
+    int layer = 0, in = 0, out = 0;   // expert `in` replaces resident expert `out` of `layer`
+    float gain = 0;
+};
+
+// The policy alone (expert_store_adapt.cpp): usage and resident are indexed by
+// layer * n_experts + expert. Deterministic: ties go to the lower expert id within a layer and
+// to (layer, candidate) order between layers.
+std::vector<SwapPick> choose_swaps(int n_layers, int n_experts, const float* usage, const uint8_t* resident,
+                                   const SwapConfig& cfg);
+
 struct ExpertStoreConfig {
     int n_layers = 0;
     int n_experts = 0;
@@ -114,6 +141,7 @@ struct ExpertStoreConfig {
     // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
     // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
     bool part_h2d = true;
+    SwapConfig swaps;
 #ifdef NDEBUG
     bool check_invariants = false;     // full-state scans after every batch (see above)
 #else
@@ -155,6 +183,9 @@ struct StoreStats {
     uint64_t ram_moves = 0;           // arena entries released after their upload (exclusive)
     uint64_t demotions = 0, demotion_bytes = 0, demotions_dropped = 0;   // VRAM victims -> arena
     uint64_t profile_slots = 0, profile_loaded = 0, admission_seeded = 0;
+    uint64_t committed_tokens = 0, swap_rounds = 0, swaps = 0;
+    uint64_t swap_ram = 0, swap_reads = 0;   // swapped-in experts copied from the arena / read from the file
+    uint64_t swap_failed = 0;                 // swaps dropped by a failed read
     uint64_t vram_digest = 0;         // hash of every VRAM membership change, in order (I7)
 };
 
@@ -215,6 +246,21 @@ public:
 
     // Blocks until every read this store submitted has finished.
     void drain_reads();
+
+    // Window boundary (I7 rule 2): n tokens were committed. Runs one swap round (SwapConfig) for
+    // each multiple of swaps.every the committed count reaches. A round changes VRAM membership
+    // here and nowhere else: each victim is evicted (demoted to the arena, waiting for its
+    // consumer fence) and its expert admitted; the swapped-in bytes come from the arena (H2D,
+    // the expert then leaves it) or, when not there, from the file, read and waited for before
+    // this call returns. The choice depends only on the routing counted and the VRAM residency,
+    // never on RAM-vs-SSD membership or timing. Consumers wait on ref(k).ready as for any upload.
+    // Not during a batch. Rethrows a read failure after dropping the failed swaps.
+    void commit_tokens(int n);
+
+    // Strata's learned profile (rank_learned_profile): VRAM experts first, then by the usage
+    // counted over the session (heat, before each decay, plus the current counts), then by
+    // prior, then by index. Every (layer, expert) pair; write it with write_expert_profile.
+    std::vector<std::pair<int, int>> learned_profile(const std::vector<std::pair<int, int>>& prior) const;
 
     StoreStats stats() const;
     // Tier membership without touching LRU order (tests, stats).
