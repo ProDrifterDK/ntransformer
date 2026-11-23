@@ -1,12 +1,12 @@
 // Hardware probe (DESIGN-v2b 3.1, 9). Owner: S1.
 //
-// The CPU Q8_0 expert rate uses a probe-local Q8_0 x Q8_0 dot modelled on ggml-cpu's AVX2
-// ggml_vec_dot_q8_0_q8_0 (llama.cpp ggml/src/ggml-cpu/arch/x86/quants.c, MIT, Copyright (c) 2023-2026
-// The ggml authors). It times throughput only; the exact kernels are S2's (src/quant/cpu).
+// The CPU expert rates are the CPU miss lane's own (moe::lane_rate: S5's CpuExperts on S2's exact kernels).
 
 #include "hw_probe.h"
 
+#include "core/cpu_pool.h"
 #include "io/direct_reader.h"
+#include "moe/cpu_experts.h"
 
 #include <cuda_runtime.h>
 
@@ -315,139 +315,20 @@ uint64_t sysfs_u64(const std::string& path) {
     return s.empty() ? 0 : std::strtoull(s.c_str(), nullptr, 10);
 }
 
-// ---------------------------------------------------------------- CPU Q8_0 expert rate
-
-struct BlockQ8 {
-    uint16_t d;   // fp16 scale
-    int8_t qs[32];
-};
-static_assert(sizeof(BlockQ8) == 34, "Q8_0 block");
-
-float f16_to_f32(uint16_t h) {
-#if defined(NT_PROBE_AVX2)
-    return _cvtsh_ss(h);
-#else
-    const uint32_t s = (uint32_t) (h & 0x8000) << 16, e = (h >> 10) & 0x1f, m = h & 0x3ff;
-    uint32_t bits;
-    if (e == 0) {
-        if (m == 0) bits = s;
-        else { float f = std::ldexp((float) m, -24); std::memcpy(&bits, &f, 4); bits |= s; }
-    } else if (e == 31) bits = s | 0x7f800000u | (m << 13);
-    else bits = s | ((e + 112) << 23) | (m << 13);
-    float f;
-    std::memcpy(&f, &bits, 4);
-    return f;
-#endif
-}
-
-uint16_t f32_to_f16(float f) {
-#if defined(NT_PROBE_AVX2)
-    return _cvtss_sh(f, 0);
-#else
-    uint32_t b;
-    std::memcpy(&b, &f, 4);
-    const uint32_t s = (b >> 16) & 0x8000;
-    const int e = (int) ((b >> 23) & 0xff) - 112;
-    if (e <= 0) return (uint16_t) s;
-    if (e >= 31) return (uint16_t) (s | 0x7c00);
-    return (uint16_t) (s | (e << 10) | ((b >> 13) & 0x3ff));
-#endif
-}
-
-float dot_q8(const BlockQ8* x, const BlockQ8* y, int nb) {
-#if defined(NT_PROBE_AVX2)
-    __m256 acc = _mm256_setzero_ps();
-    const __m256i ones = _mm256_set1_epi16(1);
-    for (int i = 0; i < nb; ++i) {
-        const __m256 d = _mm256_set1_ps(f16_to_f32(x[i].d) * f16_to_f32(y[i].d));
-        const __m256i qx = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[i].qs));
-        const __m256i qy = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y[i].qs));
-        const __m256i dot = _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_sign_epi8(qx, qx), _mm256_sign_epi8(qy, qx)), ones);
-        acc = _mm256_fmadd_ps(d, _mm256_cvtepi32_ps(dot), acc);
-    }
-    __m128 s = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
-    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-    s = _mm_add_ss(s, _mm_movehdup_ps(s));
-    return _mm_cvtss_f32(s);
-#else
-    float sum = 0.0f;
-    for (int i = 0; i < nb; ++i) {
-        int s = 0;
-        for (int j = 0; j < 32; ++j) s += (int) x[i].qs[j] * (int) y[i].qs[j];
-        sum += f16_to_f32(x[i].d) * f16_to_f32(y[i].d) * (float) s;
-    }
-    return sum;
-#endif
-}
-
-void quantize_q8(const float* x, BlockQ8* y, int n) {
-    for (int b = 0; b < n / 32; ++b) {
-        float amax = 0.0f;
-        for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x[b * 32 + j]));
-        const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
-        y[b].d = f32_to_f16(d);
-        for (int j = 0; j < 32; ++j) y[b].qs[j] = (int8_t) std::lround(x[b * 32 + j] * id);
-    }
-}
+// ---------------------------------------------------------------- CPU expert rates
 
 // Qwen3.8-Flash-Next expert shape: n_embd 2560, n_ff 640 (gate, up: 640 x 2560; down: 2560 x 640).
 constexpr int kEmbd = 2560, kFf = 640;
-constexpr size_t kMatBlocks = (size_t) kEmbd * kFf / 32;
-constexpr size_t kExpertBytes = 3 * kMatBlocks * sizeof(BlockQ8);   // 5,222,400
 
-// The pool rate for one token: each thread claims whole experts (gate, up, silu*mul, quantize, down)
-// from a set much larger than the LLC; GB/s of expert bytes over wall time.
-double cpu_q8_rate(const std::vector<int>& cpus, double seconds) {
-    const int n_experts = 48;   // 250 MB
-    std::vector<BlockQ8> w((size_t) n_experts * 3 * kMatBlocks);
-    std::mt19937 rng(7);
-    for (auto& b : w) {
-        b.d = f32_to_f16(0.002f + (float) (rng() % 64) * 1e-5f);
-        for (auto& q : b.qs) q = (int8_t) ((int) (rng() % 255) - 127);
+moe::ExpertTypes pair_types(int pair) {
+    using quant::QType;
+    switch (pair) {
+        case kPairIQ2_S:   return {QType::IQ2_S, QType::Q2_0};
+        case kPairIQ2_XXS: return {QType::IQ2_XXS, QType::Q2_0};
+        case kPairIQ1_M:   return {QType::IQ1_M, QType::Q2_0};
+        default:           return {QType::Q8_0, QType::Q8_0};
     }
-    std::vector<float> x(kEmbd);
-    for (auto& v : x) v = (float) ((int) (rng() % 2001) - 1000) * 1e-3f;
-    std::vector<BlockQ8> xq(kEmbd / 32);
-    quantize_q8(x.data(), xq.data(), kEmbd);
-
-    std::atomic<int64_t> next{0};
-    std::atomic<bool> stop{false};
-    std::atomic<int64_t> done{0};
-    std::atomic<float> sink{0.0f};
-    const Clock::time_point t0 = Clock::now();
-    run_pinned(cpus, [&](int tid) {
-        std::vector<float> g(kFf), u(kFf), y(kEmbd);
-        std::vector<BlockQ8> hq(kFf / 32);
-        float acc = 0.0f;
-        int64_t mine = 0;
-        while (!stop.load(std::memory_order_relaxed)) {
-            const int64_t j = next.fetch_add(1, std::memory_order_relaxed);
-            const BlockQ8* gate = w.data() + (size_t) (j % n_experts) * 3 * kMatBlocks;
-            const BlockQ8* up = gate + kMatBlocks;
-            const BlockQ8* down = up + kMatBlocks;
-            for (int r = 0; r < kFf; ++r) {
-                g[r] = dot_q8(gate + (size_t) r * (kEmbd / 32), xq.data(), kEmbd / 32);
-                u[r] = dot_q8(up + (size_t) r * (kEmbd / 32), xq.data(), kEmbd / 32);
-                g[r] = g[r] / (1.0f + std::exp(-g[r])) * u[r];
-            }
-            quantize_q8(g.data(), hq.data(), kFf);
-            for (int r = 0; r < kEmbd; ++r) y[r] = dot_q8(down + (size_t) r * (kFf / 32), hq.data(), kFf / 32);
-            acc += y[j % kEmbd];
-            ++mine;
-            if (tid == 0 && secs_since(t0) >= seconds) stop.store(true);
-        }
-        done.fetch_add(mine);
-        float cur = sink.load();
-        while (!sink.compare_exchange_weak(cur, cur + acc)) {}
-    });
-    const double wall = secs_since(t0);
-    return wall > 0 ? (double) done.load() * (double) kExpertBytes / wall / 1e9 : 0.0;
 }
-
-// Strata v0.2.19 on this box (strata-data/RESULTS.md, sb-b-steady.engine.log "PCIe share:" lines):
-// IQ2_XS mix pool rate 17.1-20.2 GB/s with 5 workers + host; median of the 8 readings 19.55.
-constexpr double kStrataIq2xsBoxA = 19.55;
-constexpr int kStrataThreadsBoxA = 6;
 
 // ---------------------------------------------------------------- SSD
 
@@ -727,15 +608,14 @@ HwProbe measure_hw(const ProbeOptions& opt) {
     if (!g.ok || p.ram_rd_concurrent == 0.0) p.ram_rd_concurrent = p.ram_rd;   // no DMA to compete with
     buf.reset();
 
-    // CPU expert rates: Q8_0 measured on workers + host; the i-quant pairs await S2's kernels and use
-    // Strata's Box A pool rate scaled by thread count.
-    std::vector<int> pool(c.one_per_core.begin(), c.one_per_core.begin() + std::min<size_t>(c.one_per_core.size(), p.workers + 1));
-    p.cpu_rate[kPairQ8_0] = cpu_q8_rate(pool, 0.5);
-    p.cpu_rate_src[kPairQ8_0] = "measured";
-    const double scale = (double) pool.size() / kStrataThreadsBoxA;
-    for (int i = kPairIQ2_S; i < kExpertPairs; ++i) {
-        p.cpu_rate[i] = kStrataIq2xsBoxA * scale;
-        p.cpu_rate_src[i] = "strata-boxA-iq2xs-mix*" + std::to_string(pool.size()) + "/6";
+    // CPU expert rates: the CPU miss lane itself (S5's CpuExperts on the engine's default pool of
+    // p.workers + the calling thread), one token, 10 experts per layer, median of 5 readings.
+    {
+        CpuPool pool(moe::cpu_expert_pool_options(p.workers, false));
+        for (int i = 0; i < kExpertPairs; ++i) {
+            p.cpu_rate[i] = moe::lane_rate(pool, pair_types(i), kEmbd, kFf, 10, 5, 0.12);
+            p.cpu_rate_src[i] = "measured";
+        }
     }
 
     // SSD
@@ -902,20 +782,27 @@ bool save_json(const std::string& path, const HwProbe& p) {
     return true;
 }
 
+void keep_share_inputs(const HwProbe& cached, HwProbe* fresh, double band) {
+    auto keep = [band](double old_v, double* new_v) {
+        if (old_v > 0.0 && *new_v > 0.0 && std::fabs(*new_v - old_v) <= band * old_v) *new_v = old_v;
+    };
+    keep(cached.h2d, &fresh->h2d);
+    for (int i = 0; i < kExpertPairs; ++i)
+        if (cached.cpu_rate_src[i] == "measured" && fresh->cpu_rate_src[i] == "measured")
+            keep(cached.cpu_rate[i], &fresh->cpu_rate[i]);
+}
+
 HwProbe probe_hw(const ProbeOptions& opt, bool* from_cache) {
     const std::string path = opt.cache_path.empty() ? default_cache_path() : opt.cache_path;
-    HwProbe p;
-    bool hit = false;
-    if (!opt.force) {
-        HwProbe c;
-        hit = from_json(read_file(path), &c) && c.key == host_key(opt);
-        if (hit) {
-            p = std::move(c);
-            read_dynamic(&p);
-        }
-    }
-    if (!hit) {
+    HwProbe p, c;
+    const bool same_host = from_json(read_file(path), &c) && c.key == host_key(opt);
+    const bool hit = same_host && !opt.force;
+    if (hit) {
+        p = std::move(c);
+        read_dynamic(&p);
+    } else {
         p = measure_hw(opt);
+        if (same_host) keep_share_inputs(c, &p);
         if (opt.save && !save_json(path, p)) std::fprintf(stderr, "hw_probe: cannot write %s\n", path.c_str());
     }
     if (from_cache != nullptr) *from_cache = hit;

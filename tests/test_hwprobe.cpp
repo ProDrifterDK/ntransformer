@@ -14,11 +14,17 @@
 //  F8  SSD rows served by the page cache (buffered fallback) without saying so.
 //  F9  SMT siblings counted as physical cores (wrong worker count), ISA flags not matching CPUID.
 //  F10 the probe takes more than 10 s.
+//  F11 a forced re-probe of the same machine moves a `hybrid fixed` share on load noise (a share input
+//      within kShareInputBand of the cached one replaced), keeps a stale input after a real change
+//      (outside the band), keeps a placeholder or zero rate, or keeps inputs across another machine.
+//  F12 a CPU expert rate that is not measured on the CPU lane (a placeholder) reaches the planner.
 // Live checks use the GPU when present (skipped parts are printed); `--file <path> --out <json>`
 // probes the real model drive and writes the artifact; `--boxa` also checks the Box A acceptance
 // (H2D and best SSD row within 15 % of 14.5 and 3.34 GB/s).
 
 #include "platform/hw_probe.h"
+
+#include "moe/miss_split.h"
 
 #include <algorithm>
 #include <chrono>
@@ -141,6 +147,47 @@ static void check_cgroup_and_budget(const std::string& dir) {
     CHECK(ram_budget_for(32 * GiB, 2 * GiB, 0) == 0);
 }
 
+static void check_share_hysteresis() {
+    // F11, on the Box A numbers: Q8_0 readings 49.1-55.8 GB/s around the 0.15 -> 0.10 step at 54.6
+    HwProbe cached = synthetic();
+    cached.h2d = 14.44;
+    for (int i = 0; i < kExpertPairs; ++i) { cached.cpu_rate[i] = 54.5; cached.cpu_rate_src[i] = "measured"; }
+    cached.cpu_rate[kPairIQ2_S] = 19.55;
+    cached.cpu_rate_src[kPairIQ2_S] = "strata-boxA-iq2xs-mix*6/6";   // a placeholder
+    cached.cpu_rate[kPairIQ1_M] = 0.0;
+    HwProbe fresh = cached;
+    fresh.h2d = 14.42;
+    fresh.cpu_rate[kPairQ8_0] = 55.8;                                // noise, crosses the step
+    fresh.cpu_rate[kPairIQ2_S] = 13.7;
+    fresh.cpu_rate_src[kPairIQ2_S] = "measured";
+    fresh.cpu_rate[kPairIQ2_XXS] = 80.0;                             // a real change: +47 %
+    fresh.cpu_rate[kPairIQ1_M] = 11.0;
+    CHECK(nt::moe::pcie_share_for(fresh.h2d, fresh.cpu_rate[kPairQ8_0]) !=
+          nt::moe::pcie_share_for(cached.h2d, cached.cpu_rate[kPairQ8_0]));   // the flip being prevented
+    HwProbe kept = fresh;
+    keep_share_inputs(cached, &kept);
+    CHECK(kept.h2d == 14.44 && kept.cpu_rate[kPairQ8_0] == 54.5);
+    CHECK(nt::moe::pcie_share_for(kept.h2d, kept.cpu_rate[kPairQ8_0]) == 0.15);
+    CHECK(kept.cpu_rate[kPairIQ2_S] == 13.7 && kept.cpu_rate_src[kPairIQ2_S] == "measured");
+    CHECK(kept.cpu_rate[kPairIQ2_XXS] == 80.0);
+    CHECK(kept.cpu_rate[kPairIQ1_M] == 11.0);
+    // the band edges: just inside 35 % keeps, just past it replaces
+    HwProbe edge = fresh;
+    edge.cpu_rate[kPairQ8_0] = 54.5 * 0.651;
+    edge.cpu_rate[kPairIQ2_XXS] = 54.5 * 1.3501;
+    keep_share_inputs(cached, &edge);
+    CHECK(edge.cpu_rate[kPairQ8_0] == 54.5 && edge.cpu_rate[kPairIQ2_XXS] == 54.5 * 1.3501);
+    // a zero or placeholder fresh reading is never replaced by the cached one
+    HwProbe none = fresh;
+    none.cpu_rate[kPairQ8_0] = 0.0;
+    none.cpu_rate_src[kPairIQ2_XXS] = "placeholder";
+    none.cpu_rate[kPairIQ2_XXS] = 54.0;
+    keep_share_inputs(cached, &none);
+    CHECK(none.cpu_rate[kPairQ8_0] == 0.0 && none.cpu_rate[kPairIQ2_XXS] == 54.0);
+    // only the share inputs move: everything else is the fresh measurement
+    CHECK(kept.d2h == fresh.d2h && kept.ram_rd == fresh.ram_rd && kept.nvme_rd == fresh.nvme_rd);
+}
+
 static bool within(double v, double ref, double tol) { return v >= ref * (1.0 - tol) && v <= ref * (1.0 + tol); }
 
 static void print_probe(const HwProbe& p) {
@@ -209,8 +256,9 @@ static void check_live(const ProbeOptions& base, bool boxa, const std::string& o
     // F7
     CHECK(p.ram_rd > 2.0 && p.ram_rd < 1000.0);
     CHECK(p.ram_rd_concurrent > 1.0 && p.ram_rd_concurrent < 1000.0);
-    CHECK(p.cpu_rate[kPairQ8_0] > 0.5 && p.cpu_rate[kPairQ8_0] < 1000.0 && p.cpu_rate_src[kPairQ8_0] == "measured");
-    for (int i = 0; i < kExpertPairs; ++i) CHECK(p.cpu_rate[i] > 0.0 && !p.cpu_rate_src[i].empty());
+    // F7, F12: every pair measured through the CPU lane, none from a placeholder
+    for (int i = 0; i < kExpertPairs; ++i)
+        CHECK(p.cpu_rate[i] > 0.5 && p.cpu_rate[i] < 1000.0 && p.cpu_rate_src[i] == "measured");
     CHECK(p.ram_total > (1ull << 30) && p.ram_available <= p.ram_total);
     CHECK(p.ram_budget == ram_budget_for(p.ram_total, p.ram_available, p.cgroup_mem_limit));
     if (!p.gpu_name.empty()) {
@@ -247,6 +295,26 @@ static void check_live(const ProbeOptions& base, bool boxa, const std::string& o
         CHECK(save_json(base.cache_path, tampered));
         HwProbe d = probe_hw(again, &hit);
         CHECK(hit && d.ram_available > 1 && d.workers != 999 && (p.gpu_name.empty() || d.vram_free > 1));
+    }
+    {
+        // F11 wiring: a forced re-probe over this machine's cache leaves every share input either equal
+        // to the cached one or more than kShareInputBand away from it (true whatever the new readings)
+        CHECK(save_json(base.cache_path, c));
+        ProbeOptions redo = again;
+        redo.force = true;
+        HwProbe r = probe_hw(redo, &hit);
+        CHECK(!hit);
+        auto kept_or_far = [](double cached, double now) {
+            return now == cached || std::fabs(now - cached) > kShareInputBand * cached;
+        };
+        CHECK(kept_or_far(c.h2d, r.h2d) || c.h2d == 0.0);
+        int kept = 0;
+        for (int i = 0; i < kExpertPairs; ++i) {
+            CHECK(kept_or_far(c.cpu_rate[i], r.cpu_rate[i]));
+            kept += r.cpu_rate[i] == c.cpu_rate[i];
+        }
+        std::printf("probe: forced re-probe kept %d of %d CPU rates within the %.0f %% band\n", kept, kExpertPairs,
+                    kShareInputBand * 100);
     }
     {
         // F3: another machine's cache is not reused
@@ -296,6 +364,7 @@ int main(int argc, char** argv) {
     const std::string dir = tmp_dir();
     check_json();
     check_cgroup_and_budget(dir);
+    check_share_hysteresis();
 
     ProbeOptions opt;
     opt.cache_path = dir + "/hwprobe.json";

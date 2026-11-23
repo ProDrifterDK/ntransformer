@@ -86,4 +86,11 @@ private:
     int left_cap_ = 0;
 };
 
+// The lane's decode rate for one expert type pair, GB/s of expert bytes: CpuExperts::run on `pool` with
+// one token and k experts per call, rotating over synthetic valid experts of about 96 MB (weights from
+// DRAM). Median of `readings` readings of `seconds` each, the statistic of S5's lane bench (a best-of
+// would describe an idle machine, not the desktop the lane shares). The hardware probe's CPU rates
+// (S1's planner input) come from here.
+double lane_rate(CpuPool& pool, const ExpertTypes& types, int n_embd, int n_ff, int k, int readings, double seconds);
+
 } // namespace nt::moe

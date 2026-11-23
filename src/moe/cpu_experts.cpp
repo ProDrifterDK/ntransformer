@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -244,6 +245,72 @@ void CpuExperts::run(const ExpertTypes& types, const float* x, int T, const CpuE
                 dot_d(n_ff_, j.out + (size_t) t * n_embd_ + r, row, qh_.data() + ((size_t) pair0_[jb] + t) * rb_h);
         }
     });
+}
+
+namespace {
+
+// Valid blocks of type t from random bytes: fp16 scales small and normal, Q8_0 values in [-127, 127].
+void synthetic_blocks(QType t, uint8_t* p, size_t bytes, uint64_t seed) {
+    uint64_t s = seed | 1;
+    for (size_t i = 0; i < bytes; i += 8) {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        std::memcpy(p + i, &s, std::min<size_t>(8, bytes - i));
+    }
+    const size_t bb = quant::row_bytes(t, block_size(t));
+    for (uint8_t* b = p; b + bb <= p + bytes; b += bb) {
+        if (t == QType::IQ1_M) {   // the scale is the top nibbles of the four 16-bit scale words: 0x2c00
+            b[49] &= 0x0f; b[51] &= 0x0f; b[53] = (uint8_t) ((b[53] & 0x0f) | 0xc0); b[55] = (uint8_t) ((b[55] & 0x0f) | 0x20);
+            continue;
+        }
+        b[1] = (uint8_t) (0x20 | (b[1] & 0x03));   // d = 2^-7 .. 2^-6
+        if (t == QType::Q8_0)
+            for (size_t j = 2; j < bb; ++j) if (b[j] == 0x80) b[j] = 0x81;
+    }
+}
+
+} // namespace
+
+double lane_rate(CpuPool& pool, const ExpertTypes& types, int n_embd, int n_ff, int k, int readings, double seconds) {
+    using Clock = std::chrono::steady_clock;
+    const size_t mat_gu = quant::row_bytes(types.gate_up, n_embd) * n_ff, mat_d = quant::row_bytes(types.down, n_ff) * n_embd;
+    const size_t eb = 2 * mat_gu + mat_d;
+    require(eb > 0 && k > 0 && readings > 0, "lane_rate: bad shape");
+    const int n_ex = (int) std::max<size_t>((size_t) k + 1, (96u << 20) / eb);
+    std::vector<uint8_t> w((size_t) n_ex * eb);
+    for (int e = 0; e < n_ex; ++e) {
+        uint8_t* base = w.data() + (size_t) e * eb;
+        synthetic_blocks(types.gate_up, base, 2 * mat_gu, 0x9e3779b97f4a7c15ull * (e + 1));
+        synthetic_blocks(types.down, base + 2 * mat_gu, mat_d, 0xc2b2ae3d27d4eb4full * (e + 1));
+    }
+    std::vector<float> x((size_t) n_embd), y((size_t) k * n_embd);
+    uint64_t s = 0x243f6a8885a308d3ull;
+    for (float& v : x) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; v = (float) ((int) (s % 2001) - 1000) * 1e-3f; }
+    CpuExperts lane(pool, n_embd, n_ff);
+    const int32_t tok0 = 0;
+    std::vector<CpuExpertJob> jobs((size_t) k);
+    size_t cursor = 0;
+    auto layer = [&] {
+        for (int i = 0; i < k; ++i) {
+            const uint8_t* base = w.data() + (cursor++ % (size_t) n_ex) * eb;
+            jobs[i] = {base, base + mat_gu, base + 2 * mat_gu, 1, &tok0, y.data() + (size_t) i * n_embd};
+        }
+        lane.run(types, x.data(), 1, jobs.data(), k);
+    };
+    layer();   // warm-up: scratch sized, workers awake
+    std::vector<double> rates;
+    for (int r = 0; r < readings; ++r) {
+        const Clock::time_point t0 = Clock::now();
+        int64_t calls = 0;
+        double dt = 0.0;
+        do {
+            layer();
+            ++calls;
+            dt = std::chrono::duration<double>(Clock::now() - t0).count();
+        } while (dt < seconds);
+        rates.push_back((double) calls * (double) k * (double) eb / dt / 1e9);
+    }
+    std::sort(rates.begin(), rates.end());
+    return rates[rates.size() / 2];
 }
 
 } // namespace nt::moe

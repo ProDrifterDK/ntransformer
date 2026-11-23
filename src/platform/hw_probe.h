@@ -68,8 +68,21 @@ std::string default_cache_path();   // $XDG_CACHE_HOME (or ~/.cache) /ntransform
 std::string host_key(const ProbeOptions& opt);
 
 // The cached probe when its key matches (and !opt.force), else a fresh measurement (saved when
-// opt.save). Dynamic fields are always re-read. *from_cache tells which.
+// opt.save). Dynamic fields are always re-read. *from_cache tells which. A forced re-measure over a
+// cache with the same key keeps the share inputs within kShareInputBand (keep_share_inputs).
 HwProbe probe_hw(const ProbeOptions& opt, bool* from_cache = nullptr);
+
+// Re-probe hysteresis for the `hybrid fixed` miss share (Q4X_MISS_SHARE=fixed, src/moe/miss_split.h):
+// the share is a step function of H2D and the CPU rate, so a reading that lands next to a 0.05 step
+// flips the share, and the output bits, on load noise: a 0.05 step is about +-8 % wide in R, and CPU lane
+// readings on Box A spread up to 1.43x between probe runs under desktop load. A fresh measurement of the
+// same machine therefore keeps the cached H2D and each cached measured CPU rate unless the new reading
+// differs by more than `band` of the cached value; placeholders (src other than "measured") and zero
+// values are always replaced. A change of hardware changes the key and is measured afresh; after a
+// smaller change (say a cgroup CPU quota that removes one worker), delete the cache to take the new
+// rate. Deterministic: (cached, fresh) -> one result.
+constexpr double kShareInputBand = 0.35;
+void keep_share_inputs(const HwProbe& cached, HwProbe* fresh, double band = kShareInputBand);
 // Always measures; touches no cache.
 HwProbe measure_hw(const ProbeOptions& opt);
 void read_dynamic(HwProbe* p);
