@@ -147,29 +147,49 @@ struct FmtQ2_0 {
                                                     int kbx, int iqs) {
         NT_QUANT_NO_CONTRACT
         const BlockQ2_0* b = static_cast<const BlockQ2_0*>(vbq) + kbx;
-        const int16_t* qs = reinterpret_cast<const int16_t*>(b->qs) + iqs * 4;   // the 32 weights of chunk iqs
         const BlockQ8_1* y = bq8_1 + iqs;
+#if defined(NT_QUANT_HIP)
+        // Crumb planes instead of llama.cpp's per-byte selector build (half the ALU work on gfx1201, same
+        // integer sum, so the same bits). Weight 4b + c of a 16-weight word w is crumb c of byte b; plane
+        // p_c = (w >> 2c) & 0x03030303 holds crumb c of every byte and meets activation byte c of words
+        // u_0..u_3, gathered by a 4x4 byte transpose t_c. sum (q - 1) a = sum q a - sum a.
+        const uint16_t* qs = reinterpret_cast<const uint16_t*>(b->qs) + iqs * 4;  // the 32 weights of chunk iqs
+        int sumi = 0, suma = 0;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const uint32_t w  = (uint32_t)qs[2 * h] | ((uint32_t)qs[2 * h + 1] << 16);
+            const uint32_t u0 = get_int_b4(y->qs, 4 * h + 0), u1 = get_int_b4(y->qs, 4 * h + 1);
+            const uint32_t u2 = get_int_b4(y->qs, 4 * h + 2), u3 = get_int_b4(y->qs, 4 * h + 3);
+            const uint32_t a01l = perm_b32(u1, u0, 0x05010400u);   // u0.0 u1.0 u0.1 u1.1
+            const uint32_t a01h = perm_b32(u1, u0, 0x07030602u);   // u0.2 u1.2 u0.3 u1.3
+            const uint32_t a23l = perm_b32(u3, u2, 0x05010400u);
+            const uint32_t a23h = perm_b32(u3, u2, 0x07030602u);
+            sumi = __dp4a((int)(w & 0x03030303u),        (int)perm_b32(a23l, a01l, 0x05040100u), sumi);  // t_0
+            sumi = __dp4a((int)((w >> 2) & 0x03030303u), (int)perm_b32(a23l, a01l, 0x07060302u), sumi);  // t_1
+            sumi = __dp4a((int)((w >> 4) & 0x03030303u), (int)perm_b32(a23h, a01h, 0x05040100u), sumi);  // t_2
+            sumi = __dp4a((int)((w >> 6) & 0x03030303u), (int)perm_b32(a23h, a01h, 0x07060302u), sumi);  // t_3
+            suma = __dp4a(0x01010101, (int)u0, suma);
+            suma = __dp4a(0x01010101, (int)u1, suma);
+            suma = __dp4a(0x01010101, (int)u2, suma);
+            suma = __dp4a(0x01010101, (int)u3, suma);
+        }
+        sumi -= suma;
+#else
+        const int16_t* qs = reinterpret_cast<const int16_t*>(b->qs) + iqs * 4;   // the 32 weights of chunk iqs
         int sumi = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const int q = qs[j];
             const int u = get_int_b4(y->qs, 2 * j + 0);
             const int v = get_int_b4(y->qs, 2 * j + 1);
-#if defined(NT_QUANT_HIP)
-            const uint32_t qx_idx = (q & 0x03) | ((q & 0x0C) << 6) | ((q & 0x30) << 12) | ((q & 0xC0) << 18);
-            const uint32_t qyb    = (uint32_t)q >> 8;
-            const uint32_t qy_idx = (qyb & 0x03) | ((qyb & 0x0C) << 6) | ((qyb & 0x30) << 12) | ((qyb & 0xC0) << 18);
-            const int qx = (int)perm_b32(0x020100FFu, 0x020100FFu, qx_idx);
-            const int qy = (int)perm_b32(0x020100FFu, 0x020100FFu, qy_idx);
-#else
             const uint32_t qe = __byte_perm(0x020100FFu, 0x020100FFu, (uint32_t)q >> 0);
             const uint32_t qo = __byte_perm(0x020100FFu, 0x020100FFu, (uint32_t)q >> 2);
             const int qx = (int)__byte_perm(qe, qo, 0x5140);
             const int qy = (int)__byte_perm(qe, qo, 0x7362);
-#endif
             sumi = __dp4a(u, qx, sumi);
             sumi = __dp4a(v, qy, sumi);
         }
+#endif
         return mul_rn(mul_rn(__half2float(b->d), __half2float(y->d)), (float)sumi);
     }
 

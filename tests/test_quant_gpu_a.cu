@@ -17,6 +17,8 @@
 //   G8  a reduction race: two identical launches give different bits
 //   G9  bad shapes accepted (cols % qk != 0, ncols 0 or 9): std::invalid_argument expected
 //   G10 too slow (--bench): 2560 x 10240 (GGUF [2560, 10240], 10240 rows of 2560) below 60 % of 640 GB/s
+//   G11 the batched lane iterations (U per type) add a clamped out-of-range block or drop a block: caught by
+//       G1 on rows of 1 and 3 blocks, where most lanes of a batch are out of range
 //
 // Checks: synthetic seeded blocks for every type and shape class, then real tensors of the ISTA IQ2_XS file
 // (path from --model or Q4X_TEST_IQ2XS_MODEL; skipped with a SKIP line when unreachable). The f64 reference
@@ -511,16 +513,30 @@ BenchRow bench_one(const Fmt& f, const std::vector<uint8_t>& w, int rows, int co
     CK(cudaEventCreate(&e0));
     CK(cudaEventCreate(&e1));
     for (int nc : {1, 8}) {
-        for (int i = 0; i < 50; ++i) fn(dw.p + (i % copies) * bytes, dxq.p, dy.p, rows, cols, nc, nullptr);
+        // Warm-up: every copy at least once, and at least 1 s of launches. Decode keeps the GPU busy, but
+        // a cold start runs the first measured type ~10 % slow (clock ramp, first page touches); the time
+        // is the median of three 400-launch runs.
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t i = 0;; ++i) {
+            fn(dw.p + (i % copies) * bytes, dxq.p, dy.p, rows, cols, nc, nullptr);
+            if (i + 1 >= copies + 50 && (i + 1) % 100 == 0) {
+                CK(cudaDeviceSynchronize());
+                if (std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(1000)) break;
+            }
+        }
         CK(cudaDeviceSynchronize());
         const int iters = 400;
-        CK(cudaEventRecord(e0, nullptr));
-        for (int i = 0; i < iters; ++i) fn(dw.p + (i % copies) * bytes, dxq.p, dy.p, rows, cols, nc, nullptr);
-        CK(cudaEventRecord(e1, nullptr));
-        CK(cudaEventSynchronize(e1));
-        CK(cudaGetLastError());
-        float ms = 0;
-        CK(cudaEventElapsedTime(&ms, e0, e1));
+        float runs[3];
+        for (float& ms : runs) {
+            CK(cudaEventRecord(e0, nullptr));
+            for (int i = 0; i < iters; ++i) fn(dw.p + (i % copies) * bytes, dxq.p, dy.p, rows, cols, nc, nullptr);
+            CK(cudaEventRecord(e1, nullptr));
+            CK(cudaEventSynchronize(e1));
+            CK(cudaGetLastError());
+            CK(cudaEventElapsedTime(&ms, e0, e1));
+        }
+        std::sort(runs, runs + 3);
+        const float ms = runs[1];
         const double us = 1000.0 * ms / iters, gbps = (double)bytes / (us * 1e3);
         if (nc == 1) { out.us1 = us; out.gbps1 = gbps; } else { out.us8 = us; out.gbps8 = gbps; }
     }

@@ -52,7 +52,11 @@ __global__ void __launch_bounds__(256) k_quantize_q8_1(const float* __restrict__
     }
 }
 
-template<class F, int NC>
+// Lane iterations issued together (U). A lane's blocks kbx, kbx + bstep, ... are computed U at a time with
+// every load in one basic block, so their memory latencies overlap; the sums are then added to acc in
+// kbx order, exactly as a plain loop would. Out-of-range iterations load the row's last block (always in
+// bounds) and are not added. U changes speed only, never bits; gemv_fn picks it per type.
+template<class F, int NC, int U>
 __global__ void __launch_bounds__(kThreads) k_gemv_q8_1(const uint8_t* __restrict__ W,
                                                         const BlockQ8_1* __restrict__ xq, float* __restrict__ y,
                                                         int rows, int nbx, int nby) {
@@ -68,10 +72,22 @@ __global__ void __launch_bounds__(kThreads) k_gemv_q8_1(const uint8_t* __restric
     float acc[NC];
 #pragma unroll
     for (int j = 0; j < NC; ++j) acc[j] = 0.0f;
-    for (int kbx = lane / tpb; kbx < nbx; kbx += bstep) {
-        const int kby = kbx * (F::qk / 32);
+    for (int kb0 = lane / tpb; kb0 < nbx; kb0 += U * bstep) {
+        float v[U][NC];
 #pragma unroll
-        for (int j = 0; j < NC; ++j) acc[j] = add_rn(acc[j], F::vec_dot(wr, xq + (size_t)j * nby + kby, kbx, kqs));
+        for (int u = 0; u < U; ++u) {
+            const int kbx = min(kb0 + u * bstep, nbx - 1);
+            const int kby = kbx * (F::qk / 32);
+#pragma unroll
+            for (int j = 0; j < NC; ++j) v[u][j] = F::vec_dot(wr, xq + (size_t)j * nby + kby, kbx, kqs);
+        }
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            if (kb0 + u * bstep < nbx) {
+#pragma unroll
+                for (int j = 0; j < NC; ++j) acc[j] = add_rn(acc[j], v[u][j]);
+            }
+        }
     }
 #pragma unroll
     for (int j = 0; j < NC; ++j) {
@@ -83,7 +99,7 @@ __global__ void __launch_bounds__(kThreads) k_gemv_q8_1(const uint8_t* __restric
         if (lane == j) y[(size_t)j * rows + row] = acc[j];
 }
 
-template<class F>
+template<class F, int U>
 void gemv_launch(const void* W, const void* xq, float* y, int rows, int cols, int ncols, cudaStream_t stream) {
     require(rows >= 0 && cols > 0 && cols % F::qk == 0, "cols must be a positive multiple of the block size");
     require(ncols >= 1 && ncols <= kGemvMaxCols, "ncols must be in 1..8");
@@ -93,14 +109,14 @@ void gemv_launch(const void* W, const void* xq, float* y, int rows, int cols, in
     const int nbx = cols / F::qk, nby = cols / 32;
     const unsigned grid = (unsigned)((rows + kRowsPerCta - 1) / kRowsPerCta);
     switch (ncols) {
-        case 1: k_gemv_q8_1<F, 1><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 2: k_gemv_q8_1<F, 2><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 3: k_gemv_q8_1<F, 3><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 4: k_gemv_q8_1<F, 4><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 5: k_gemv_q8_1<F, 5><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 6: k_gemv_q8_1<F, 6><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        case 7: k_gemv_q8_1<F, 7><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
-        default: k_gemv_q8_1<F, 8><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 1: k_gemv_q8_1<F, 1, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 2: k_gemv_q8_1<F, 2, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 3: k_gemv_q8_1<F, 3, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 4: k_gemv_q8_1<F, 4, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 5: k_gemv_q8_1<F, 5, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 6: k_gemv_q8_1<F, 6, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        case 7: k_gemv_q8_1<F, 7, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
+        default: k_gemv_q8_1<F, 8, U><<<grid, kThreads, 0, stream>>>(w, x, y, rows, nbx, nby); break;
     }
 }
 
@@ -113,12 +129,13 @@ void quantize_q8_1(const float* x, void* xq, int cols, int ncols, cudaStream_t s
     k_quantize_q8_1<<<(unsigned)((n + 255) / 256), 256, 0, stream>>>(x, static_cast<BlockQ8_1*>(xq), n);
 }
 
+// Batch size U per type: the best of U = 1..6 at 10240 x 2560 on the RX 9070 XT, ncols 1 and 8.
 GemvFn gemv_fn(GGMLType type) {
     switch ((int)type) {
-        case (int)kGGMLTypeQ2_0:    return gemv_launch<FmtQ2_0>;
-        case (int)GGMLType::IQ4_NL: return gemv_launch<FmtIQ4_NL>;
-        case (int)GGMLType::IQ4_XS: return gemv_launch<FmtIQ4_XS>;
-        case (int)GGMLType::Q6_K:   return gemv_launch<FmtQ6_K>;
+        case (int)kGGMLTypeQ2_0:    return gemv_launch<FmtQ2_0, 3>;
+        case (int)GGMLType::IQ4_NL: return gemv_launch<FmtIQ4_NL, 3>;
+        case (int)GGMLType::IQ4_XS: return gemv_launch<FmtIQ4_XS, 1>;
+        case (int)GGMLType::Q6_K:   return gemv_launch<FmtQ6_K, 2>;
         default:                    return nullptr;
     }
 }
