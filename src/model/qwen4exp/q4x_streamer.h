@@ -70,6 +70,11 @@ struct StreamerConfig {
     int ram_protected_percent = 0;
     size_t io_align = 4096;            // superset alignment; >= every file's dio_align
     size_t ram_arena_bytes = size_t(1) << 30;   // pinned allocation unit
+    // Largest single read request (T2.3). 0 reads each part's aligned span in one
+    // request; otherwise the span is split into requests of at most read_chunk
+    // bytes (a multiple of io_align), so the reader pool keeps more reads of one
+    // layer in flight (queue depth) and finishes them more evenly.
+    size_t read_chunk = 0;
 };
 
 enum class ExpertSource : int { Vram = 0, Ram = 1, Nvme = 2 };

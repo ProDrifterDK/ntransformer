@@ -174,6 +174,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         }
         eng.dump_end_chunk();
         const double prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prompt).count();
+        // Prompt and decode counters are reported apart (T2.3): the final stats line is decode only.
+        fprintf(stderr, "qwen4exp: prompt phase: %s\n", eng.stats_line().c_str());
+        eng.mark_stats();
 
         std::vector<int> history = prompt, gen;
         std::mt19937_64 rng(opt.seed);
@@ -211,7 +214,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         fprintf(stderr, "qwen4exp: prompt %.2f s (%.3f s/token), decode %.2f s over %d fed-back tokens (%.3f s/token)\n",
                 prompt_s, prompt.empty() ? 0.0 : prompt_s / (double)prompt.size(), gen_s, gen_steps,
                 gen_steps ? gen_s / gen_steps : 0.0);
-        fprintf(stderr, "%s\n", eng.stats_line().c_str());
+        fprintf(stderr, "qwen4exp: decode phase: %s\n", eng.stats_line().c_str());
         return nonfinite ? 2 : 0;
     } catch (const std::exception& e) {
         fprintf(stderr, "qwen4exp: error: %s\n", e.what());

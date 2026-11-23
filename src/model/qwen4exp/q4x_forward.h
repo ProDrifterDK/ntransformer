@@ -17,6 +17,11 @@
 //   Q4X_DEVICE_MAX_GB      cap on total device use (all processes) after the VRAM tier (default 14)
 //   Q4X_DEVICE_RESERVE_GB  device memory left free when sizing the VRAM tier (default 1)
 //   Q4X_READERS      reader threads (default 6)
+//   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
+//                    request per expert matrix); smaller requests raise the NVMe queue depth
+//   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3)
+//   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
+//                    for A/B measurement only, the logits are the same bits either way
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
@@ -74,6 +79,9 @@ struct EngineOptions {
     int    vram_protected_percent = 75;
     int    ram_protected_percent = 50;
     int    readers = 6;
+    int    read_chunk_kb = 0;          // Q4X_READ_CHUNK_KB (0 = one request per expert matrix)
+    std::string step_log;              // Q4X_STEP_LOG
+    bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     double device_reserve_gb = 1.0;    // device memory left free when sizing the VRAM tier
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
@@ -132,6 +140,9 @@ public:
 
     EngineStats stats() const;
     std::string stats_line() const;
+    // Restarts the per-phase counters of stats() (tokens, step/wait time, tier accesses,
+    // bytes) from now, e.g. at the start of decode; load time and peaks are kept.
+    void mark_stats();
 
     struct Impl;
 private:

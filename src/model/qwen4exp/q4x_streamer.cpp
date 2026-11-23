@@ -215,6 +215,8 @@ struct Streamer::Impl {
         if (!cfg.vram_slots || !cfg.ram_slots) throw std::invalid_argument("q4x streamer: empty tier");
         if (!cfg.io_align || (cfg.io_align & (cfg.io_align - 1)))
             throw std::invalid_argument("q4x streamer: io_align must be a power of two");
+        if (cfg.read_chunk % cfg.io_align)
+            throw std::invalid_argument("q4x streamer: read_chunk must be a multiple of io_align");
         const size_t np = cfg.layers[0].size();
         if (np < 1 || np > (size_t)kMaxExpertParts) throw std::invalid_argument("q4x streamer: 1..3 parts per expert");
         for (int l = 0; l < cfg.n_layers; ++l) {
@@ -403,35 +405,46 @@ struct Streamer::Impl {
         const int layer = (int)(r.key / (uint64_t)cfg.n_experts);
         const uint64_t e = r.key % (uint64_t)cfg.n_experts;
         const auto& parts = cfg.layers[(size_t)layer];
-        r.reads_left = (int)parts.size();
+        DioSpan spans[kMaxExpertParts];
+        int total = 0;
         for (size_t p = 0; p < parts.size(); ++p) {
             const auto& t = parts[p];
-            const DioSpan span = dio_span(t.base + e * t.stride, t.len, cfg.io_align);
-            Q4X_INVARIANT(span.len <= part_host_cap[p], "I5", "span larger than its slot sub-buffer");
-            r.in_off[p] = span.in_off;
-            ReadRequest q;
-            q.file = t.file;
-            q.offset = span.offset;
-            q.len = span.len;
-            q.dst = r.host + part_host_off[p];
-            q.prio = prio;
-            q.tag = s;
-            q.on_done = [this, s](const ReadRequest&, std::exception_ptr err) { part_done(s, err); };
-            ++inflight_reads;
-            ++st.read_requests;
-            st.read_bytes += span.len;
-            try {
-                reader.submit(q, nullptr);
-            } catch (...) {
-                // Rejected synchronously (I5 check): account it as a failed part
-                // so the failure surfaces through the normal completion path.
-                const auto err = std::current_exception();
-                --inflight_reads;
-                if (!r.err) r.err = err;
-                if (--r.reads_left == 0) {
-                    ++st.read_errors;
-                    if (r.claimed) r.state = RamState::Failed;
-                    else { ram_idx.erase(r.key); r.key = UINT64_MAX; r.state = RamState::Free; r.err = nullptr; }
+            spans[p] = dio_span(t.base + e * t.stride, t.len, cfg.io_align);
+            Q4X_INVARIANT(spans[p].len <= part_host_cap[p], "I5", "span larger than its slot sub-buffer");
+            r.in_off[p] = spans[p].in_off;
+            total += cfg.read_chunk ? (int)((spans[p].len + cfg.read_chunk - 1) / cfg.read_chunk) : 1;
+        }
+        // Every request of the slot is counted before the first submit: completions
+        // (part_done, which needs mu, held here) can only decrement the full count.
+        r.reads_left = total;
+        for (size_t p = 0; p < parts.size(); ++p) {
+            const DioSpan& span = spans[p];
+            const size_t step = cfg.read_chunk ? cfg.read_chunk : span.len;
+            for (size_t done = 0; done < span.len; done += step) {
+                ReadRequest q;
+                q.file = parts[p].file;
+                q.offset = span.offset + done;
+                q.len = std::min(step, span.len - done);
+                q.dst = r.host + part_host_off[p] + done;
+                q.prio = prio;
+                q.tag = s;
+                q.on_done = [this, s](const ReadRequest&, std::exception_ptr err) { part_done(s, err); };
+                ++inflight_reads;
+                ++st.read_requests;
+                st.read_bytes += q.len;
+                try {
+                    reader.submit(q, nullptr);
+                } catch (...) {
+                    // Rejected synchronously (I5 check): account it as a failed request
+                    // so the failure surfaces through the normal completion path.
+                    const auto err = std::current_exception();
+                    --inflight_reads;
+                    if (!r.err) r.err = err;
+                    if (--r.reads_left == 0) {
+                        ++st.read_errors;
+                        if (r.claimed) r.state = RamState::Failed;
+                        else { ram_idx.erase(r.key); r.key = UINT64_MAX; r.state = RamState::Free; r.err = nullptr; }
+                    }
                 }
             }
         }

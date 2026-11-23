@@ -327,6 +327,13 @@ void EngineOptions::from_env() {
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
+    read_chunk_kb = env_int("Q4X_READ_CHUNK_KB", read_chunk_kb, 0, 1 << 20);
+    if (read_chunk_kb % 4) {
+        fprintf(stderr, "qwen4exp: ignoring Q4X_READ_CHUNK_KB=%d (not a multiple of 4)\n", read_chunk_kb);
+        read_chunk_kb = 0;
+    }
+    if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
+    pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
@@ -417,6 +424,10 @@ struct Engine::Impl {
     const uint8_t** tab = nullptr;   // device [n_layers][3 * n_used]
     int8_t* aq = nullptr;
     float* ad = nullptr;
+    // Q4X_ACT_Q8: the routed experts' quantized input x. Kept apart from aq/ad, which the
+    // pipelined experts reuse for their h, so that a late expert's gate/up still reads x.
+    int8_t* aqx = nullptr;
+    float* adx = nullptr;
     float *result_norm = nullptr, *logits_d = nullptr, *amax_scratch = nullptr;
     int32_t* amax_idx = nullptr;
     uint8_t* rows_d = nullptr;
@@ -438,6 +449,9 @@ struct Engine::Impl {
     Dumper dumper;
     Forcer forcer;
     FILE* trace = nullptr;
+    FILE* step_log = nullptr;
+    double router_sync_s = 0, expert_wait_s = 0;   // per step, for Q4X_STEP_LOG
+    int hit_launches = 0, miss_launches = 0;      // per step: expert groups launched before / after a wait
     std::vector<float> h_probs;
 
     // stats
@@ -459,6 +473,7 @@ struct Engine::Impl {
         for (void* p : host_allocs) (void)cudaFreeHost(p);
         if (s) (void)cudaStreamDestroy(s);
         if (trace) fclose(trace);
+        if (step_log) fclose(step_log);
     }
 
     template <typename T>
@@ -820,6 +835,8 @@ struct Engine::Impl {
         const size_t aq_n = std::max<size_t>({(size_t)2 * nq, (size_t)n_used * xs.ff, (size_t)HD, (size_t)kGdnValueDim});
         aq = dalloc<int8_t>(aq_n);
         ad = dalloc<float>(aq_n / 32 + 1);
+        aqx = dalloc<int8_t>(H);
+        adx = dalloc<float>(H / 32 + 1);
         actx.mode = act;
         actx.qs = aq;
         actx.d = ad;
@@ -902,6 +919,7 @@ struct Engine::Impl {
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
+            sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
             streamer = std::make_unique<Streamer>(sc, *reader);
             dev_bytes += sc.vram_slots * streamer->vram_slot_bytes();
             pinned_bytes += sc.ram_slots * streamer->ram_slot_bytes();
@@ -910,12 +928,13 @@ struct Engine::Impl {
             if (opt.verbose)
                 fprintf(stderr,
                         "qwen4exp: expert tiers: VRAM %zu slots x %zu B = %.2f GB (SLRU protected %d%%), "
-                        "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB\n",
+                        "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB; "
+                        "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
                         sc.vram_slots, streamer->vram_slot_bytes(),
                         sc.vram_slots * (double)streamer->vram_slot_bytes() / 1e9, sc.vram_protected_percent,
                         sc.ram_slots, streamer->ram_slot_bytes(),
                         sc.ram_slots * (double)streamer->ram_slot_bytes() / 1073741824.0, sc.ram_protected_percent,
-                        used_now / 1e9);
+                        used_now / 1e9, reader->threads(), sc.read_chunk / 1024);
         }
         // the staging buffer is only needed for the upload
         for (auto it = host_allocs.begin(); it != host_allocs.end(); ++it) {
@@ -942,6 +961,12 @@ struct Engine::Impl {
             if (!trace) throw std::runtime_error("qwen4exp: cannot open Q4X_TRACE file " + opt.trace_path);
             fprintf(trace, "# qwen4exp routing trace, tab-separated: pos layer ids(top-k order) weights "
                            "sources(V=vram R=ram N=nvme)\n");
+        }
+        if (!opt.step_log.empty()) {
+            step_log = fopen(opt.step_log.c_str(), "w");
+            if (!step_log) throw std::runtime_error("qwen4exp: cannot open Q4X_STEP_LOG file " + opt.step_log);
+            fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
+                              "read_bytes\th2d_bytes\thit_groups\tmiss_groups\n");
         }
         st.engine_vram_bytes = dev_bytes;
         st_base = streamer->stats();
@@ -1123,35 +1148,93 @@ struct Engine::Impl {
                "probs D2H");
         const auto t_io = Clock::now();
         ck(cudaStreamSynchronize(s), "router sync");
-        for (int k = 0; k < n_used; ++k)
+        router_sync_s += secs_since(t_io);
+        for (int k = 0; k < n_used; ++k) {
             if (h_ids[k] < 0 || h_ids[k] >= cfg.n_expert)
                 throw std::runtime_error("qwen4exp: router returned expert id " + std::to_string(h_ids[k]) +
                                          " at layer " + std::to_string(l) + " (non-finite router logits?)");
-
-        streamer->begin_layer(l, h_ids, n_used);
-        while (streamer->next_ready() >= 0) {
+            for (int j = 0; j < k; ++j)
+                if (h_ids[j] == h_ids[k])   // the pipeline launches each slot once (top-k is distinct)
+                    throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(h_ids[k]));
         }
-        st.io_wait_seconds += secs_since(t_io);
+
+        // Pipelined arrival (DESIGN 2.4 step 3, T2.3). begin_layer reserves a VRAM slot for every
+        // expert, so the whole pointer table is known before any miss lands. Experts resident in
+        // VRAM are computed first, then those whose RAM-tier H2D is already queued, then each NVMe
+        // miss as its read completes; the shared expert runs while the misses are in flight. Every
+        // expert writes only its own slot k of g/u/h/yd (the batched kernels index slot
+        // first + blockIdx.y), Q8_0 activation blocks never straddle the ff = 640 rows, and the
+        // final sum runs in k order, so the result is bitwise the same as computing all slots at
+        // once, whatever the arrival order (I4).
+        const auto t_wait = Clock::now();
+        streamer->begin_layer(l, h_ids, n_used);
+        if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert uploaded before any compute
+            for (int k; (k = streamer->next_ready()) >= 0;) {
+            }
+        }
         const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
         for (int k = 0; k < n_used; ++k) {
             const ExpertRef& r = streamer->ref(k);
-            if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
             for (int pidx = 0; pidx < 3; ++pidx) ht[pidx * n_used + k] = r.dev + streamer->part_offset(pidx);
         }
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
         ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
-        if (act.enabled) {
-            launch_q8_act_quantize(m2, H, aq, ad, act.round, s);
-            const Q8Act a{aq, ad};
-            launch_expert_gate_up(dt, n_used, 0, n_used, m2, &a, act.order, eg, eu, xs, s);
-            launch_expert_silu_glu(eg, eu, eh, n_used * xs.ff, s);
-            launch_q8_act_quantize(eh, n_used * xs.ff, aq, ad, act.round, s);
-            launch_expert_down(dt, n_used, 0, n_used, eh, &a, act.order, yd, xs, s);
-        } else {
-            launch_expert_gate_up(dt, n_used, 0, n_used, m2, nullptr, act.order, eg, eu, xs, s);
-            launch_expert_silu_glu(eg, eu, eh, n_used * xs.ff, s);
-            launch_expert_down(dt, n_used, 0, n_used, eh, nullptr, act.order, yd, xs, s);
+        const Q8Act ax{aqx, adx};
+        if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
+        const int ff = xs.ff;
+        auto launch_slots = [&](int k0, int cnt) {
+            launch_expert_gate_up(dt, n_used, k0, cnt, m2, act.enabled ? &ax : nullptr, act.order, eg, eu, xs, s);
+            launch_expert_silu_glu(eg + (size_t)k0 * ff, eu + (size_t)k0 * ff, eh + (size_t)k0 * ff, cnt * ff, s);
+            if (act.enabled) {
+                launch_q8_act_quantize(eh + (size_t)k0 * ff, cnt * ff, aq + (size_t)k0 * ff, ad + (size_t)k0 * ff / 32,
+                                       act.round, s);
+                const Q8Act ah{aq, ad};
+                launch_expert_down(dt, n_used, k0, cnt, eh, &ah, act.order, yd, xs, s);
+            } else {
+                launch_expert_down(dt, n_used, k0, cnt, eh, nullptr, act.order, yd, xs, s);
+            }
+        };
+        // Launches every maximal run of consecutive slots with want[k] set.
+        auto launch_runs = [&](const std::vector<char>& want, int& groups) {
+            for (int k = 0; k < n_used;) {
+                if (!want[k]) { ++k; continue; }
+                int e = k;
+                while (e < n_used && want[e]) ++e;
+                launch_slots(k, e - k);
+                ++groups;
+                k = e;
+            }
+        };
+        std::vector<char> resident(n_used, 0), queued(n_used, 0);
+        for (int k = 0; k < n_used; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            if (!r.uploaded) continue;
+            if (r.ready) queued[k] = 1;
+            else resident[k] = 1;
         }
+        launch_runs(resident, hit_launches);
+
+        // Shared expert with its sigmoid gate: it needs only m2, so it runs while the RAM-tier
+        // H2Ds and the NVMe misses are in flight. Its Q8 activation scratch (aq/ad) is reused by
+        // the later experts' h only after it in stream order.
+        const int ffs = cfg.n_ff_shexp;
+        gemv(w.sh_gate, m2, sg, ffs, H);
+        gemv(w.sh_up, m2, su, ffs, H);
+        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
+        gemv(w.sh_down, sh_h, sh, H, ffs);
+        launch_f32_gemv(w.sh_gate_inp, m2, gl, 1, H, s);
+
+        for (int k = 0; k < n_used; ++k)
+            if (queued[k]) ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
+        launch_runs(queued, hit_launches);
+
+        for (int k; (k = streamer->next_ready()) >= 0;) {
+            ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
+            launch_slots(k, 1);
+            ++miss_launches;
+        }
+        expert_wait_s += secs_since(t_wait);
+        st.io_wait_seconds += secs_since(t_io);
         launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
         streamer->end_layer(s);
 
@@ -1168,13 +1251,6 @@ struct Engine::Impl {
             fputc('\n', trace);
         }
 
-        // shared expert with its sigmoid gate
-        const int ffs = cfg.n_ff_shexp;
-        gemv(w.sh_gate, m2, sg, ffs, H);
-        gemv(w.sh_up, m2, su, ffs, H);
-        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
-        gemv(w.sh_down, sh_h, sh, H, ffs);
-        launch_f32_gemv(w.sh_gate_inp, m2, gl, 1, H, s);
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {
@@ -1202,6 +1278,14 @@ struct Engine::Impl {
         dumping = dump && dumper.on;
         const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
         const int hc = cfg.hc_mult;
+        StreamerStats ss0;
+        ReaderStats rs0;
+        if (step_log) {
+            ss0 = streamer->stats();
+            rs0 = reader->stats();
+        }
+        router_sync_s = expert_wait_s = 0;
+        hit_launches = miss_launches = 0;
 
         // PLE rows of this token (needed at the first PLE layer)
         {
@@ -1277,9 +1361,20 @@ struct Engine::Impl {
         D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
+        const double step_s = secs_since(t0);
+        if (step_log) {
+            const StreamerStats ss = streamer->stats();
+            const ReaderStats rs = reader->stats();
+            fprintf(step_log, "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\n", n_past, step_s,
+                    router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
+                    (unsigned long long)(ss.ram_hits - ss0.ram_hits),
+                    (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
+                    (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
+                    hit_launches, miss_launches);
+        }
         n_past++;
         st.tokens++;
-        st.step_seconds += secs_since(t0);
+        st.step_seconds += step_s;
         poll_device();
     }
 };
@@ -1335,6 +1430,15 @@ EngineStats Engine::stats() const {
     e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
     e.engine_vram_bytes = I.dev_bytes;
     return e;
+}
+
+void Engine::mark_stats() {
+    Impl& I = *impl_;
+    I.st.tokens = 0;
+    I.st.step_seconds = I.st.io_wait_seconds = I.st.ple_seconds = 0;
+    I.st.ple_rows = I.st.ple_lru_hits = 0;
+    I.st_base = I.streamer->stats();
+    I.rd_base = I.reader->stats();
 }
 
 std::string Engine::stats_line() const {
