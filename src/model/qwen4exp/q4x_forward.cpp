@@ -1471,20 +1471,47 @@ struct Engine::Impl {
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
         const int ff = xs.ff;
         const bool q8x = w.gu_type == GGMLType::Q8_0;
+        // Arrival classes: GPU-lane experts resident before the batch, GPU-lane experts whose H2D is
+        // already queued (RAM tier), CPU-lane experts already in the arena; the rest arrive from the SSD.
+        std::vector<char> resident(n_used, 0), queued(n_used, 0);
+        int ready_cpu[kMaxExpertUsed], n_ready_cpu = 0;
+        for (int k = 0; k < n_used; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            if (r.cpu) {
+                if (r.host_ready) ready_cpu[n_ready_cpu++] = k;
+                continue;
+            }
+            if (!r.uploaded) continue;
+            if (r.ready) queued[k] = 1;
+            else resident[k] = 1;
+        }
         const moe::ExpertKernels& xkl = xk[l];
         moe::ExpertGroup* gh = grp_h + (size_t)l * n_used;
         const moe::ExpertGroup* gd = grp_d + (size_t)l * n_used;
-        if (xkl.ok()) {   // S4: group k = slot k, one token (column 0)
-            for (int k = 0; k < n_used; ++k) {
-                gh[k] = moe::ExpertGroup{};
-                gh[k].gate = ht[k];
-                gh[k].up = ht[n_used + k];
-                gh[k].down = ht[2 * n_used + k];
-                gh[k].nc = 1;
-                gh[k].slot[0] = k;
-            }
-            ck(cudaMemcpyAsync(grp_d + (size_t)l * n_used, gh, (size_t)n_used * sizeof(moe::ExpertGroup),
-                               cudaMemcpyHostToDevice, s), "groups H2D");
+        int gpos[kMaxExpertUsed] = {};   // S4: index of slot k's group in gh
+        if (xkl.ok()) {
+            // One group per GPU-lane slot (one token, column 0), stored by arrival class (resident,
+            // queued, then the SSD arrivals in k order), so each class is one launch whatever slots
+            // it holds.
+            int np = 0;
+            auto put = [&](int k) {
+                gh[np] = moe::ExpertGroup{};
+                gh[np].gate = ht[k];
+                gh[np].up = ht[n_used + k];
+                gh[np].down = ht[2 * n_used + k];
+                gh[np].nc = 1;
+                gh[np].slot[0] = k;
+                gpos[k] = np++;
+            };
+            for (int k = 0; k < n_used; ++k)
+                if (resident[k]) put(k);
+            for (int k = 0; k < n_used; ++k)
+                if (queued[k]) put(k);
+            for (int k = 0; k < n_used; ++k)
+                if (!streamer->ref(k).cpu && !resident[k] && !queued[k]) put(k);
+            if (np)
+                ck(cudaMemcpyAsync(grp_d + (size_t)l * n_used, gh, (size_t)np * sizeof(moe::ExpertGroup),
+                                   cudaMemcpyHostToDevice, s), "groups H2D");
         } else {
             ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
         }
@@ -1514,20 +1541,23 @@ struct Engine::Impl {
             }
         };
         // Non-Q8_0 experts in default mode: S4's kernels (gate/up/SiLU, q8_1 h, down) on groups
-        // [k0, k0 + cnt); each row is bitwise S3's GEMV + K5's SiLU, as the per-slot path.
-        auto launch_slots_s4 = [&](int k0, int cnt) {
+        // gd[g0, g0 + cnt), whose slots lie in [k_lo, k_hi]; each row is bitwise S3's GEMV + K5's
+        // SiLU, as the per-slot path. The h quantizer covers [k_lo, k_hi]: a slot in between that is
+        // not in the set was consumed earlier in stream order or is rewritten before its own down.
+        auto launch_groups_s4 = [&](int g0, int cnt, int k_lo, int k_hi) {
             const moe::ExpertDims dims{H, ff};
             moe::ExpertActs xa;
             xa.q8_1 = xqx;
-            moe::expert_gate_up(xkl, gd + k0, cnt, 1, xa, 1, eh, n_used, dims, s);
-            quant::quantize_q8_1(eh + (size_t)k0 * ff, xqh + dense_xq_bytes((size_t)k0 * ff), ff, cnt, s);
+            moe::expert_gate_up(xkl, gd + g0, cnt, 1, xa, 1, eh, n_used, dims, s);
+            quant::quantize_q8_1(eh + (size_t)k_lo * ff, xqh + dense_xq_bytes((size_t)k_lo * ff), ff,
+                                 k_hi - k_lo + 1, s);
             moe::ExpertActs ha;
             ha.q8_1 = xqh;
-            moe::expert_down(xkl, gd + k0, cnt, 1, ha, n_used, yd, dims, s);
+            moe::expert_down(xkl, gd + g0, cnt, 1, ha, n_used, yd, dims, s);
         };
         auto launch_slots = [&](int k0, int cnt) {
-            if (xkl.ok()) {
-                launch_slots_s4(k0, cnt);
+            if (xkl.ok()) {   // only single slots reach here (SSD arrivals)
+                for (int k = k0; k < k0 + cnt; ++k) launch_groups_s4(gpos[k], 1, k, k);
                 return;
             }
             if (!q8x) {
@@ -1545,8 +1575,23 @@ struct Engine::Impl {
                 launch_expert_down(dt, n_used, k0, cnt, eh, nullptr, act.order, yd, xs, s);
             }
         };
-        // Launches every maximal run of consecutive slots with want[k] set.
+        // Launches the slots with want[k] set: S4 as one launch of their (contiguous) groups, the
+        // other paths as every maximal run of consecutive slots.
         auto launch_runs = [&](const std::vector<char>& want, int& groups) {
+            if (xkl.ok()) {
+                int cnt = 0, k_lo = -1, k_hi = -1;
+                for (int k = 0; k < n_used; ++k) {
+                    if (!want[k]) continue;
+                    if (k_lo < 0) k_lo = k;
+                    k_hi = k;
+                    ++cnt;
+                }
+                if (cnt) {
+                    launch_groups_s4(gpos[k_lo], cnt, k_lo, k_hi);
+                    ++groups;
+                }
+                return;
+            }
             for (int k = 0; k < n_used;) {
                 if (!want[k]) { ++k; continue; }
                 int e = k;
@@ -1572,18 +1617,6 @@ struct Engine::Impl {
             refiner.jobs += cnt;
             cpu_experts += cnt;
         };
-        std::vector<char> resident(n_used, 0), queued(n_used, 0);
-        int ready_cpu[kMaxExpertUsed], n_ready_cpu = 0;
-        for (int k = 0; k < n_used; ++k) {
-            const ExpertRef& r = streamer->ref(k);
-            if (r.cpu) {
-                if (r.host_ready) ready_cpu[n_ready_cpu++] = k;
-                continue;
-            }
-            if (!r.uploaded) continue;
-            if (r.ready) queued[k] = 1;
-            else resident[k] = 1;
-        }
         host_gap_s += secs_since(t_route) - drain_s;
         launch_runs(resident, hit_launches);
 
