@@ -1,15 +1,18 @@
 #pragma once
 
-// Miss split between the PCIe and CPU lanes (DESIGN-v2b 2.5, 4.3, 4.4, 8). Owner: S7.
+// Miss split between the PCIe and CPU lanes (DESIGN-v2b 2.5, 4.3, 4.4, 8; round-2 decision 9). Owner: S7.
 //
-// The share of a layer's non-VRAM experts that go over PCIe (the GPU lane) is link / (link + k R),
-// R the CPU pool's rate in GB/s of expert bytes, rounded to 0.05 and kept in [0.10, ceiling].
-// Q4X_MISS_SPLIT picks the mode:
-//   fixed (default, exact)  share from the cached hardware probe's link and R per expert type pair;
-//                           never changes during a run or between runs (invariant I7)
-//   auto                    the same start, refined online from the pool's measured time (at most
-//                           3 updates after 48/96/96 windows); not repeatable, breaks I7
-//   <0..1>, gpu, cpu        a fixed share, all misses to PCIe, all to the CPU
+// Q4X_MISS_SPLIT picks where a layer's non-VRAM experts (RAM or SSD) are computed:
+//   cpu                     all of them by the CPU pool
+//   gpu                     all of them uploaded over PCIe and computed on the GPU
+//   hybrid (default)        the leading share over PCIe, the rest on the CPU
+// Q4X_MISS_SHARE picks the share for hybrid (ignored, but still validated, in cpu and gpu):
+//   fixed (default, exact)  link / (link + k R) from the cached hardware probe, R the CPU pool's rate
+//                           of the layer's expert type pair, rounded to 0.05 in [0.10, 0.95]; never
+//                           changes during a run or between runs (invariant I7)
+//   auto                    the same start, refined online from the pool's measured time (at most 3
+//                           updates after 48/96/96 windows); not repeatable, breaks I7
+//   <0..1>                  that share
 // Within a layer the misses are ordered by (window routing count desc, expert id asc), whatever tier
 // holds them; the leading pcie_count() go to PCIe, the rest to the CPU (I7 rule 1).
 //
@@ -41,37 +44,54 @@ inline double pcie_share_for(double link, double r, double ceiling = kShareCeili
     return std::min(ceiling, std::max(0.10, std::round(raw * 20.0) / 20.0));
 }
 
-enum class SplitMode { Fixed, Auto, Share, Gpu, Cpu };
+enum class SplitMode { Hybrid, Gpu, Cpu };   // Q4X_MISS_SPLIT
+enum class ShareMode { Fixed, Auto, Given }; // Q4X_MISS_SHARE, hybrid only
 struct SplitConfig {
-    SplitMode mode = SplitMode::Fixed;
-    double share = -1.0;   // SplitMode::Share only
+    SplitMode mode = SplitMode::Hybrid;
+    ShareMode share_mode = ShareMode::Fixed;
+    double share = -1.0;   // ShareMode::Given only
 };
 
-// Parses a Q4X_MISS_SPLIT value; null or empty is `fixed`. False (out untouched) on anything else
-// than fixed|auto|gpu|cpu or a plain decimal in [0, 1].
-inline bool parse_miss_split(const char* s, SplitConfig* out) {
-    if (s == nullptr || s[0] == 0) { *out = {SplitMode::Fixed, -1.0}; return true; }
-    if (std::strcmp(s, "fixed") == 0) { *out = {SplitMode::Fixed, -1.0}; return true; }
-    if (std::strcmp(s, "auto") == 0) { *out = {SplitMode::Auto, -1.0}; return true; }
-    if (std::strcmp(s, "gpu") == 0) { *out = {SplitMode::Gpu, -1.0}; return true; }
-    if (std::strcmp(s, "cpu") == 0) { *out = {SplitMode::Cpu, -1.0}; return true; }
-    if (std::strspn(s, "0123456789.") != std::strlen(s)) return false;
-    char* end = nullptr;
-    const double v = std::strtod(s, &end);
-    if (end == s || *end != 0 || !(v >= 0.0 && v <= 1.0)) return false;
-    *out = {SplitMode::Share, v};
+// Hybrid with online refinement is the only mode whose bits can change run to run.
+inline bool repeatable(const SplitConfig& c) { return !(c.mode == SplitMode::Hybrid && c.share_mode == ShareMode::Auto); }
+
+// For --plan and the stats line.
+inline const char* split_name(const SplitConfig& c) {
+    if (c.mode == SplitMode::Cpu) return "cpu";
+    if (c.mode == SplitMode::Gpu) return "gpu";
+    return c.share_mode == ShareMode::Fixed ? "hybrid fixed" : c.share_mode == ShareMode::Auto ? "hybrid auto" : "hybrid given";
+}
+
+// Parses Q4X_MISS_SPLIT and Q4X_MISS_SHARE; null or empty is the default (hybrid, fixed). False (out
+// untouched) if the split is not cpu|gpu|hybrid or the share is not fixed|auto or a plain decimal in
+// [0, 1].
+inline bool parse_miss_split(const char* split, const char* share, SplitConfig* out) {
+    SplitConfig c;
+    if (split == nullptr || split[0] == 0 || std::strcmp(split, "hybrid") == 0) c.mode = SplitMode::Hybrid;
+    else if (std::strcmp(split, "gpu") == 0) c.mode = SplitMode::Gpu;
+    else if (std::strcmp(split, "cpu") == 0) c.mode = SplitMode::Cpu;
+    else return false;
+    if (share == nullptr || share[0] == 0 || std::strcmp(share, "fixed") == 0) c.share_mode = ShareMode::Fixed;
+    else if (std::strcmp(share, "auto") == 0) c.share_mode = ShareMode::Auto;
+    else {
+        if (std::strspn(share, "0123456789.") != std::strlen(share)) return false;
+        char* end = nullptr;
+        const double v = std::strtod(share, &end);
+        if (end == share || *end != 0 || !(v >= 0.0 && v <= 1.0)) return false;
+        c.share_mode = ShareMode::Given;
+        c.share = v;
+    }
+    *out = c;
     return true;
 }
 
 // The share a layer starts with: link and cpu_gbps (R of the layer's expert type pair) from the probe.
-// Without a measured R (0) fixed/auto send everything over PCIe.
+// Without a measured R (0) hybrid fixed/auto send everything over PCIe.
 inline double start_share(const SplitConfig& c, double link_gbps, double cpu_gbps) {
-    switch (c.mode) {
-        case SplitMode::Gpu: return 1.0;
-        case SplitMode::Cpu: return 0.0;
-        case SplitMode::Share: return c.share;
-        default: return cpu_gbps > 0.0 ? pcie_share_for(link_gbps, cpu_gbps) : 1.0;
-    }
+    if (c.mode == SplitMode::Gpu) return 1.0;
+    if (c.mode == SplitMode::Cpu) return 0.0;
+    if (c.share_mode == ShareMode::Given) return c.share;
+    return cpu_gbps > 0.0 ? pcie_share_for(link_gbps, cpu_gbps) : 1.0;
 }
 
 // Strata's integer form: the share in 256ths, and the PCIe part of n misses.
@@ -128,18 +148,18 @@ struct ShareRefiner {
     }
 };
 
-inline ShareRefiner make_refiner(SplitMode mode, double link_gbps, double expert_bytes) {
+inline ShareRefiner make_refiner(const SplitConfig& c, double link_gbps, double expert_bytes) {
     ShareRefiner r;
-    r.on = mode == SplitMode::Auto;
+    r.on = !repeatable(c);
     r.link_gbps = link_gbps;
     r.expert_bytes = expert_bytes;
     return r;
 }
 
-// Lane of an expert that lands from the SSD: the planned one in every exact mode (I7 rule 1); in
-// auto, the lane projected to finish first (ties keep the plan).
-inline bool landed_on_cpu(bool planned_cpu, SplitMode mode, double cpu_finish_s, double gpu_finish_s) {
-    if (mode != SplitMode::Auto || cpu_finish_s == gpu_finish_s) return planned_cpu;
+// Lane of an expert that lands from the SSD: the planned one in every repeatable mode (I7 rule 1); in
+// hybrid auto, the lane projected to finish first (ties keep the plan).
+inline bool landed_on_cpu(bool planned_cpu, const SplitConfig& c, double cpu_finish_s, double gpu_finish_s) {
+    if (repeatable(c) || cpu_finish_s == gpu_finish_s) return planned_cpu;
     return cpu_finish_s < gpu_finish_s;
 }
 
