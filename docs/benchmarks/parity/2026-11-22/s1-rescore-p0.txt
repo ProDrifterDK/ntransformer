@@ -1,0 +1,58 @@
+# P0 (2026-11-23): T2.2's S1 dumps re-scored with the corrected tolerance table (DESIGN-v2b 7.2);
+# failures only (-q) and the summary of each run; commands in README.md, "Re-scored".
+
+## forced, Q4X_ACT_Q8=1 (s1-q4x-fq8b): --act-q8
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 384/384 (token, layer) equal (1.0000); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none
+
+## forced, default (s1-q4x-fdefb)
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_q-3                      elementwise  9.941e-04  0.999999506  5.409e-03  3.692e+00  FAIL max_abs 5.409e-03 > 3.692e-05
+indexer_q-7                      elementwise  9.597e-04  0.999999540  3.625e-03  3.448e+00  FAIL max_abs 3.625e-03 > 3.448e-05
+indexer_q-11                     elementwise  8.381e-04  0.999999649  3.775e-03  4.181e+00  FAIL max_abs 3.775e-03 > 4.181e-05
+indexer_q-15                     elementwise  8.902e-04  0.999999604  3.806e-03  3.793e+00  FAIL max_abs 3.806e-03 > 3.793e-05
+indexer_q-19                     elementwise  1.076e-03  0.999999422  8.413e-03  4.722e+00  FAIL max_abs 8.413e-03 > 4.722e-05
+indexer_q-23                     elementwise  9.909e-04  0.999999509  5.543e-03  3.615e+00  FAIL max_abs 5.543e-03 > 3.615e-05
+indexer_q-27                     elementwise  8.751e-04  0.999999617  3.606e-03  3.370e+00  FAIL max_abs 3.606e-03 > 3.370e-05
+indexer_q-31                     elementwise  9.027e-04  0.999999593  4.040e-03  3.418e+00  FAIL max_abs 4.040e-03 > 3.418e-05
+indexer_q-35                     elementwise  9.830e-04  0.999999517  4.778e-03  3.228e+00  FAIL max_abs 4.778e-03 > 3.228e-05
+indexer_q-39                     elementwise  8.707e-04  0.999999621  3.293e-03  3.573e+00  FAIL max_abs 3.293e-03 > 3.573e-05
+indexer_q-43                     elementwise  1.151e-03  0.999999337  7.690e-03  3.565e+00  FAIL max_abs 7.690e-03 > 3.565e-05
+indexer_q-47                     elementwise  8.713e-04  0.999999620  3.099e-03  4.857e+00  FAIL max_abs 3.099e-03 > 4.857e-05
+
+compared 1316 tensors, 12 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 384/384 (token, layer) equal (1.0000); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: indexer_q-3 (elementwise): max_abs 5.409e-03 > 3.692e-05
+
+## free-running, Q4X_ACT_Q8=1 (s1-q4x-frq8): --act-q8 --free --self-drift s1-oracle-self-drift.json
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 255/384 (token, layer) equal (0.6641); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none
+
+## free-running, default (s1-q4x-frdef): --free
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 214/384 (token, layer) equal (0.5573); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none
+
+## free-running, default run under the gate column (s1-q4x-frdef): --act-q8 --free --self-drift s1-oracle-self-drift.json
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+ffn_moe_argsort-24               router       6.692e-01  0.776090364  5.040e+02  5.110e+02  FAIL top-10 set differs outside the near-tie escape (row 4 gap 1.33e-03)
+ffn_moe_topk-24                  router       2.916e-01  0.956819498  2.710e+02  4.670e+02  FAIL top-10 set differs outside the near-tie escape (row 4 gap 1.33e-03)
+
+compared 1316 tensors, 2 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 214/384 (token, layer) equal (0.5573); 1 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: ffn_moe_argsort-24 (router): top-10 set differs outside the near-tie escape (row 4 gap 1.33e-03)
+
+## oracle -ub 512 vs -ub 1 under the gate column: --act-q8 --free --rechunk --self-drift s1-oracle-self-drift.json
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 250/384 (token, layer) equal (0.6510); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none

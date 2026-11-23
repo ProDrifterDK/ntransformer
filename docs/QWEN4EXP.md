@@ -109,6 +109,32 @@ engine's `Q4X_TRACE` on real decode workloads in T2.3/T4.2 before freezing T4.2
 parameters. `tools/q4x_cache_sim.py --self-test` checks the LRU/SLRU/LFU
 implementations and the uniform-control identity (hit rate = capacity fraction).
 
+## Parity tolerances (corrected DESIGN 5.3 table)
+
+The per-tensor tolerances of `tools/qwen4exp_compare.py`, as corrected in DESIGN-v2b
+section 7.2 (task P0) after the T2.2 review. **`Q4X_ACT_Q8=1` is the parity mode and the
+gate for every task** (`--act-q8`); the default column (f32 activations) is diagnostic only.
+"Forced" means the engine ran with `Q4X_FORCE` (every dumped tensor replaced by the oracle's,
+so each tensor checks one op); "free-running" means no forcing (`--free`).
+
+| Op class | Default (diagnostic only) | `Q4X_ACT_Q8=1` (gate) |
+|---|---|---|
+| Elementwise, norms, gates, softmax, rope, PLE hash rows | max-abs <= 1e-5 x max\|ref\|; hash rows identical | same |
+| Single quantized GEMV (forced inputs) | rel-L2 <= 5e-2, cos >= 0.999 | rel-L2 <= 1e-4 (covers single Q8 rounding flips, measured <= 6.3e-5) |
+| GDN o and state, one step | rel-L2 <= 1e-5 | same |
+| Router top-10 set, forced inputs | >= 99 %, misses only where p10 - p11 < 1e-3 | 100 % |
+| Router top-10 set, free-running | diagnostic | misses only where p10 - p11 < 1e-3 |
+| `l_last`, logits, forced inputs | `l_last` rel-L2 <= 1e-2 (layer 0) to 5e-2 (layer 47), cos >= 0.999; logits argmax equal, rel-L2 <= 5e-2 | `l_last` rel-L2 <= 1e-3, cos >= 0.999; logits argmax equal, rel-L2 <= 5e-3 |
+| `l_last`, logits, free-running | diagnostic | `l_last-47` and logits rel-L2 <= 1.25x the oracle's own `-ub 512` vs `-ub 1` drift (S1: 8.080e-2 / 6.058e-2; `--self-drift` takes it from a compare report of two oracle runs) |
+| QSA top-512 pool set (positions >= 2051, from `indexer_score`) | reported | forced inputs: a differing set only where the oracle's 512th-513th score gap is <= 2x the row's max-abs score difference; free-running: reported |
+| S-set tokens (`tools/qwen4exp_parity.py`) | — | prompt argmax equal at every position; a first divergence only at a step whose oracle margin is below the oracle's self-disagreement floor (0.610 today: the largest margin at which two oracle runs disagreed on the S set) |
+
+- Free-running, the per-op rows (elementwise, GEMV, GDN) do not apply: their inputs already
+  differ. They are reported; non-finite values fail in every mode.
+- The default-mode `indexer_q` x12 differences (the oracle's BF16 activation rounding) stay
+  diagnostic; they are exact in the parity mode.
+- Re-scored T2.2 S1 runs: `docs/benchmarks/parity/2026-11-22/README.md`, "Re-scored".
+
 ## Reproduce
 
 ```bash

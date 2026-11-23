@@ -52,6 +52,26 @@ The free-running drift of our engine equals llama.cpp's drift against itself. Th
 checks (forced inputs) are the ones that can expose an engine bug; DESIGN 5.1 says the bar
 cannot be stricter than llama.cpp's agreement with itself.
 
+## Re-scored with the corrected table (P0, 2026-11-23)
+
+The table above used DESIGN 5.3 as first written. DESIGN-v2b 7.2 corrected it (task P0;
+the table now lives in `docs/QWEN4EXP.md`, "Parity tolerances", and in
+`tools/qwen4exp_compare.py`). **`Q4X_ACT_Q8=1` is the parity mode and the gate in every task;
+default-mode (f32 activation) compares are diagnostic only.** Same dumps, no engine or oracle
+change; the forced rows are the `s1-q4x-fq8b` / `s1-q4x-fdefb` runs, on which the old tool
+reproduces T2.2's 9 and 170 failures exactly. Output: `s1-rescore-p0.txt`.
+
+| Run | Columns | Result |
+|---|---|---|
+| forced, `Q4X_ACT_Q8=1` | gate | **1316/1316 pass** (largest GEMV rel-L2 6.26e-5 <= 1e-4); router 384/384 |
+| forced, default | diagnostic | 1304/1316: only the 12 `indexer_q` (BF16 activation rounding, exact in parity mode); largest GEMV rel-L2 3.04e-2 <= 5e-2 |
+| free-running, `Q4X_ACT_Q8=1` | gate (`--free`) | **pass**: `l_last-47` 8.66e-2 <= 1.25 x 8.08e-2 = 1.01e-1, logits 6.46e-2 <= 1.25 x 6.06e-2 = 7.57e-2; router 255/384, 0 outside the p10-p11 < 1e-3 escape |
+| free-running, default | diagnostic | `l_last-47` 9.20e-2, logits 6.36e-2, router 214/384; under the gate column it fails (the top-10 set of token 4 at layer 24 differs with p10-p11 = 1.33e-3) |
+| llama.cpp `-ub 512` vs `-ub 1` | gate (`--free --rechunk`) | pass (1.0x of its own drift by construction); router 250/384, 0 outside the escape |
+
+`s1-oracle-self-drift.json` is the `--json` report of the oracle `-ub 512` vs `-ub 1` compare,
+trimmed to `l_last` and logits: the `--self-drift` input of the free-running gate.
+
 ## Regenerate
 
 Paths: `M` = split 1 of the Q8_0 GGUF, `D=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps`
@@ -76,4 +96,13 @@ The scripts used are in `$D/sset-prompts/` (`run-oracle.sh`, `run-oracle-ub1.sh`
    python3 tools/qwen4exp_parity.py --out report.json --merge A.json B.json --oracle-self sN:$D/sN-oracle-cpu-g32:$D/sN-oracle-cpu-ub1 ...
    python3 tools/qwen4exp_compare.py $D/s1-oracle-cpu-x $D/s1-q4x-<run> [--act-q8] [-q]
    python3 tools/qwen4exp_compare.py $D/s1-oracle-cpu-x $D/s1-oracle-cpu-ub1 --act-q8 --rechunk -q
+   ```
+5. Re-score (P0): `R=$D/s1-oracle-cpu-x`, `C="python3 tools/qwen4exp_compare.py"`,
+   `SD=docs/benchmarks/parity/2026-11-22/s1-oracle-self-drift.json`:
+   ```
+   $C $R $D/s1-q4x-fq8b --act-q8 -q
+   $C $R $D/s1-q4x-fdefb -q
+   $C $R $D/s1-q4x-frq8 --act-q8 --free --self-drift $SD -q
+   $C $R $D/s1-q4x-frdef --free -q
+   $C $R $D/s1-oracle-cpu-ub1 --act-q8 --rechunk -q --json self.json   # trimmed to l_last/logits -> $SD
    ```

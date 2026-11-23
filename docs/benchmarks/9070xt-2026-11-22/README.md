@@ -191,7 +191,7 @@ way (section 3).
 | T0.4 trace, **these tiers** (8.0 GB VRAM + 7.0 GiB RAM), 3.34 GB/s | 3.43 (miss 32.9 %) |
 | DESIGN 3.2 formula with the engine's measured steady-tail hit rates, 3.34 GB/s, t_fixed 45 ms | 3.56 |
 | same, I/O only (t_fixed = 0) | 4.25 |
-| **measured, steady tail** | **3.13** |
+| **measured, steady tail** (median of the 6 runs' tail rates) | **3.13** |
 | measured, 128 decode tokens | 3.02 |
 
 - The engine's cache behaves exactly as simulated. Its routing trace, replayed through the
@@ -201,7 +201,10 @@ way (section 3).
 - These tiers are smaller than the design's. The 7 GiB pinned cap is a box rule, against the
   design's 12.9 GB. Miss rate rises from 25 % to 32 %, which costs 3.43 vs 4.29 tok/s at
   3.34 GB/s. The rest of the T0.4 headline's 5.23 is its 4.3 GB/s assumption.
-- Gap from the formula ceiling to the measured steady tail (0.333 s per token):
+- Gap from the formula ceiling to the measured steady tail. The step breakdown below is the
+  mean over the 6 steady runs of the per-step times after decode step 32 (0.333 s per token,
+  3.00 tok/s), not the median of the per-run tail rates that gives the 3.13 above (0.319 s);
+  both are taken from the same `st-ours-*.steps.tsv` files:
   - Expert wait 0.279 s against 0.236 s at 3.34 GB/s. During a layer's misses the
     drive delivers 2.82 GB/s, not 3.34. A layer has about 3 misses = 9-10 matrix
     reads on 6 readers, two waves with the second half empty, and the queue drains at every
