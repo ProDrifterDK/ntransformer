@@ -481,6 +481,115 @@ void launch_f32_gemv(const float* W, const float* x, float* y, int rows, int col
         k_f32_gemv_staged<2><<<(rows + 1) / 2, kThreads, 0, stream>>>(W, x, y, rows, cols);
 }
 
+// k_f32_gemv_staged for NC activation columns (x column j at x + j * cols, output column j at
+// y + j * ldy): each chunk of W is staged once and every column runs the single-column chain and
+// tree on it, so column j has launch_f32_gemv's bits on that column for any NC (verify windows).
+template<int RB, int NC>
+__global__ void __launch_bounds__(kThreads) k_f32_gemv_staged_n(const float* __restrict__ W,
+                                                               const float* __restrict__ x,
+                                                               float* __restrict__ y, int rows, int cols, int ldy) {
+    constexpr int KC = kF32StageElems / RB;
+    constexpr int WP = RB * KC / 4;
+    constexpr int XC = KC / 4;   // 16-byte x pieces per column and chunk
+    constexpr int XP = NC * XC;
+    constexpr int NW = (WP + kThreads - 1) / kThreads;
+    constexpr int NX = (XP + kThreads - 1) / kThreads;
+    static_assert(KC % 32 == 0, "chunks must keep the lane order");
+    __shared__ __align__(16) float sw[RB * KC];
+    __shared__ __align__(16) float sx[NC * KC];
+
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int r0 = blockIdx.x * RB;
+    const int nr = min(RB, rows - r0);
+    float4 pw[NW] = {};
+    float4 px[NX] = {};
+    auto fetch = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 4), j = idx % (KC / 4);
+            if (idx < WP && r < nr && j * 4 < kn)
+                pw[i] = *reinterpret_cast<const float4*>(W + (size_t)(r0 + r) * cols + k0 + j * 4);
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads, col = idx / XC, j = idx % XC;
+            if (idx < XP && j * 4 < kn) px[i] = *reinterpret_cast<const float4*>(x + (size_t)col * cols + k0 + j * 4);
+        }
+    };
+    auto store = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 4), j = idx % (KC / 4);
+            if (idx < WP && r < nr && j * 4 < kn) *reinterpret_cast<float4*>(&sw[r * KC + j * 4]) = pw[i];
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads, col = idx / XC, j = idx % XC;
+            if (idx < XP && j * 4 < kn) *reinterpret_cast<float4*>(&sx[col * KC + j * 4]) = px[i];
+        }
+    };
+
+    float acc[NC];
+#pragma unroll
+    for (int j = 0; j < NC; ++j) acc[j] = 0.0f;
+    fetch(0);
+    for (int k0 = 0; k0 < cols; k0 += KC) {
+        store(k0);
+        __syncthreads();
+        if (k0 + KC < cols) fetch(k0 + KC);
+        if (warp < nr) {
+            const int kn = min(KC, cols - k0);
+            const float* w = sw + warp * KC;
+#pragma unroll 4
+            for (int c = lane; c < kn; c += 32) {
+                const float wv = w[c];
+#pragma unroll
+                for (int j = 0; j < NC; ++j) acc[j] = __fmaf_rn(wv, sx[j * KC + c], acc[j]);
+            }
+        }
+        __syncthreads();
+    }
+    if (warp >= nr) return;   // whole warps
+#pragma unroll
+    for (int j = 0; j < NC; ++j) {
+        float a = acc[j];
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) a += __shfl_down_sync(0xffffffffu, a, o);
+        if (lane == 0) y[(size_t)j * ldy + r0 + warp] = a;
+    }
+}
+
+template<int RB>
+void f32_cols_launch(int nc, const float* W, const float* x, float* y, int rows, int cols, int ldy, cudaStream_t s) {
+    const unsigned grid = (unsigned)((rows + RB - 1) / RB);
+    switch (nc) {
+        case 2: k_f32_gemv_staged_n<RB, 2><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 3: k_f32_gemv_staged_n<RB, 3><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 4: k_f32_gemv_staged_n<RB, 4><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 5: k_f32_gemv_staged_n<RB, 5><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 6: k_f32_gemv_staged_n<RB, 6><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 7: k_f32_gemv_staged_n<RB, 7><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        case 8: k_f32_gemv_staged_n<RB, 8><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy); break;
+        default: require(false, "f32 gemv: columns outside 2..8");
+    }
+}
+
+void launch_f32_gemv_cols(const float* W, const float* x, float* y, int rows, int cols, int ncols, int ldy,
+                          cudaStream_t stream) {
+    if (ldy == 0) ldy = rows;
+    require(rows > 0 && cols > 0 && ncols >= 1 && ncols <= 8 && ldy >= rows, "f32 gemv cols: shape");
+    const bool vec = cols % 4 == 0 && (reinterpret_cast<uintptr_t>(W) & 15) == 0 &&
+                     (reinterpret_cast<uintptr_t>(x) & 15) == 0;
+    if (ncols == 1 || !vec) {   // per column: launch_f32_gemv's own choice
+        for (int j = 0; j < ncols; ++j) launch_f32_gemv(W, x + (size_t)j * cols, y + (size_t)j * ldy, rows, cols, stream);
+        return;
+    }
+    if (rows >= 2048) f32_cols_launch<4>(ncols, W, x, y, rows, cols, ldy, stream);
+    else f32_cols_launch<2>(ncols, W, x, y, rows, cols, ldy, stream);
+}
+
 void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int cols,
                      cudaStream_t stream) {
     require(rows > 0 && cols > 0, "f16 gemv: empty shape");

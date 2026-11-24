@@ -64,6 +64,11 @@
 //   Q4X_VERIFY_TEST=<depth>[:<ids file>] (CLI, greedy; test hook of Q7b) decode through verify
 //                    windows (Engine::window / commit) with forced drafts; the logits and ids must be
 //                    plain decode's (docs/QWEN4EXP.md, "Verify windows and commit")
+//   Q4X_VERIFY_BATCH 1 (default): a verify window runs its T rows layer by layer (Q7d: dense GEMVs over
+//                    T columns, the routed experts' union read once, the window GDN / attention kernels
+//                    over T rows); each row keeps plain decode's bits. 0, Q4X_ACT_Q8=1, any CPU-lane
+//                    split, the approximate routing modes and non-S4 expert layers (the Q8_0 file):
+//                    the rows run as decode steps one after another (Q7b)
 //   Q4X_MTP_HEAD=<gguf>  (CLI --mtp-head) Strata's qwen4exp-mtp head (docs/QWEN4EXP_MTP.md): checked
 //                    against the model and reserved by the planner; loaded only when the plan keeps
 //                    MTP (moe/planner.h: on in R0/R1, off in R2 unless Q4X_MTP_DEPTH forces it).
@@ -172,6 +177,7 @@ struct EngineOptions {
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
     bool   graphs = true;              // Q4X_GRAPHS (0: launch the dense segments kernel by kernel)
+    bool   verify_batch = true;        // Q4X_VERIFY_BATCH (0: verify-window rows token by token)
     double device_reserve_gb = 2.0;    // Q4X_DEVICE_RESERVE_GB, set by plan_engine
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
@@ -244,6 +250,7 @@ struct EngineStats {
     size_t   hc_q8_tensors = 0;         // Q4X_HC_Q8: BF16 projections quantized at load
     // MTP (Q7c): draft chains run, draft steps, host time in mtp_draft (not in step_seconds).
     uint64_t mtp_rounds = 0, mtp_steps = 0;
+    uint64_t win_batched = 0;   // verify windows run layer by layer (Q7d, Q4X_VERIFY_BATCH)
     double   mtp_seconds = 0;
 };
 
@@ -268,7 +275,9 @@ public:
 
     // Verify window (DESIGN-v2 5, task Q7b). Runs tokens[0, T) (1 <= T <= kMaxWindow: the last
     // accepted token and its drafts) at positions n_past() .. n_past() + T - 1. Row t's logits are
-    // bitwise those step() gives after the same tokens: each row is a decode step, except that the
+    // bitwise those step() gives after the same tokens: the rows run layer by layer together (Q7d,
+    // Q4X_VERIFY_BATCH: every kernel in its single-row arithmetic per row, the routed experts' union
+    // read once), or, where that does not apply, as decode steps one after another; either way the
     // GDN layers run Q7a's window kernels from the persistent state without writing it; the KV
     // cells, the QSA indexer, the PLE history and the n-gram hasher are saved first. n_past()
     // advances by T. ids (optional, T entries): each row's device argmax. Not with Q4X_DUMP.

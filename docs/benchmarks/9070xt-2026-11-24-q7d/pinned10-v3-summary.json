@@ -1,0 +1,132 @@
+{
+ "MTP": {
+  "S1": {
+   "n": 6,
+   "tok_s_passes": [
+    31.829,
+    30.922,
+    23.677,
+    22.604,
+    25.566,
+    31.109
+   ],
+   "vram_tier_slots": [
+    4357,
+    4362,
+    4408
+   ],
+   "median_tok_s": 28.244,
+   "median_work_ms": 16.69,
+   "median_ssd_wait_ms": 16.385,
+   "median_file_mb": 35.425,
+   "median_vram_hit": 0.761,
+   "median_acc": 0.845
+  },
+  "S2": {
+   "n": 6,
+   "tok_s_passes": [
+    23.796,
+    23.569,
+    22.718,
+    20.964,
+    21.224,
+    23.841
+   ],
+   "vram_tier_slots": [
+    4357,
+    4362,
+    4408
+   ],
+   "median_tok_s": 23.143,
+   "median_work_ms": 13.91,
+   "median_ssd_wait_ms": 27.265,
+   "median_file_mb": 65.235,
+   "median_vram_hit": 0.594,
+   "median_acc": 0.953
+  },
+  "P512": {
+   "n": 6,
+   "tok_s_passes": [
+    21.525,
+    21.573,
+    21.731,
+    20.722,
+    22.924,
+    24.83
+   ],
+   "vram_tier_slots": [
+    4357,
+    4362,
+    4408
+   ],
+   "median_tok_s": 21.652,
+   "median_work_ms": 18.12,
+   "median_ssd_wait_ms": 27.17,
+   "median_file_mb": 64.44,
+   "median_vram_hit": 0.596,
+   "median_acc": 0.989
+  }
+ },
+ "PLAIN": {
+  "S1": {
+   "n": 6,
+   "tok_s_passes": [
+    22.299,
+    23.639,
+    24.549,
+    24.252,
+    21.61,
+    22.941
+   ],
+   "vram_tier_slots": [
+    4997,
+    5002
+   ],
+   "median_tok_s": 23.29,
+   "median_work_ms": 26.725,
+   "median_ssd_wait_ms": 16.0,
+   "median_file_mb": 30.84,
+   "median_vram_hit": 0.85
+  },
+  "S2": {
+   "n": 6,
+   "tok_s_passes": [
+    16.728,
+    17.909,
+    18.157,
+    17.762,
+    16.376,
+    17.406
+   ],
+   "vram_tier_slots": [
+    4997,
+    5002
+   ],
+   "median_tok_s": 17.584,
+   "median_work_ms": 28.67,
+   "median_ssd_wait_ms": 27.43,
+   "median_file_mb": 55.045,
+   "median_vram_hit": 0.742
+  },
+  "P512": {
+   "n": 6,
+   "tok_s_passes": [
+    21.805,
+    17.113,
+    15.303,
+    17.155,
+    21.119,
+    16.616
+   ],
+   "vram_tier_slots": [
+    4997,
+    5002
+   ],
+   "median_tok_s": 17.134,
+   "median_work_ms": 30.595,
+   "median_ssd_wait_ms": 23.605,
+   "median_file_mb": 48.88,
+   "median_vram_hit": 0.763
+  }
+ }
+}

@@ -432,6 +432,7 @@ void EngineOptions::from_env() {
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
     graphs = env_int("Q4X_GRAPHS", graphs ? 1 : 0, 0, 1) != 0;
+    verify_batch = env_int("Q4X_VERIFY_BATCH", verify_batch ? 1 : 0, 0, 1) != 0;
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
@@ -816,6 +817,28 @@ struct Engine::Impl {
         float* logits = nullptr;                   // [kMaxWindow][vocab]
         std::optional<PleHasher> hasher;           // the n-gram hasher before the window
     } win;
+    // Batched window rows (Q7d, window_batched): [kMaxWindow] rows of every activation, the routed
+    // experts' groups per layer (pinned + device), allocated at the first batched window.
+    struct WinBatch {
+        bool alloc = false;
+        float *X = nullptr, *emb = nullptr, *m = nullptr, *m2 = nullptr, *y = nullptr, *inj = nullptr,
+              *inj2 = nullptr, *hcs_base = nullptr, *ple_base = nullptr, *res = nullptr;
+        HcMixScratch hcs;
+        PleScratch ples;
+        float *qf = nullptr, *kr = nullptr, *vr = nullptr, *q_out = nullptr, *gate_out = nullptr, *k_out = nullptr,
+              *attn_o = nullptr, *qidx = nullptr, *scores = nullptr;
+        int64_t score_cap = 0;
+        int32_t *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr, *amax = nullptr, *eids = nullptr;
+        int32_t* pos_id = nullptr;   // [kMaxWindow * n_used]: i (row t's slot k is t * n_used + k)
+        float *rlog = nullptr, *ew = nullptr, *sg = nullptr, *su = nullptr, *shh = nullptr, *sh = nullptr, *gl = nullptr,
+              *eh = nullptr, *yd = nullptr, *ffn = nullptr;
+        uint8_t *xq = nullptr, *xqx = nullptr, *xqh = nullptr, *rows_d = nullptr, *tok_d = nullptr;
+        int32_t *h_ids = nullptr, *h_pos4 = nullptr, *h_amax = nullptr;
+        uint8_t *h_rows = nullptr, *h_tok = nullptr;
+        float* h_emb = nullptr;
+        moe::ExpertGroup *grp_h = nullptr, *grp_d = nullptr;   // [n_layers][kMaxWindow * n_used]
+        cudaEvent_t ids_ev = nullptr;                          // the router ids' D2H landed
+    } wb;
 
     // ---- MTP draft block (Q7c, q4x_mtp.h) ------------------------------------------------------
     // mtp_rows[r]: the final residual X of the last plain step (r = 0) or of window row r. The
@@ -852,6 +875,7 @@ struct Engine::Impl {
         if (s) (void)cudaStreamSynchronize(s);
         for (cudaGraphExec_t g : gexec)
             if (g) (void)cudaGraphExecDestroy(g);
+        if (wb.ids_ev) (void)cudaEventDestroy(wb.ids_ev);
         pfill.reset();
         cpux.reset();
         pool.reset();
@@ -2480,10 +2504,11 @@ struct Engine::Impl {
                 for (int j = 0; j < 32; ++j) h_emb[b * 32 + j] = (float)q[j] * d;
             }
         }
-        // MTP: cell n_past - 1 pairs the last step's residual with this token (Q7c). Window rows
-        // never do this: their cells are caught up at commit().
-        if (mtp && win.t < 0 && n_past > 0 && mtp_last_row == 0 && mtp_cells == n_past - 1) {
-            mtp->front(n_past - 1, mtp_rows, mtp_embed(token), menv);
+        // MTP: cell n_past - 1 pairs the residual at n_past - 1 (the last step's, or the last kept row
+        // of the last window) with this token (Q7c). Window rows never do this: their cells are caught
+        // up at commit().
+        if (mtp && win.t < 0 && n_past > 0 && mtp_last_row >= 0 && mtp_cells == n_past - 1) {
+            mtp->front(n_past - 1, mtp_rows + (size_t)mtp_last_row * HD, mtp_embed(token), menv);
             mtp_cells = n_past;
         }
         int32_t pos = n_past;
@@ -2693,6 +2718,403 @@ struct Engine::Impl {
         return h_small[0];
     }
 
+    // ---- batched window rows (Q7d) ---------------------------------------------------------------
+    // The T rows of a window go through each layer together, every kernel in its single-row
+    // arithmetic per row, so row t keeps the bits of the token-major rows (= plain decode):
+    //   dense GEMVs     launch_dense_gemv_cols over T columns (S3 ncols, BF16 staged columns)
+    //   GDN             Q7a's window conv / delta over the T rows, the persistent state read only
+    //   attention       launch_verify_attn (K18/K19, QSA keys, K23 lists, K20 per row)
+    //   PLE, HC, K6     the T-row forms of the decode kernels
+    //   routed experts  one router readback per layer, the union of the T rows' experts read once
+    //                   through the store and computed as S4 groups of the tokens routed to them
+    // Used in the default arithmetic with every layer on S4 kernels and the GPU lane only; else the
+    // rows run token by token (window()).
+    bool window_batched_ok() const {
+        if (!opt.verify_batch || act.enabled || dumper.on || trace || tail_skip > 0 || prior_res_d) return false;
+        for (int l = 0; l < cfg.n_layers; ++l)
+            if (!xk[l].ok() || (!share.empty() && share[l] < 1.0)) return false;
+        return true;
+    }
+
+    void window_batch_alloc() {
+        if (wb.alloc) return;
+        const int W = Engine::kMaxWindow, H = cfg.hidden, HD = cfg.hc_mult * H, hc = cfg.hc_mult;
+        const int nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
+        const int idn = cfg.indexer_n_head * cfg.indexer_head_dim, nu = n_used, ff = xs.ff, ffs = cfg.n_ff_shexp;
+        WinBatch& B = wb;
+        B.X = dalloc<float>((size_t)W * HD, false);
+        B.emb = dalloc<float>((size_t)W * H, false);
+        B.m = dalloc<float>((size_t)W * H, false);
+        B.m2 = dalloc<float>((size_t)W * H, false);
+        B.y = dalloc<float>((size_t)W * H, false);
+        B.res = dalloc<float>((size_t)W * H, false);
+        B.inj = dalloc<float>((size_t)W * hc, false);
+        B.inj2 = dalloc<float>((size_t)W * hc, false);
+        B.hcs_base = dalloc<float>(hc_mix_scratch_floats(hd, W), false);
+        B.hcs = hc_mix_scratch_from(B.hcs_base, hd, W);
+        B.ple_base = dalloc<float>(ple_scratch_floats(pd, W), false);
+        B.ples = ple_scratch_from(B.ple_base, pd, W);
+        B.qf = dalloc<float>((size_t)W * 2 * nq, false);
+        B.kr = dalloc<float>((size_t)W * nkv, false);
+        B.vr = dalloc<float>((size_t)W * nkv, false);
+        B.q_out = dalloc<float>((size_t)W * nq, false);
+        B.gate_out = dalloc<float>((size_t)W * nq, false);
+        B.k_out = dalloc<float>((size_t)W * nkv, false);
+        B.attn_o = dalloc<float>((size_t)W * nq, false);
+        B.qidx = dalloc<float>((size_t)W * idn, false);
+        B.score_cap = (int64_t)W * (qsa_visible_pools((int64_t)opt.ctx - 1, qshape.kpool) + 1);
+        B.scores = dalloc<float>((size_t)B.score_cap, false);
+        B.cells = dalloc<int32_t>((size_t)W * qsa_max_sel(qshape), false);
+        B.n_sel = dalloc<int32_t>(W, false);
+        B.pos4 = dalloc<int32_t>(4 * W, false);
+        B.amax = dalloc<int32_t>(W, false);
+        B.eids = dalloc<int32_t>((size_t)W * nu, false);
+        B.rlog = dalloc<float>((size_t)W * cfg.n_expert, false);
+        B.ew = dalloc<float>((size_t)W * nu, false);
+        B.sg = dalloc<float>((size_t)W * ffs, false);
+        B.su = dalloc<float>((size_t)W * ffs, false);
+        B.shh = dalloc<float>((size_t)W * ffs, false);
+        B.sh = dalloc<float>((size_t)W * H, false);
+        B.gl = dalloc<float>(W, false);
+        B.eh = dalloc<float>((size_t)W * nu * ff, false);
+        B.yd = dalloc<float>((size_t)W * nu * H, false);
+        B.ffn = dalloc<float>((size_t)W * H, false);
+        const size_t cmax = std::max({(size_t)HD, (size_t)H, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs,
+                                      (size_t)pd.emb_dim(), (size_t)cfg.hc_low_rank});
+        B.xq = dalloc<uint8_t>((size_t)W * dense_xq_bytes(cmax), false);
+        B.xqx = dalloc<uint8_t>((size_t)W * dense_xq_bytes(H), false);
+        B.xqh = dalloc<uint8_t>((size_t)W * nu * dense_xq_bytes(ff), false);
+        B.rows_d = dalloc<uint8_t>((size_t)W * pd.n_heads * pd.row_bytes(), false);
+        if (tok_type != GGMLType::Q8_0) {
+            B.tok_d = dalloc<uint8_t>((size_t)W * tok_row_bytes, false);
+            B.h_tok = halloc<uint8_t>((size_t)W * tok_row_bytes);
+        }
+        B.h_ids = halloc<int32_t>((size_t)W * nu);
+        B.h_pos4 = halloc<int32_t>(4 * W);
+        B.h_amax = halloc<int32_t>(W);
+        B.h_rows = halloc<uint8_t>((size_t)W * pd.n_heads * pd.row_bytes() + 64);
+        B.h_emb = halloc<float>((size_t)W * H);
+        B.grp_h = halloc<moe::ExpertGroup>((size_t)cfg.n_layers * W * nu);
+        B.grp_d = dalloc<moe::ExpertGroup>((size_t)cfg.n_layers * W * nu, false);
+        B.pos_id = dalloc<int32_t>((size_t)W * nu, false);
+        for (int i = 0; i < W * nu; ++i) B.h_ids[i] = i;
+        ck(cudaMemcpyAsync(B.pos_id, B.h_ids, (size_t)W * nu * sizeof(int32_t), cudaMemcpyHostToDevice, s), "slots H2D");
+        ck(cudaStreamSynchronize(s), "slots sync");
+        ck(cudaEventCreateWithFlags(&B.ids_ev, cudaEventDisableTiming), "cudaEventCreate");
+        B.alloc = true;
+    }
+
+    // Dense GEMV of T columns (x column t at x + t * cols, y column t at y + t * ldy), x prepared here.
+    void gemv_cols(const DenseW& W, const float* x, float* y, int rows, int cols, int T, int ldy = 0) {
+        launch_dense_prepare_cols(W.type, x, cols, T, wb.xq, s);
+        launch_dense_gemv_cols(W, x, wb.xq, y, rows, cols, T, s, ldy);
+    }
+    // gemv_same_x for T columns: one prepare per run of matrices whose activation forms are equal;
+    // `ready`: x is already prepared for that type in rq.
+    void gemv_cols_same_x(const float* x, int cols, int T, std::initializer_list<GemvTo> outs,
+                          const GGMLType* ready = nullptr, void* rq = nullptr) {
+        bool have = ready != nullptr;
+        GGMLType cur = have ? *ready : GGMLType::Q8_0;
+        void* xq = have ? rq : wb.xq;
+        for (const GemvTo& o : outs) {
+            if (!have || !dense_prepare_shared(cur, o.W.type, nullptr)) {
+                xq = wb.xq;
+                launch_dense_prepare_cols(o.W.type, x, cols, T, xq, s);
+                cur = o.W.type;
+                have = true;
+            }
+            launch_dense_gemv_cols(o.W, x, xq, o.y, o.rows, cols, T, s);
+        }
+    }
+    // launch_hc_mix (q4x_hc.cu hc_mix_from_xn's order of calls) for T rows, the GEMVs over T columns.
+    void win_hc_mix(const float* X, const HcMixWeights& w, int T, float* mixed, float* inject_out) {
+        const int hdim = hd.hc * hd.n_embd, lr = hd.low_rank, hc = hd.hc, li = lr + hc;
+        const HcMixScratch& S = wb.hcs;
+        launch_hc_rmsnorm(X, w.norm, S.xn, hd.n_embd, hc, T, hd.eps, s);
+        if (w.down_inject) {
+            gemv_cols(DenseW{w.down_inject, w.type}, S.xn, S.li, inject_out ? lr + hc : lr, hdim, T, li);
+        } else if (inject_out && w.type != GGMLType::Q8_0) {
+            launch_dense_gemv2_cols(DenseW{w.down, w.type}, S.li, lr, li, DenseW{w.inject, w.type}, S.li + lr, hc, li,
+                                    S.xn, wb.xq, hdim, T, s);
+        } else {
+            gemv_cols(DenseW{w.down, w.type}, S.xn, S.li, lr, hdim, T, li);
+            if (inject_out)
+                gemv_cols(DenseW{w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type}, S.xn, S.li + lr, hc, hdim, T, li);
+        }
+        launch_hc_split(S.li, S.lo, inject_out, lr, hc, T, s);
+        gemv_cols(DenseW{w.up, w.type}, S.lo, S.gate, hdim, lr, T);
+        launch_hc_gated_mean(S.xn, S.gate, mixed, hd.n_embd, hc, T, s);
+    }
+
+    void window_batched(const int32_t* tokens, int T, int32_t* ids) {
+        const auto t0 = Clock::now();
+        window_batch_alloc();
+        WinBatch& B = wb;
+        const int H = cfg.hidden, hc = cfg.hc_mult, HD = hc * H, NL = cfg.n_layers, nu = n_used, NE = cfg.n_expert;
+        const int V = cfg.vocab_size, nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
+        const int idh = cfg.indexer_head_dim, idn = cfg.indexer_n_head * idh, ffs = cfg.n_ff_shexp, ff = xs.ff;
+        const int p0 = n_past, NS = T * nu;   // NS output slots: slot t * nu + k
+        if (T > moe::kExpertMaxCols) throw std::logic_error("qwen4exp: batched window wider than an S4 group");
+        ssd_wait_s = router_sync_s = 0;
+        for (int& n : lane_n) n = 0;
+        gpu_misses = 0;
+        // PLE rows (the hasher advances by T; commit restores it), embeddings, positions
+        {
+            const auto tp = Clock::now();
+            const int nh = pd.n_heads;
+            int32_t rows32[Engine::kMaxWindow * kPleMaxHeads];
+            uint64_t rows64[Engine::kMaxWindow * kPleMaxHeads];
+            hasher->hash(tokens, T, rows32);
+            for (int i = 0; i < T * nh; ++i) rows64[i] = (uint64_t)(uint32_t)rows32[i];
+            const PleBatchStats bs = ple_store->fetch_rows(rows64, (size_t)T * nh, B.h_rows);
+            st.ple_rows += bs.rows;
+            st.ple_lru_hits += bs.lru_hits;
+            st.ple_seconds += secs_since(tp);
+        }
+        for (int t = 0; t < T; ++t) {
+            const uint8_t* row = tok_embd_host + (size_t)tokens[t] * tok_row_bytes;
+            if (tok_type != GGMLType::Q8_0) {
+                std::memcpy(B.h_tok + (size_t)t * tok_row_bytes, row, tok_row_bytes);
+                continue;
+            }
+            float* e = B.h_emb + (size_t)t * H;
+            for (int b = 0; b < H / 32; ++b) {   // ggml dequantize_row_q8_0, as step()
+                const uint8_t* blk = row + (size_t)b * 34;
+                uint16_t dbits;
+                std::memcpy(&dbits, blk, 2);
+                const float d = fp16_to_fp32_host(dbits);
+                const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
+                for (int j = 0; j < 32; ++j) e[b * 32 + j] = (float)q[j] * d;
+            }
+        }
+        {
+            int32_t pos[Engine::kMaxWindow];
+            for (int t = 0; t < T; ++t) pos[t] = p0 + t;
+            attn_text_positions(pos, T, B.h_pos4);
+        }
+        ck(cudaMemcpyAsync(B.pos4, B.h_pos4, 4 * (size_t)T * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
+        if (tok_type != GGMLType::Q8_0) {
+            ck(cudaMemcpyAsync(B.tok_d, B.h_tok, (size_t)T * tok_row_bytes, cudaMemcpyHostToDevice, s), "embd rows H2D");
+            launch_dequant_rows_f32(tok_type, B.tok_d, (int64_t)T * H, 1.0f, B.emb, s);
+        } else {
+            ck(cudaMemcpyAsync(B.emb, B.h_emb, (size_t)T * H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        }
+        ck(cudaMemcpyAsync(B.rows_d, B.h_rows, (size_t)T * pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
+           "PLE rows H2D");
+        launch_hc_init(B.X, B.emb, H, hc, T, s);
+
+        for (int l = 0; l < NL; ++l) {
+            const LayerW& w = L[l];
+            if (w.ple) {   // launch_ple_block's calls, the key / value GEMVs over T columns
+                launch_ple_dequant_rows(B.rows_d, B.ples.emb, pd, T, w.plew.emb_scale, s);
+                gemv_cols(DenseW{w.plew.key, w.plew.type}, B.ples.emb, B.ples.key, pd.hc_dim(), pd.emb_dim(), T);
+                gemv_cols(DenseW{w.plew.value, w.plew.type}, B.ples.emb, B.ples.value, pd.n_embd, pd.emb_dim(), T);
+                launch_ple_gate_norm(B.X, B.ples.key, B.ples.value, w.plew, pd, T, B.ples.gate, B.ples.gated,
+                                     B.ples.normed, s);
+                launch_ple_conv_add(B.X, B.ples.gated, B.ples.normed, w.plew.conv1d, ple_conv, pd, T, B.ples.conv, s);
+                ck(cudaMemcpyAsync(win.ple_normed, B.ples.normed, (size_t)T * pd.hc_dim() * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, s),
+                   "window PLE rows");
+            }
+            win_hc_mix(B.X, w.hc_attn, T, B.m, B.inj);
+            if (w.recr) {
+                gemv_cols_same_x(B.m, H, T, {{w.qkv, win.qkv[l], kGdnConvDim}, {w.zgate, win.z[l], kGdnValueDim},
+                                             {w.beta, win.beta[l], kGdnVHeads}, {w.alpha, win.alpha[l], kGdnVHeads}});
+                GdnConvArgs ca;
+                ca.qkv = win.qkv[l];
+                ca.conv_w = w.conv1d;
+                ca.conv_state = gdn_conv[l];
+                ca.out = win.conv;
+                ca.T = T;
+                ca.eps = cfg.norm_eps;
+                ca.write_state = false;
+                ck(launch_gdn_conv(ca, s), "launch_gdn_conv (batched window)");
+                GdnDeltaArgs da;
+                da.qkv_conv = win.conv;
+                da.beta_raw = win.beta[l];
+                da.alpha_raw = win.alpha[l];
+                da.dt_bias = w.dt_bias;
+                da.ssm_a = w.ssm_a;
+                da.z = win.z[l];
+                da.norm_w = w.ssm_norm;
+                da.state = gdn_state[l];
+                da.out = win.out;
+                da.T = T;
+                da.eps = cfg.norm_eps;
+                da.write_state = false;
+                ck(launch_gdn_delta(da, s), "launch_gdn_delta (batched window)");
+                gemv_cols(w.ssm_out, win.out, B.y, H, kGdnValueDim, T);
+            } else {
+                gemv_cols_same_x(B.m, H, T, {{w.wq, B.qf, 2 * nq}, {w.wk, B.kr, nkv}, {w.wv, B.vr, nkv}});
+                // the raw keys land in the window's rows (re-appended at commit)
+                launch_f32_gemv_cols(w.idx_k, B.m, win.keys[l], idh, H, T, idh, s);
+                launch_f32_gemv_cols(w.idx_q, B.m, B.qidx, idn, H, T, idn, s);
+                VerifyAttnArgs va;
+                va.shape = ashape;
+                va.q_full = B.qf;
+                va.k_raw = B.kr;
+                va.v_raw = B.vr;
+                va.q_norm = w.q_norm;
+                va.k_norm = w.k_norm;
+                va.pos4 = B.pos4;
+                va.cache = kv[l];
+                va.q_out = B.q_out;
+                va.gate_out = B.gate_out;
+                va.k_out = B.k_out;
+                va.out = B.attn_o;
+                va.qshape = qshape;
+                va.qsa = &qsa[l];
+                va.idx_k_raw = win.keys[l];
+                va.idx_q = B.qidx;
+                va.idx_k_norm = w.idx_k_norm;
+                va.idx_q_norm = w.idx_q_norm;
+                va.scores = B.scores;
+                va.score_cap = B.score_cap;
+                va.cells = B.cells;
+                va.n_sel = B.n_sel;
+                va.p0 = p0;
+                va.T = T;
+                launch_verify_attn(va, s);
+                gemv_cols(w.wo, B.attn_o, B.y, H, nq, T);
+            }
+            launch_hc_combine(B.X, B.y, B.inj, H, hc, T, s);
+            win_hc_mix(B.X, w.hc_ffn, T, B.m2, B.inj2);
+            // router: T rows, one readback (the shared expert runs meanwhile)
+            launch_f32_gemv_cols(w.router, B.m2, B.rlog, NE, H, T, NE, s);
+            launch_router_topk_rows(B.rlog, rp, T, B.eids, B.ew, s);
+            ck(cudaMemcpyAsync(B.h_ids, B.eids, (size_t)NS * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+            ck(cudaEventRecord(B.ids_ev, s), "cudaEventRecord");
+            const GGMLType gu = w.gu_type;   // the routed experts' x (q8_1, T columns), shared with the shared expert
+            launch_dense_prepare_cols(gu, B.m2, H, T, B.xqx, s);
+            gemv_cols_same_x(B.m2, H, T, {{w.sh_gate, B.sg, ffs}, {w.sh_up, B.su, ffs}}, &gu, B.xqx);
+            launch_expert_silu_glu(B.sg, B.su, B.shh, T * ffs, s);
+            gemv_cols(w.sh_down, B.shh, B.sh, H, ffs, T);
+            launch_f32_gemv_cols(w.sh_gate_inp, B.m2, B.gl, 1, H, T, 1, s);
+            {
+                const auto tr = Clock::now();
+                ck(cudaEventSynchronize(B.ids_ev), "router sync");
+                router_sync_s += secs_since(tr);
+            }
+            // the union: distinct experts in first-routed order, each with its (token, slot) pairs
+            int32_t uid[Engine::kMaxWindow * kMaxExpertUsed];
+            int unc[Engine::kMaxWindow * kMaxExpertUsed] = {};
+            int utok[Engine::kMaxWindow * kMaxExpertUsed][Engine::kMaxWindow];
+            int uslot[Engine::kMaxWindow * kMaxExpertUsed][Engine::kMaxWindow];
+            int nU = 0;
+            for (int t = 0; t < T; ++t)
+                for (int k = 0; k < nu; ++k) {
+                    const int e = B.h_ids[t * nu + k];
+                    if (e < 0 || e >= NE)
+                        throw std::runtime_error("qwen4exp: router returned expert id " + std::to_string(e) + " at layer " +
+                                                 std::to_string(l) + " (non-finite router logits?)");
+                    for (int j = 0; j < k; ++j)
+                        if (B.h_ids[t * nu + j] == e)
+                            throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(e));
+                    int u = 0;
+                    while (u < nU && uid[u] != e) ++u;
+                    if (u == nU) uid[nU++] = e;
+                    utok[u][unc[u]] = t;
+                    uslot[u][unc[u]] = t * nu + k;
+                    ++unc[u];
+                }
+            const auto t_wait = Clock::now();
+            streamer->begin_layer(l, uid, nU, nullptr);
+            // arrival classes (as moe_layer): resident in VRAM, H2D queued (RAM tier), then the SSD reads
+            char cls[Engine::kMaxWindow * kMaxExpertUsed];
+            for (int u = 0; u < nU; ++u) {
+                const ExpertRef& r = streamer->ref(u);
+                cls[u] = r.uploaded ? (r.ready ? 1 : 0) : 2;
+                ++lane_n[r.source == ExpertSource::Vram ? 0 : (r.source == ExpertSource::Ram ? 2 : 4)];
+                if (r.source != ExpertSource::Vram) ++gpu_misses;
+            }
+            moe::ExpertGroup* gh = B.grp_h + (size_t)l * Engine::kMaxWindow * nu;
+            const moe::ExpertGroup* gd = B.grp_d + (size_t)l * Engine::kMaxWindow * nu;
+            int gpos[Engine::kMaxWindow * kMaxExpertUsed] = {}, ncls[3] = {};
+            int np = 0;
+            for (int c = 0; c < 3; ++c)
+                for (int u = 0; u < nU; ++u) {
+                    if (cls[u] != c) continue;
+                    const ExpertRef& r = streamer->ref(u);
+                    gh[np] = moe::ExpertGroup{};
+                    gh[np].gate = r.dev + streamer->part_offset(l, 0);
+                    gh[np].up = r.dev + streamer->part_offset(l, 1);
+                    gh[np].down = r.dev + streamer->part_offset(l, 2);
+                    gh[np].nc = unc[u];
+                    for (int j = 0; j < unc[u]; ++j) {
+                        gh[np].tok[j] = utok[u][j];
+                        gh[np].slot[j] = uslot[u][j];
+                    }
+                    gpos[u] = np++;
+                    ++ncls[c];
+                }
+            ck(cudaMemcpyAsync(B.grp_d + (size_t)l * Engine::kMaxWindow * nu, gh, (size_t)np * sizeof(moe::ExpertGroup),
+                               cudaMemcpyHostToDevice, s),
+               "groups H2D");
+            const moe::ExpertKernels& xkl = xk[l];
+            const moe::ExpertDims dims{H, ff};
+            auto launch_groups = [&](int g0, int cnt) {
+                if (cnt <= 0) return;
+                moe::ExpertActs xa;
+                xa.q8_1 = B.xqx;
+                moe::expert_gate_up(xkl, gd + g0, cnt, T, xa, T, B.eh, NS, dims, s);
+                if (moe::expert_down_f32h_supported(xkl, dims)) {
+                    moe::expert_down_f32h(xkl, gd + g0, cnt, T, B.eh, NS, B.yd, dims, s);
+                    return;
+                }
+                // h of every slot (slots not computed yet are rewritten before their own down)
+                quant::quantize_q8_1(B.eh, B.xqh, ff, NS, s);
+                moe::ExpertActs ha;
+                ha.q8_1 = B.xqh;
+                moe::expert_down(xkl, gd + g0, cnt, T, ha, NS, B.yd, dims, s);
+            };
+            launch_groups(0, ncls[0]);
+            for (int u = 0; u < nU; ++u)
+                if (cls[u] == 1) ck(cudaStreamWaitEvent(s, streamer->ref(u).ready, 0), "cudaStreamWaitEvent");
+            launch_groups(ncls[0], ncls[1]);
+            for (;;) {
+                const auto tw = Clock::now();
+                const int u = streamer->next_ready();
+                ssd_wait_s += secs_since(tw);
+                if (u < 0) break;
+                if (cls[u] != 2) continue;   // launched above
+                ck(cudaStreamWaitEvent(s, streamer->ref(u).ready, 0), "cudaStreamWaitEvent");
+                launch_groups(gpos[u], 1);
+                cls[u] = 3;
+            }
+            for (int u = 0; u < nU; ++u)
+                if (cls[u] == 2) throw std::logic_error("qwen4exp: batched window expert never became usable");
+            streamer->end_layer(s);
+            expert_wait_s += secs_since(t_wait);
+            // K6 per row in k order plus the gated shared expert (K8) as one launch: Q8a's ordered reduce,
+            // the same expressions in the same order (first product, add_rn chain, then + sh * sigmoid)
+            launch_prefill_moe_combine(B.ew, B.yd, B.pos_id, B.sh, B.gl, T, nu, H, B.ffn, s);
+            launch_hc_combine(B.X, B.ffn, B.inj2, H, hc, T, s);
+        }
+        win_hc_mix(B.X, head_mix, T, B.res, nullptr);
+        gemv_cols(w_out, B.res, win.logits, V, H, T);
+        if (mtp)   // every row's final residual, for the block's cells at commit (Q7c)
+            ck(cudaMemcpyAsync(mtp_rows, B.X, (size_t)T * HD * sizeof(float), cudaMemcpyDeviceToDevice, s),
+               "MTP residual rows");
+        ck(cudaMemcpyAsync(logits_d, win.logits + (size_t)(T - 1) * V, (size_t)V * sizeof(float),
+                           cudaMemcpyDeviceToDevice, s),
+           "window last logits");
+        for (int t = 0; t < T; ++t) launch_argmax(win.logits + (size_t)t * V, V, amax_scratch, B.amax + t, s);
+        ck(cudaMemcpyAsync(B.h_amax, B.amax, (size_t)T * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "argmax D2H");
+        ck(cudaGetLastError(), "batched window launch");
+        ck(cudaStreamSynchronize(s), "batched window sync");
+        if (ids)
+            for (int t = 0; t < T; ++t) ids[t] = B.h_amax[t];
+        n_past = p0 + T;
+        st.step_seconds += secs_since(t0);
+        st.ssd_wait_seconds += ssd_wait_s;
+        st.gpu_misses += (uint64_t)gpu_misses;
+        st.lane_vram += (uint64_t)lane_n[0];
+        st.lane_ram_pcie += (uint64_t)lane_n[2];
+        st.lane_ssd_gpu += (uint64_t)lane_n[4];
+        st.win_batched++;
+        poll_device();
+    }
+
     void window(const int32_t* tokens, int T, int32_t* ids) {
         if (win.T > 0) throw std::logic_error("qwen4exp: window() while a verify window is open (commit first)");
         if (T < 1 || T > Engine::kMaxWindow) throw std::invalid_argument("qwen4exp: verify window size outside 1..5");
@@ -2711,6 +3133,10 @@ struct Engine::Impl {
            "window PLE save");
         for (int l = 0; l < cfg.n_layers; ++l)
             if (!L[l].recr) verify_attn_save(ashape, qshape, kv[l], qsa[l], n_past, T, win.save[l], s);
+        if (window_batched_ok()) {
+            window_batched(tokens, T, ids);
+            return;
+        }
         for (int t = 0; t < T; ++t) {
             win.t = t;
             try {
@@ -2978,6 +3404,7 @@ void Engine::mark_stats() {
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st.tail_skipped = 0;
     I.st.mtp_rounds = I.st.mtp_steps = 0;
+    I.st.win_batched = 0;
     I.st.mtp_seconds = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
@@ -3045,10 +3472,10 @@ std::string Engine::stats_line() const {
     // Q7c: the MTP draft chains (host time outside step_seconds).
     char mts[256] = "";
     if (impl_->mtp)
-        snprintf(mts, sizeof mts, "mtp: depth %d, %llu chains, %.2f drafts/chain, draft %.2f ms/chain | ",
+        snprintf(mts, sizeof mts, "mtp: depth %d, %llu chains, %.2f drafts/chain, draft %.2f ms/chain, %llu batched windows | ",
                  impl_->opt.plan.mtp_depth, (unsigned long long)e.mtp_rounds,
                  e.mtp_rounds ? (double)e.mtp_steps / (double)e.mtp_rounds : 0.0,
-                 e.mtp_rounds ? e.mtp_seconds / (double)e.mtp_rounds * 1e3 : 0.0);
+                 e.mtp_rounds ? e.mtp_seconds / (double)e.mtp_rounds * 1e3 : 0.0, (unsigned long long)e.win_batched);
     apx = mts + apx;
     char buf[3400];
     snprintf(buf, sizeof(buf),

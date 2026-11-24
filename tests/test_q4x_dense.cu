@@ -22,6 +22,20 @@
 //   - f32: cols not a multiple of 32 (partial lane tail), router 256 x 2560, gate 1 x 2560,
 //     indexer-sized rows on both block shapes
 //
+// Verify-window columns (Q7d: launch_dense_gemv_cols / launch_dense_gemv2_cols, default mode),
+// column j must equal launch_dense_gemv on column j alone, bitwise:
+//   - a column's chain fed another column's x (staging index mixes columns), or a column that
+//     reads past its own cols into the next column: that column's bits change
+//   - NC-dependent order (an unrolled column loop that reorders terms, a per-NC chunk size): the
+//     reference is the single-column order, so any NC 2..8 that drifts fails
+//   - strided output (ldy > rows, hc_mix's li rows): a write into the gap or past the last column
+//     overwrites a canary; a column written at j * rows instead of j * ldy lands on the wrong row
+//   - the pair launch (hc down + inject) for NC columns, both block shapes and the fallback
+//   - S3 formats (Q2_0 here): the q8_1 columns prepared once and the strided per-column path must
+//     match launch_dense_gemv per column
+//   - f32 (launch_f32_gemv_cols: router 512 x 2560, shared gate 1 x 2560, indexer rows, strided):
+//     every column must be ref_row_f32's value (the same failure modes as BF16, shfl_down tree)
+//
 // Built in MOE_TEST_SOURCES (precise math), so the host reference keeps IEEE order. All checks are
 // bitwise. Exit 0 pass, 1 fail, 77 skip (no GPU).
 
@@ -277,6 +291,171 @@ void run_pair(int rows1, int rows2, int cols, int w2_off, const char* what) {
     }
 }
 
+// launch_dense_gemv_cols with BF16 W: nc columns of x (column j at x + j * cols), output column j at
+// y + j * ldy. Every column must be ref_row's value; the gaps between columns and the tail keep
+// their canaries. pair: launch_dense_gemv2_cols with a second matrix of rows2 rows (its columns at
+// y2 + j * ldy2).
+void run_cols(int rows, int cols, int nc, int ldy, int w_off, const char* what, int rows2 = 0) {
+    std::vector<uint16_t> hw((size_t)rows * cols), hw2((size_t)rows2 * cols);
+    std::vector<float> hx((size_t)nc * cols);
+    for (auto& v : hw) v = to_bf16(rnd_value());
+    for (auto& v : hw2) v = to_bf16(rnd_value());
+    for (auto& v : hx) v = rnd_value();
+    std::vector<uint16_t> wbuf(w_off + hw.size() + kGuard, kNanBf16), w2buf(hw2.size() + kGuard, kNanBf16);
+    std::memcpy(wbuf.data() + w_off, hw.data(), hw.size() * 2);
+    std::memcpy(w2buf.data(), hw2.data(), hw2.size() * 2);
+    std::vector<float> xbuf(hx.size() + kGuard, std::nanf(""));
+    std::memcpy(xbuf.data(), hx.data(), hx.size() * 4);
+    const int ldy2 = rows2 + 3;
+    std::vector<uint32_t> ybuf((size_t)nc * ldy + kGuard, kCanary), y2buf((size_t)nc * ldy2 + kGuard, kCanary);
+    void *dw = nullptr, *dw2 = nullptr, *dx = nullptr, *dy = nullptr, *dy2 = nullptr, *dq = nullptr;
+    check(cudaMalloc(&dw, wbuf.size() * 2), "malloc w");
+    check(cudaMalloc(&dw2, w2buf.size() * 2), "malloc w2");
+    check(cudaMalloc(&dx, xbuf.size() * 4), "malloc x");
+    check(cudaMalloc(&dy, ybuf.size() * 4), "malloc y");
+    check(cudaMalloc(&dy2, y2buf.size() * 4), "malloc y2");
+    check(cudaMalloc(&dq, 16), "malloc xq");
+    check(cudaMemcpy(dw, wbuf.data(), wbuf.size() * 2, cudaMemcpyHostToDevice), "H2D w");
+    check(cudaMemcpy(dw2, w2buf.data(), w2buf.size() * 2, cudaMemcpyHostToDevice), "H2D w2");
+    check(cudaMemcpy(dx, xbuf.data(), xbuf.size() * 4, cudaMemcpyHostToDevice), "H2D x");
+    check(cudaMemcpy(dy, ybuf.data(), ybuf.size() * 4, cudaMemcpyHostToDevice), "H2D y");
+    check(cudaMemcpy(dy2, y2buf.data(), y2buf.size() * 4, cudaMemcpyHostToDevice), "H2D y2");
+    const DenseW W{static_cast<uint16_t*>(dw) + w_off, nt::GGMLType::BF16};
+    if (rows2 > 0)
+        launch_dense_gemv2_cols(W, static_cast<float*>(dy), rows, ldy, DenseW{dw2, nt::GGMLType::BF16},
+                                static_cast<float*>(dy2), rows2, ldy2, static_cast<float*>(dx), dq, cols, nc, nullptr);
+    else
+        launch_dense_gemv_cols(W, static_cast<float*>(dx), nullptr, static_cast<float*>(dy), rows, cols, nc, nullptr, ldy);
+    check(cudaGetLastError(), "launch");
+    check(cudaDeviceSynchronize(), "sync");
+    check(cudaMemcpy(ybuf.data(), dy, ybuf.size() * 4, cudaMemcpyDeviceToHost), "D2H y");
+    check(cudaMemcpy(y2buf.data(), dy2, y2buf.size() * 4, cudaMemcpyDeviceToHost), "D2H y2");
+    for (void* p : {dw, dw2, dx, dy, dy2, dq}) (void)cudaFree(p);
+    int bad = 0, canary_bad = 0, first = -1;
+    auto cmp = [&](const std::vector<uint16_t>& w, const std::vector<uint32_t>& y, int nr, int ld) {
+        for (int j = 0; j < nc; ++j) {
+            for (int r = 0; r < nr; ++r) {
+                const float want = ref_row(&w[(size_t)r * cols], &hx[(size_t)j * cols], cols);
+                uint32_t wb;
+                std::memcpy(&wb, &want, 4);
+                if (wb != y[(size_t)j * ld + r]) {
+                    if (first < 0) first = j * nr + r;
+                    ++bad;
+                }
+            }
+            for (int r = nr; r < ld; ++r) canary_bad += y[(size_t)j * ld + r] != kCanary;
+        }
+        for (int i = 0; i < kGuard; ++i) canary_bad += y[(size_t)nc * ld + i] != kCanary;
+    };
+    cmp(hw, ybuf, rows, ldy);
+    if (rows2 > 0) cmp(hw2, y2buf, rows2, ldy2);
+    ++g_checks;
+    if (bad || canary_bad) {
+        ++g_failures;
+        std::printf("FAIL cols %s rows=%d(+%d) cols=%d nc=%d ldy=%d w_off=%d: %d values differ (first %d), %d canaries "
+                    "overwritten\n",
+                    what, rows, rows2, cols, nc, ldy, w_off, bad, first, canary_bad);
+    } else {
+        std::printf("ok   cols %s rows=%d(+%d) cols=%d nc=%d ldy=%d w_off=%d\n", what, rows, rows2, cols, nc, ldy, w_off);
+    }
+}
+
+// launch_f32_gemv_cols: nc columns, output column j at y + j * ldy; every column ref_row_f32's value,
+// the gaps and the tail keep their canaries, x carries a NaN guard after its last column.
+void run_cols_f32(int rows, int cols, int nc, int ldy, int w_off, const char* what) {
+    std::vector<float> hw((size_t)rows * cols), hx((size_t)nc * cols);
+    for (auto& v : hw) v = rnd_value();
+    for (auto& v : hx) v = rnd_value();
+    std::vector<float> wbuf(w_off + hw.size() + kGuard, std::nanf("")), xbuf(hx.size() + kGuard, std::nanf(""));
+    std::memcpy(wbuf.data() + w_off, hw.data(), hw.size() * 4);
+    std::memcpy(xbuf.data(), hx.data(), hx.size() * 4);
+    std::vector<uint32_t> ybuf((size_t)nc * ldy + kGuard, kCanary);
+    void *dw = nullptr, *dx = nullptr, *dy = nullptr;
+    check(cudaMalloc(&dw, wbuf.size() * 4), "malloc w");
+    check(cudaMalloc(&dx, xbuf.size() * 4), "malloc x");
+    check(cudaMalloc(&dy, ybuf.size() * 4), "malloc y");
+    check(cudaMemcpy(dw, wbuf.data(), wbuf.size() * 4, cudaMemcpyHostToDevice), "H2D w");
+    check(cudaMemcpy(dx, xbuf.data(), xbuf.size() * 4, cudaMemcpyHostToDevice), "H2D x");
+    check(cudaMemcpy(dy, ybuf.data(), ybuf.size() * 4, cudaMemcpyHostToDevice), "H2D y");
+    launch_f32_gemv_cols(static_cast<float*>(dw) + w_off, static_cast<float*>(dx), static_cast<float*>(dy), rows, cols,
+                         nc, ldy, nullptr);
+    check(cudaGetLastError(), "launch");
+    check(cudaDeviceSynchronize(), "sync");
+    check(cudaMemcpy(ybuf.data(), dy, ybuf.size() * 4, cudaMemcpyDeviceToHost), "D2H y");
+    for (void* p : {dw, dx, dy}) (void)cudaFree(p);
+    int bad = 0, canary_bad = 0;
+    for (int j = 0; j < nc; ++j) {
+        for (int r = 0; r < rows; ++r) {
+            const float want = ref_row_f32(&hw[(size_t)r * cols], &hx[(size_t)j * cols], cols);
+            uint32_t wb;
+            std::memcpy(&wb, &want, 4);
+            bad += wb != ybuf[(size_t)j * ldy + r];
+        }
+        for (int r = rows; r < ldy; ++r) canary_bad += ybuf[(size_t)j * ldy + r] != kCanary;
+    }
+    for (int i = 0; i < kGuard; ++i) canary_bad += ybuf[(size_t)nc * ldy + i] != kCanary;
+    ++g_checks;
+    if (bad || canary_bad) {
+        ++g_failures;
+        std::printf("FAIL cols f32 %s rows=%d cols=%d nc=%d ldy=%d w_off=%d: %d values differ, %d canaries overwritten\n",
+                    what, rows, cols, nc, ldy, w_off, bad, canary_bad);
+    } else {
+        std::printf("ok   cols f32 %s rows=%d cols=%d nc=%d ldy=%d w_off=%d\n", what, rows, cols, nc, ldy, w_off);
+    }
+}
+
+// S3 format (Q2_0: 64 weights per 18-byte block, fp16 d then 2-bit codes): launch_dense_gemv_cols
+// (one q8_1 prepare of nc columns, strided or not) against launch_dense_gemv per column.
+void run_cols_q2(int rows, int cols, int nc, int ldy, const char* what) {
+    const nt::GGMLType q2 = static_cast<nt::GGMLType>(42);
+    const size_t row_bytes = (size_t)cols / 64 * 18;
+    std::vector<uint8_t> hw((size_t)rows * row_bytes);
+    for (size_t b = 0; b < hw.size(); b += 18) {
+        const uint16_t d = (uint16_t)(0x2000 + next_u64() % 0x0C00);   // positive normal fp16 scales
+        std::memcpy(&hw[b], &d, 2);
+        for (int i = 2; i < 18; ++i) hw[b + i] = (uint8_t)next_u64();
+    }
+    std::vector<float> hx((size_t)nc * cols);
+    for (auto& v : hx) v = rnd_value();
+    std::vector<uint32_t> ybuf((size_t)nc * ldy + kGuard, kCanary), yref((size_t)nc * rows, 0);
+    void *dw = nullptr, *dx = nullptr, *dy = nullptr, *dr = nullptr, *dq = nullptr, *dq1 = nullptr;
+    check(cudaMalloc(&dw, hw.size()), "malloc w");
+    check(cudaMalloc(&dx, hx.size() * 4), "malloc x");
+    check(cudaMalloc(&dy, ybuf.size() * 4), "malloc y");
+    check(cudaMalloc(&dr, yref.size() * 4), "malloc yref");
+    check(cudaMalloc(&dq, (size_t)nc * dense_xq_bytes(cols)), "malloc xq");
+    check(cudaMalloc(&dq1, dense_xq_bytes(cols)), "malloc xq1");
+    check(cudaMemcpy(dw, hw.data(), hw.size(), cudaMemcpyHostToDevice), "H2D w");
+    check(cudaMemcpy(dx, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice), "H2D x");
+    check(cudaMemcpy(dy, ybuf.data(), ybuf.size() * 4, cudaMemcpyHostToDevice), "H2D y");
+    ActQ8Ctx act;   // default mode: only the q8_1 scratch
+    act.xq = dq1;
+    for (int j = 0; j < nc; ++j)
+        launch_dense_gemv(DenseW{dw, q2}, static_cast<float*>(dx) + (size_t)j * cols, static_cast<float*>(dr) + (size_t)j * rows,
+                          rows, cols, &act, nullptr);
+    launch_dense_prepare_cols(q2, static_cast<float*>(dx), cols, nc, dq, nullptr);
+    launch_dense_gemv_cols(DenseW{dw, q2}, static_cast<float*>(dx), dq, static_cast<float*>(dy), rows, cols, nc, nullptr, ldy);
+    check(cudaGetLastError(), "launch");
+    check(cudaDeviceSynchronize(), "sync");
+    check(cudaMemcpy(ybuf.data(), dy, ybuf.size() * 4, cudaMemcpyDeviceToHost), "D2H y");
+    check(cudaMemcpy(yref.data(), dr, yref.size() * 4, cudaMemcpyDeviceToHost), "D2H yref");
+    for (void* p : {dw, dx, dy, dr, dq, dq1}) (void)cudaFree(p);
+    int bad = 0, canary_bad = 0;
+    for (int j = 0; j < nc; ++j) {
+        for (int r = 0; r < rows; ++r) bad += ybuf[(size_t)j * ldy + r] != yref[(size_t)j * rows + r];
+        for (int r = rows; r < ldy; ++r) canary_bad += ybuf[(size_t)j * ldy + r] != kCanary;
+    }
+    for (int i = 0; i < kGuard; ++i) canary_bad += ybuf[(size_t)nc * ldy + i] != kCanary;
+    ++g_checks;
+    if (bad || canary_bad) {
+        ++g_failures;
+        std::printf("FAIL cols q2_0 %s rows=%d cols=%d nc=%d ldy=%d: %d values differ, %d canaries overwritten\n", what,
+                    rows, cols, nc, ldy, bad, canary_bad);
+    } else {
+        std::printf("ok   cols q2_0 %s rows=%d cols=%d nc=%d ldy=%d\n", what, rows, cols, nc, ldy);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -323,6 +502,29 @@ int main() {
         run_case_f32(9, 1030, 0, 0, "fallback cols % 4");
         run_case_f32(256, 2560, 1, 0, "fallback W+4B");
         run_case_f32(256, 2560, 0, 2, "fallback x+8B");
+        // verify-window columns (Q7d): small first, then the model's shapes, every NC 1..8
+        for (int nc = 1; nc <= 8; ++nc) run_cols(3, 96, nc, 3, 0, "tiny");
+        for (int nc = 2; nc <= 8; ++nc) run_cols(2049, 544, nc, 2049, 0, "four-row block, chunk + 32");
+        for (int nc = 2; nc <= 8; ++nc) run_cols(7, 1056, nc, 9, 0, "two-row block, strided");
+        run_cols(320, 10240, 5, 324, 0, "hc down 320 x 10240, li stride");
+        run_cols(10240, 320, 5, 10240, 0, "hc up 10240 x 320");
+        run_cols(10240, 2560, 4, 10240, 0, "PLE key 10240 x 2560");
+        run_cols(48, 2560, 3, 48, 0, "ssm alpha 48 x 2560");
+        run_cols(9, 1024, 4, 11, 1, "fallback W+2B, strided");
+        for (int nc = 2; nc <= 5; ++nc) run_cols(320, 10240, nc, 324, 0, "pair hc down + inject", 4);
+        run_cols(3, 96, 2, 3, 0, "pair tiny", 2);
+        run_cols(2048, 64, 3, 2050, 0, "pair fallback rows1 >= 2048", 4);
+        run_cols_q2(5, 128, 1, 5, "tiny");
+        for (int nc = 2; nc <= 8; ++nc) run_cols_q2(37, 2560, nc, 37, "contiguous");
+        run_cols_q2(320, 2560, 5, 324, "strided");
+        run_cols_q2(2560, 6144, 5, 2560, "ssm_out-like 2560 x 6144");
+        for (int nc = 1; nc <= 8; ++nc) run_cols_f32(3, 1028, nc, 5, 0, "tiny, strided, partial lane tail");
+        for (int nc = 2; nc <= 5; ++nc) run_cols_f32(512, 2560, nc, 512, 0, "router 512 x 2560");
+        run_cols_f32(1, 2560, 5, 1, 0, "shared gate 1 x 2560");
+        run_cols_f32(128, 2560, 4, 128, 0, "indexer k 128 x 2560");
+        run_cols_f32(2049, 516, 3, 2051, 0, "four-row block, strided");
+        run_cols_f32(9, 1030, 3, 9, 0, "fallback cols % 4");
+        run_cols_f32(256, 2560, 4, 256, 1, "fallback W+4B");
     } catch (const std::exception& e) {
         std::printf("FAIL: exception: %s\n", e.what());
         return 1;

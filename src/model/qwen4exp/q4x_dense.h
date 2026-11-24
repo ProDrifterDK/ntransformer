@@ -74,6 +74,20 @@ bool dense_prepare_shared(GGMLType a, GGMLType b, const ActQ8Ctx* act);
 void launch_dense_gemv2(const DenseW& W1, float* y1, int rows1, const DenseW& W2, float* y2, int rows2,
                         const float* x, int cols, const ActQ8Ctx* act, cudaStream_t stream);
 
+// The default arithmetic (no Q4X_ACT_Q8) for ncols (1..8) activation columns at once, x column j
+// at x + j * cols, y column-major (y[j * rows + r]): column j has the bits of launch_dense_gemv on
+// that column alone (S3 formats: quant::gemv_fn's ncols path on q8_1 columns; BF16: the staged
+// kernel with every column's chain on one staged weight chunk; Q8_0: the ds41 projection per
+// column). The verify window's dense GEMVs (Engine::window). launch_dense_prepare_cols writes the
+// q8_1 columns of S3 types into xq (ncols * dense_xq_bytes(n) bytes) and nothing for Q8_0 / BF16.
+void launch_dense_prepare_cols(GGMLType t, const float* x, int n, int ncols, void* xq, cudaStream_t stream);
+// ldy (0 = rows): output column j at y + j * ldy.
+void launch_dense_gemv_cols(const DenseW& W, const float* x, const void* xq, float* y, int rows, int cols,
+                            int ncols, cudaStream_t stream, int ldy = 0);
+// launch_dense_gemv2 for ncols columns (prepares x itself into xq); ldy1 / ldy2 >= rows1 / rows2.
+void launch_dense_gemv2_cols(const DenseW& W1, float* y1, int rows1, int ldy1, const DenseW& W2, float* y2, int rows2,
+                             int ldy2, const float* x, void* xq, int cols, int ncols, cudaStream_t stream);
+
 // Types with a row dequant here: Q8_0 and the S3 formats.
 bool dense_dequant_supported(GGMLType t);
 // dst[i] = scale * dequant(src)[i] for i < n (n whole blocks), ggml's dequantize_row_<type>
