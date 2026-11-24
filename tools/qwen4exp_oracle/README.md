@@ -23,12 +23,34 @@ cmake --build /home/prodrifterdk/.hermes/workspaces/qwen38-engine/q4x-oracle-dum
 
 It links `libllama`, `libggml` and `libggml-base` from `$LLAMA_DIR/build/bin` (rpath set).
 
+Vulkan build (P1, the CPU-vs-Vulkan datum): the same pinned checkout, configured out of tree with
+the Vulkan SDK 1.4.357.1 (`glslc`, Vulkan and SPIRV-Headers headers; the loader is the system
+`libvulkan.so` 1.3.280); the checkout stays clean. Then point `LLAMA_BUILD_DIR` at that build:
+
+```bash
+SDK=/home/prodrifterdk/.hermes/vendor/vulkan-sdk/1.4.357.1/x86_64
+Q=/home/prodrifterdk/.hermes/workspaces/qwen38-engine
+VULKAN_SDK=$SDK PATH=$SDK/bin:$PATH cmake -S $LLAMA_DIR -B $Q/llama-oracle-vulkan-build -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DCMAKE_PREFIX_PATH=$SDK \
+    -DVulkan_INCLUDE_DIR=$SDK/include -DVulkan_LIBRARY=/usr/lib/x86_64-linux-gnu/libvulkan.so \
+    -DVulkan_GLSLC_EXECUTABLE=$SDK/bin/glslc
+VULKAN_SDK=$SDK PATH=$SDK/bin:$PATH cmake --build $Q/llama-oracle-vulkan-build -j 8 --target llama llama-completion llama-tokenize
+cmake -S tools/qwen4exp_oracle -B $Q/q4x-oracle-p1-vulkan-dump-build -DLLAMA_DIR=$LLAMA_DIR \
+      -DLLAMA_BUILD_DIR=$Q/llama-oracle-vulkan-build
+cmake --build $Q/q4x-oracle-p1-vulkan-dump-build --target qwen4exp_dump
+```
+
 ## Usage
 
 ```
 qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]... [--dump-gen]
-              [--device none] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]
+              [--device none|NAME [-ngl N] [-ncmoe N]] [-t N] [-c N_CTX] [-ub N] [--ub1-from POS]
 ```
+
+- `--device NAME` (a GPU build only, e.g. `Vulkan0`): offload `-ngl` layers to that device; `-ncmoe N`
+  keeps the routed experts of layers 0..N-1 in host memory (llama.cpp's `--n-cpu-moe`, the same
+  `blk.<il>.ffn_(up|down|gate|gate_up)_(ch|)exps` overrides). `--device none` (the default) is the
+  CPU oracle and refuses `-ngl`/`-ncmoe`. CPU weight repacking stays off in both cases.
 
 - `--ub1-from POS`: prompt positions from `POS` on are decoded one token per `llama_process`
   call (the `-ub 1` decode path; earlier positions in chunks of `-ub`, the last one cut at
@@ -43,8 +65,8 @@ qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]..
 - The prompt is decoded in chunks of `-ub` (default 512) tokens, one `llama_process` call per
   chunk, with logits for every position. Generation is greedy (argmax, lowest id on ties) for
   `--n-gen` tokens. Only the prompt pass is dumped unless `--dump-gen`.
-- Model parameters: no devices (`--device none` is the only accepted value), `n_gpu_layers 0`,
-  CPU weight repacking off (it would copy the mmapped weights into anonymous memory).
+- Model parameters: no devices by default (`--device none`, `n_gpu_layers 0`; a GPU build also takes
+  `--device NAME -ngl N -ncmoe N`, see above), CPU weight repacking off (it would copy the mmapped weights into anonymous memory).
   Context: `n_ctx 4096`, `n_batch = n_ubatch = -ub`, KV cache f16, flash attention auto
   (llama.cpp defaults).
 
@@ -62,7 +84,7 @@ qwen4exp_dump -m MODEL.gguf --ids 1,2,3 --out DIR [--n-gen 8] [--filter REGEX]..
   - `Vcur-<il>`: raw `Wv` projection; `Vcur-<il>.dup1`: reshaped to heads.
   - `attn_output-<il>`: the GDN o (`[128, 48, T]`) in linear layers, the `Wo` output in full
     attention layers (`il % 4 == 3`).
-- `manifest.json`: oracle SHA, model, settings, wall times, peak RSS, total bytes and, per
+- `manifest.json`: oracle SHA, model, settings (device, `n_gpu_layers`, `n_cpu_moe`), wall times, peak RSS, total bytes and, per
   tensor in graph order of first appearance: `key`, `name`, `layer` (-1 for global), `occurrence`,
   `file`, source `type`, ggml `op`, `src0`/`src1` names, `shape` (`ne[0..3]`), `chunks`, `bytes`.
 - `tokens.json`: `prompt_ids`, `gen_ids`, `gen_pieces`.
@@ -139,8 +161,9 @@ Results (2026-11-22, Ryzen 5 8600G, 6 threads, model streamed from NVMe via mmap
   exactly 8 tokens (1 from the prompt pass + 7 eval runs) for 8 non-empty pieces, each piece is
   one token, so the mapping is one to one.
 - No Vulkan or other GPU buffer is allocated (CPU-only build; the logs contain no `Vulkan`).
-- The llama.cpp CPU vs Vulkan comparison asked for by section 5.1 is deferred: the GPU is used by a
-  production llama-server and the oracle build is CPU only.
+- The llama.cpp CPU vs Vulkan comparison asked for by section 5.1 was deferred here. P1 measured
+  it later on the S set with the Vulkan build above: `docs/benchmarks/parity/2026-11-22/README.md`,
+  "llama.cpp CPU vs Vulkan".
 - All 36 section 5.3 names are emitted by the graph. PLE runs only at layer 1
   (`qwen4exp.ple.layers = [1]`), so `ple_gate`, `ple_gated_value` and `ple_conv_out` exist for
   layer 1 only.

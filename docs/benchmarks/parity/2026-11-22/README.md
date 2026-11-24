@@ -13,7 +13,7 @@ ntransformer `qwen4exp` decode engine against llama.cpp on CPU.
 
 | File | Content |
 |---|---|
-| `report.json` | S set, both engine modes: prompt ids, both token streams, first divergence and the oracle's top-2 margin there, per-position top-5 logits (ours and the oracle's), sha256 of both runs' logits, git SHAs; plus the oracle's agreement with itself (`-ub 512` vs `-ub 1`) |
+| `report.json` | S set, both engine modes: prompt ids, both token streams, first divergence and the oracle's top-2 margin there, per-position top-5 logits (ours and the oracle's), sha256 of both runs' logits, git SHAs; plus the oracle's agreement with itself (`-ub 512` vs `-ub 1`, CPU vs Vulkan, Vulkan rerun) and the S-set `self_disagreement_floor` |
 | `s1-compare-forced-*.txt` | S1 per-tensor compare with `Q4X_FORCE` (every op fed the oracle's inputs), failures and summary |
 | `s1-compare-free-*.txt` | S1 free-running compare (excerpt: layers 0-3, every `l_last`, head) |
 | `s1-compare-oracle-ub512-vs-ub1.txt` | the same compare between two llama.cpp runs that differ only in ubatch size |
@@ -23,13 +23,13 @@ ntransformer `qwen4exp` decode engine against llama.cpp on CPU.
 S set (first divergence = index of the first differing generated token; margin = the
 oracle's top-1 minus top-2 logit at that step):
 
-| Prompt | ids | `Q4X_ACT_Q8=1` | default (f32 activations) | llama.cpp `-ub 1` vs `-ub 512` |
-|---|---|---|---|---|
-| S1 "The quick brown fox jumps over the lazy" | 8 | 6 (margin 0.083) | 6 (0.083) | none |
-| S2 `def fibonacci(n):` + docstring | 15 | none | none | none |
-| S3 chat template, capital of France | 20 | none | none | 15 (0.610) |
-| S4 Spanish, capitals | 12 | none | none | none |
-| S5 "The capital of France is" | 5 | 7 (0.014) | 2 (0.213) | 2 (0.213) |
+| Prompt | ids | `Q4X_ACT_Q8=1` | default (f32 activations) | llama.cpp `-ub 1` vs `-ub 512` | llama.cpp Vulkan vs CPU (P1) |
+|---|---|---|---|---|---|
+| S1 "The quick brown fox jumps over the lazy" | 8 | 6 (margin 0.083) | 6 (0.083) | none | 4 (0.685) |
+| S2 `def fibonacci(n):` + docstring | 15 | none | none | none | none |
+| S3 chat template, capital of France | 20 | none | none | 15 (0.610) | none |
+| S4 Spanish, capitals | 12 | none | none | none | none |
+| S5 "The capital of France is" | 5 | 7 (0.014) | 2 (0.213) | 2 (0.213) | 2 (0.213) |
 
 - Acceptance as written (first 16 tokens equal on all 5, later divergence only below a 0.05
   margin) is **not met** in either mode (S1, S5). llama.cpp does not meet it against itself
@@ -72,6 +72,50 @@ reproduces T2.2's 9 and 170 failures exactly. Output: `s1-rescore-p0.txt`.
 `s1-oracle-self-drift.json` is the `--json` report of the oracle `-ub 512` vs `-ub 1` compare,
 trimmed to `l_last` and logits: the `--self-drift` input of the free-running gate.
 
+## llama.cpp CPU vs Vulkan (P1, 2026-11-23)
+
+The same pinned llama.cpp (`e6d624b9a`) built with Vulkan (SDK 1.4.357.1, out of tree, checkout
+untouched; build in `tools/qwen4exp_oracle/README.md`), run by `qwen4exp_dump` on the RX 9070 XT
+with `--device Vulkan0 -ngl 99 -ncmoe 48` (every routed expert on the CPU, the rest on the GPU),
+`-t 6`, n_ctx 4096, `-ub 512`, the same S-set token ids, greedy, 32 tokens. The reference is the
+CPU `-ub 512` run of the table above. `report.json` holds every pair under
+`oracle_self_agreement` (labels `cpu-ub1`, `cpu-vulkan`, `vulkan-rerun`) and the resulting
+`self_disagreement_floor`.
+
+| Prompt | Vulkan vs CPU: first divergence | CPU top-2 there | Vulkan top-2 there | prompt argmax flips | prompt-pass logits rel-L2 (Vulkan / `-ub 1`) |
+|---|---|---|---|---|---|
+| S1 | 4 (CPU margin 0.685) | 271 13.394, 79420 12.709 | 1787 13.281, 271 12.103 | 0 | 5.94e-2 / 6.06e-2 |
+| S2 | none (32/32) | | | 0 | 5.53e-2 / 5.42e-2 |
+| S3 | none (32/32) | | | 0 | 4.60e-2 / 5.67e-2 |
+| S4 | none (32/32) | | | 0 | 6.01e-2 / 5.08e-2 |
+| S5 | 2 (CPU margin 0.213) | 11751 15.703, 561 15.490 | 561 15.964, 11751 15.524 | 0 | 7.55e-2 / 7.39e-2 |
+
+- **S-set self-disagreement floor: 0.685** (was 0.610): the largest CPU top-2 margin at which two
+  oracle runs disagreed, now S1 CPU vs Vulkan at token 4. Per comparison: `-ub 512` vs `-ub 1`
+  0.610, CPU vs Vulkan 0.685. The Vulkan datum is not tighter than ub512/ub1 (DESIGN-v2b R8 does
+  not trigger): same count of divergent prompts (2 of 5), the same S5 step, and prompt-pass
+  logits drift of the same size (4.6e-2 to 7.5e-2 vs 5.1e-2 to 7.4e-2).
+- At S1 token 4 Vulkan picks 1787, the CPU run's rank-3 token, 1.504 below the CPU top-1
+  (`ref_gap_to_other_choice`). The CPU `-ub 1` run has 1787 at rank 2 there, and its top-1 logit
+  is 2.05 lower than `-ub 512`'s. This step (right after `<|im_start|>`) is unstable in every
+  oracle schedule.
+- Prompt argmax: Vulkan never flips. The `-ub 1` run flips one prompt position (S3 pos 5, CPU
+  margin 0.122): the oracle against itself fails the "prompt argmax equal at every position" part
+  of the S-set rule that our engine meets.
+- Determinism: a second Vulkan pass of all five prompts gave byte-identical `tokens.json`,
+  `logits_top5.json` and `result_output.bin`.
+- The patched dump tool with `--device none` reproduces `s5-oracle-cpu-g32` byte for byte
+  (`tokens.json`, `logits_top5.json`, `result_output.bin`), so the CPU path is unchanged.
+- Cost per Vulkan run: 2:09-3:15 wall (load 1.5-3 min from the NVMe), decode about 2 tok/s,
+  peak RSS 13.4-14.0 GB (file-mapped model pages) inside the 14 GiB stage cap. VRAM (sysfs,
+  all processes, 0.5 s sampler): 7.43-7.45 GB total in five runs (desktop and idle servers
+  1.32 GB, so about 6.1 GB for llama.cpp, 1.0 GB of it the compute buffer), 8.42 GB in the
+  first run (S5 a; no other GPU stage in its window; the extra 1 GB is not explained). All are
+  within the 14.5 GB device limit. The sampler starts before the GPU lock is taken. The
+  windows of S4 a and S1/S2/S4 b also covered other lanes' engine jobs queued ahead of ours
+  (`rocm-stage-q2-*`, `rocm-stage-s4-*` in the user journal), so their peaks (13.9-14.98 GB) are
+  not llama.cpp's.
+
 ## Regenerate
 
 Paths: `M` = split 1 of the Q8_0 GGUF, `D=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps`
@@ -105,4 +149,15 @@ The scripts used are in `$D/sset-prompts/` (`run-oracle.sh`, `run-oracle-ub1.sh`
    $C $R $D/s1-q4x-frq8 --act-q8 --free --self-drift $SD -q
    $C $R $D/s1-q4x-frdef --free -q
    $C $R $D/s1-oracle-cpu-ub1 --act-q8 --rechunk -q --json self.json   # trimmed to l_last/logits -> $SD
+   ```
+6. CPU vs Vulkan (P1): `$D/sset-prompts/run-oracle-vulkan.sh a s1 s2 s3 s4 s5` (each run through
+   `STAGE_MEM=14G gpu-test-mem.sh ... /usr/bin/ionice -c 3 qwen4exp_dump ... --filter 'result_output$'
+   --device Vulkan0 -ngl 99 -ncmoe 48 -t 6`), the same with `b` for the rerun, and
+   `run-oracle-vulkan.sh cpucheck s5` for the CPU check. Then rewrite the oracle-self section of
+   this report (the modes stay as they are):
+   ```
+   python3 tools/qwen4exp_parity.py --out report.json --update report.json \
+       --oracle-self sN:$D/sN-oracle-cpu-g32:$D/sN-oracle-cpu-ub1:cpu-ub1 ... \
+       --oracle-self sN:$D/sN-oracle-cpu-g32:$D/sN-oracle-vulkan-a:cpu-vulkan ... \
+       --oracle-self sN:$D/sN-oracle-vulkan-a:$D/sN-oracle-vulkan-b:vulkan-rerun ...
    ```
