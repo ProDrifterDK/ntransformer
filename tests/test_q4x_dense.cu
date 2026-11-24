@@ -217,6 +217,66 @@ void run_case_f32(int rows, int cols, int w_off, int x_off, const char* what) {
     }
 }
 
+// launch_dense_gemv2 with two BF16 matrices on one x (hc_mix down + inject as one launch): each
+// row must equal the single-matrix reference. Failure modes: CTAs of the second matrix offset by
+// one block (a row skipped or taken from W1), the last partial CTA of W1 (odd rows1) running W2's
+// rows, y2 written at y1's offsets, a read past either matrix (NaN guards), a write past y1 or y2
+// (canaries), and the two-launch fallback (rows >= 2048 or misaligned W2) differing.
+void run_pair(int rows1, int rows2, int cols, int w2_off, const char* what) {
+    std::vector<uint16_t> h1((size_t)rows1 * cols), h2((size_t)rows2 * cols);
+    std::vector<float> hx(cols);
+    for (auto& v : h1) v = to_bf16(rnd_value());
+    for (auto& v : h2) v = to_bf16(rnd_value());
+    for (auto& v : hx) v = rnd_value();
+    std::vector<uint16_t> b1(h1.size() + kGuard, kNanBf16), b2((size_t)w2_off + h2.size() + kGuard, kNanBf16);
+    std::memcpy(b1.data(), h1.data(), h1.size() * 2);
+    std::memcpy(b2.data() + w2_off, h2.data(), h2.size() * 2);
+    std::vector<float> xbuf((size_t)cols + kGuard, std::nanf(""));
+    std::memcpy(xbuf.data(), hx.data(), (size_t)cols * 4);
+    std::vector<uint32_t> y1((size_t)rows1 + kGuard, kCanary), y2((size_t)rows2 + kGuard, kCanary);
+    void *d1 = nullptr, *d2 = nullptr, *dx = nullptr, *dy1 = nullptr, *dy2 = nullptr;
+    check(cudaMalloc(&d1, b1.size() * 2), "malloc w1");
+    check(cudaMalloc(&d2, b2.size() * 2), "malloc w2");
+    check(cudaMalloc(&dx, xbuf.size() * 4), "malloc x");
+    check(cudaMalloc(&dy1, y1.size() * 4), "malloc y1");
+    check(cudaMalloc(&dy2, y2.size() * 4), "malloc y2");
+    check(cudaMemcpy(d1, b1.data(), b1.size() * 2, cudaMemcpyHostToDevice), "H2D w1");
+    check(cudaMemcpy(d2, b2.data(), b2.size() * 2, cudaMemcpyHostToDevice), "H2D w2");
+    check(cudaMemcpy(dx, xbuf.data(), xbuf.size() * 4, cudaMemcpyHostToDevice), "H2D x");
+    check(cudaMemcpy(dy1, y1.data(), y1.size() * 4, cudaMemcpyHostToDevice), "H2D y1");
+    check(cudaMemcpy(dy2, y2.data(), y2.size() * 4, cudaMemcpyHostToDevice), "H2D y2");
+    launch_dense_gemv2(DenseW{d1, nt::GGMLType::BF16}, static_cast<float*>(dy1), rows1,
+                       DenseW{static_cast<uint16_t*>(d2) + w2_off, nt::GGMLType::BF16}, static_cast<float*>(dy2), rows2,
+                       static_cast<float*>(dx), cols, nullptr, nullptr);
+    check(cudaGetLastError(), "launch");
+    check(cudaDeviceSynchronize(), "sync");
+    check(cudaMemcpy(y1.data(), dy1, y1.size() * 4, cudaMemcpyDeviceToHost), "D2H y1");
+    check(cudaMemcpy(y2.data(), dy2, y2.size() * 4, cudaMemcpyDeviceToHost), "D2H y2");
+    for (void* p : {d1, d2, dx, dy1, dy2}) (void)cudaFree(p);
+    int bad1 = 0, bad2 = 0, canary_bad = 0;
+    for (int r = 0; r < rows1; ++r) {
+        const float want = ref_row(&h1[(size_t)r * cols], hx.data(), cols);
+        uint32_t wb;
+        std::memcpy(&wb, &want, 4);
+        bad1 += wb != y1[r];
+    }
+    for (int r = 0; r < rows2; ++r) {
+        const float want = ref_row(&h2[(size_t)r * cols], hx.data(), cols);
+        uint32_t wb;
+        std::memcpy(&wb, &want, 4);
+        bad2 += wb != y2[r];
+    }
+    for (int i = 0; i < kGuard; ++i) canary_bad += (y1[(size_t)rows1 + i] != kCanary) + (y2[(size_t)rows2 + i] != kCanary);
+    ++g_checks;
+    if (bad1 || bad2 || canary_bad) {
+        ++g_failures;
+        std::printf("FAIL pair %s rows=%d+%d cols=%d w2_off=%d: %d / %d rows differ, %d canaries overwritten\n", what, rows1,
+                    rows2, cols, w2_off, bad1, bad2, canary_bad);
+    } else {
+        std::printf("ok   pair %s rows=%d+%d cols=%d w2_off=%d\n", what, rows1, rows2, cols, w2_off);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -246,6 +306,12 @@ int main() {
         run_case(9, 1024, 0, 1, "fallback x+4B");
         run_case(2050, 96, 2, 0, "fallback many-row shape");
         run_case(320, 10240, 3, 0, "fallback hc down");
+        // two matrices on one x (launch_dense_gemv2)
+        run_pair(3, 2, 96, 0, "tiny, rows1 odd");
+        run_pair(321, 4, 10240, 0, "hc down + inject, rows1 odd");
+        run_pair(320, 4, 10240, 0, "hc down 320 + inject 4 x 10240");
+        run_pair(2048, 4, 64, 0, "fallback: rows1 >= 2048");
+        run_pair(320, 4, 1024, 1, "fallback: W2 misaligned");
         // f32 (K3)
         run_case_f32(1, 4, 0, 0, "tiny");
         run_case_f32(3, 1028, 0, 0, "partial lane tail, two-row block");

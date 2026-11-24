@@ -659,6 +659,13 @@ struct Engine::Impl {
     float* h_emb = nullptr;
     int32_t* h_pos4 = nullptr;
     int32_t* h_small = nullptr;
+    // Router readback without a stream sync (k_router_topk's mailbox, q4x_moe.h): host-mapped
+    // memory the kernel writes the ids (and, with a CPU lane, m2) into before it bumps mail.host[0]
+    // to the launch's sequence number. router_seq counts the router launches the host expects.
+    RouterMailbox mail;                 // device addresses, as the kernel takes them
+    volatile int32_t* mail_h = nullptr;   // host address of mail.host
+    const float* mail_xh = nullptr;       // host address of mail.host_x
+    uint64_t router_seq = 0;
 
     int n_past = 0;
     int n_used = 10;
@@ -754,6 +761,28 @@ struct Engine::Impl {
         host_allocs.push_back(p);
         pinned_bytes += bytes;
         std::memset(p, 0, bytes);
+        return static_cast<T*>(p);
+    }
+    // Host memory the device writes directly (coherent on amdgpu, so a device store with a
+    // system-scope fence reaches the host without a copy). Returns the host pointer; *dev gets the
+    // device's address of it.
+    template <typename T>
+    T* halloc_mapped(size_t n, T** dev) {
+        void* p = nullptr;
+        void* d = nullptr;
+        const size_t bytes = std::max<size_t>(n * sizeof(T), 64);
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+        ck(hipHostMalloc(&p, bytes, hipHostMallocMapped | hipHostMallocCoherent), "hipHostMalloc (mapped)");
+        host_allocs.push_back(p);
+        ck(hipHostGetDevicePointer(&d, p, 0), "hipHostGetDevicePointer");
+#else
+        ck(cudaHostAlloc(&p, bytes, cudaHostAllocMapped), "cudaHostAlloc (mapped)");
+        host_allocs.push_back(p);
+        ck(cudaHostGetDevicePointer(&d, p, 0), "cudaHostGetDevicePointer");
+#endif
+        pinned_bytes += bytes;
+        std::memset(p, 0, bytes);
+        *dev = static_cast<T*>(d);
         return static_cast<T*>(p);
     }
 
@@ -1175,6 +1204,12 @@ struct Engine::Impl {
         h_pos4 = halloc<int32_t>(4);
         h_small = halloc<int32_t>(4);
         h_probs.resize(cfg.n_expert);
+        {
+            int32_t* dev = nullptr;
+            mail_h = halloc_mapped<int32_t>((size_t)kRouterMailIds + kMaxExpertUsed, &dev);
+            mail.host = dev;
+            mail.counter = dalloc<int32_t>(1);
+        }
 
         // ---- PLE store and hash ----
         {
@@ -1421,6 +1456,13 @@ struct Engine::Impl {
         cpux = std::make_unique<moe::CpuExperts>(*pool, cfg.hidden, xs.ff);
         h_x = halloc<float>(cfg.hidden);
         h_y = halloc<float>((size_t)n_used * cfg.hidden);
+        {   // the router publishes m2 with the ids, so the CPU lane needs no copy of its own
+            float* dev = nullptr;
+            mail_xh = halloc_mapped<float>(cfg.hidden, &dev);
+            mail.x = m2;
+            mail.host_x = dev;
+            mail.nx = cfg.hidden;
+        }
         if (opt.verbose) {
             std::string sh;
             for (int p = 0; p < platform::kExpertPairs; ++p) {
@@ -1457,6 +1499,32 @@ struct Engine::Impl {
     // before (K2 on aq/ad in Q4X_ACT_Q8, else the ds41 projection), so Q8_0 bits are unchanged.
     void gemv(const DenseW& W, const float* x, float* out, int rows, int cols) {
         launch_dense_gemv(W, x, out, rows, cols, &actx, s);
+    }
+    // GEMVs of one x (cols floats). The activation form is prepared once per run of matrices whose
+    // forms are equal (dense_prepare_shared), so each reads the bits its own gemv() would prepare,
+    // with one quantize launch instead of one per matrix. `ready` (optional): x is already prepared
+    // for that type in rq / rf.
+    struct GemvTo {
+        const DenseW& W;
+        float* y;
+        int rows;
+    };
+    void gemv_same_x(const float* x, int cols, std::initializer_list<GemvTo> outs, const GGMLType* ready = nullptr,
+                     void* rq = nullptr, float* rf = nullptr) {
+        bool have = ready != nullptr;
+        GGMLType cur = have ? *ready : GGMLType::Q8_0;
+        void* xq = have ? rq : actx.xq;
+        float* xf = have ? rf : actx.xf;
+        for (const GemvTo& o : outs) {
+            if (!have || !dense_prepare_shared(cur, o.W.type, &actx)) {
+                xq = actx.xq;
+                xf = actx.xf;
+                launch_dense_prepare(o.W.type, x, cols, &actx, xq, xf, s);
+                cur = o.W.type;
+                have = true;
+            }
+            launch_dense_gemv_prepared(o.W, x, xq, xf, o.y, o.rows, cols, &actx, s);
+        }
     }
 
     // ---- dense-segment graphs (Q3b, DESIGN-v2b 4.2) -----------------------------------------
@@ -1522,10 +1590,8 @@ struct Engine::Impl {
     void gdn_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        gemv(w.qkv, m, qkv, kGdnConvDim, H);
-        gemv(w.zgate, m, z, kGdnValueDim, H);
-        gemv(w.beta, m, beta, kGdnVHeads, H);
-        gemv(w.alpha, m, alpha, kGdnVHeads, H);
+        gemv_same_x(m, H, {{w.qkv, qkv, kGdnConvDim}, {w.zgate, z, kGdnValueDim}, {w.beta, beta, kGdnVHeads},
+                           {w.alpha, alpha, kGdnVHeads}});
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
             DF("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
@@ -1586,9 +1652,7 @@ struct Engine::Impl {
         const LayerW& w = L[l];
         const int H = cfg.hidden, D_ = cfg.head_dim_k;
         const int nq = cfg.n_head * D_, nkv = cfg.n_head_kv * D_;
-        gemv(w.wq, m, qf, 2 * nq, H);
-        gemv(w.wk, m, kr, nkv, H);
-        gemv(w.wv, m, vr, nkv, H);
+        gemv_same_x(m, H, {{w.wq, qf, 2 * nq}, {w.wk, kr, nkv}, {w.wv, vr, nkv}});
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
             DF("Qcur_full", l, 0, {2 * nq, 1, 1, 1}, 1, qf);   // raw Wq output: q | gate per head
@@ -1669,23 +1733,80 @@ struct Engine::Impl {
         if (act.enabled && (w.router_bf16 || w.sh_gate_inp_bf16)) launch_round_bf16(m2, m_bf16, H, s);
         if (act.enabled && w.router_bf16) m2r = m_bf16;
         launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
-        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
+        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s, &mail);
+    }
+
+    // Shared expert with its sigmoid gate. It needs only m2 and takes no per-step host value, so
+    // it closes the dense segment right after the router: the GPU runs it while the host reads
+    // the routing back and sets the experts up. Its scratch (actx's xq / qs / d) is reused by the
+    // routed experts' h only after it in stream order, as before. The routed experts' x is prepared
+    // here too (fixed arguments); when its form equals the shared gate's / up's, they read it.
+    void moe_shared(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden, ffs = cfg.n_ff_shexp;
+        const GGMLType gu = w.gu_type;
+        if (gu == GGMLType::Q8_0) {
+            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
+            gemv_same_x(m2, H, {{w.sh_gate, sg, ffs}, {w.sh_up, su, ffs}});
+        } else {
+            launch_dense_prepare(gu, m2, H, &actx, xqx, xfx, s);
+            gemv_same_x(m2, H, {{w.sh_gate, sg, ffs}, {w.sh_up, su, ffs}}, &gu, xqx, xfx);
+        }
+        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
+        gemv(w.sh_down, sh_h, sh, H, ffs);
+        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
+    }
+
+    // Waits for router launch number router_seq to publish its mailbox: spins on the host-mapped
+    // sequence word, and after 5 ms falls back to a stream sync (all earlier work done), after which
+    // the word must hold the value or the launch count and the host count disagree.
+    void wait_router_mail() {
+        const int32_t want = (int32_t)(uint32_t)router_seq;
+        const auto t0 = Clock::now();
+        for (int i = 0; __atomic_load_n(mail_h, __ATOMIC_ACQUIRE) != want; ++i) {
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+            if ((i & 1023) == 1023 && secs_since(t0) > 5e-3) {
+                ck(cudaStreamSynchronize(s), "router sync (mailbox fallback)");
+                const int32_t got = __atomic_load_n(mail_h, __ATOMIC_ACQUIRE);
+                if (got != want)
+                    throw std::runtime_error("qwen4exp: router mailbox holds launch " + std::to_string(got) +
+                                             ", expected " + std::to_string(want));
+                break;
+            }
+        }
     }
 
     // The MoE section after moe_router: readback, lanes, experts, ordered sum (direct launches).
     void moe_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
-        if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
-        if (trace || dumping)
-            ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
-        if (dumping)
-            ck(cudaMemcpyAsync(h_probs.data(), probs, cfg.n_expert * sizeof(float), cudaMemcpyDeviceToHost, s),
-               "probs D2H");
+        ++router_seq;   // this layer's router launch (direct or inside a replayed segment)
+        // Readback: the router's mailbox (ids, and m2 when the engine has a CPU lane) without a
+        // stream sync, so the shared expert queued behind the router keeps the GPU busy meanwhile.
+        // Dumps and the trace also need the weights / probs: they copy and sync as before.
+        const bool slow = trace || dumping || (lanes && !mail_xh);
+        if (slow) {
+            ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+            if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
+            if (trace || dumping)
+                ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
+            if (dumping)
+                ck(cudaMemcpyAsync(h_probs.data(), probs, cfg.n_expert * sizeof(float), cudaMemcpyDeviceToHost, s),
+                   "probs D2H");
+        }
         const auto t_io = Clock::now();
-        ck(cudaStreamSynchronize(s), "router sync");
+        if (slow) {
+            ck(cudaStreamSynchronize(s), "router sync");
+            if (__atomic_load_n(mail_h, __ATOMIC_ACQUIRE) != (int32_t)(uint32_t)router_seq)
+                throw std::runtime_error("qwen4exp: router mailbox out of step with the host's launch count");
+        } else {
+            wait_router_mail();
+            for (int k = 0; k < n_used; ++k) h_ids[k] = mail_h[kRouterMailIds + k];
+            if (lanes) std::memcpy(h_x, mail_xh, (size_t)H * sizeof(float));
+        }
         const auto t_route = Clock::now();
         router_sync_s += secs_since(t_io);
         for (int k = 0; k < n_used; ++k) {
@@ -1788,12 +1909,7 @@ struct Engine::Impl {
         } else {
             ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
         }
-        const Q8Act ax{aqx, adx};
-        if (q8x) {
-            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
-        } else {
-            launch_dense_prepare(w.gu_type, m2, H, &actx, xqx, xfx, s);
-        }
+        const Q8Act ax{aqx, adx};   // x for gate/up: prepared after the router (moe_shared)
         // Non-Q8_0 experts in parity mode (Q4X_ACT_Q8: q8_K / q8_0 activations, which S4's q8_1
         // kernels cannot take): per slot, gate and up on the prepared x, SiLU-GLU, then h prepared
         // for the down type at slot k's offset, so slots are independent and land in their own rows.
@@ -1822,6 +1938,10 @@ struct Engine::Impl {
             moe::ExpertActs xa;
             xa.q8_1 = xqx;
             moe::expert_gate_up(xkl, gd + g0, cnt, 1, xa, 1, eh, n_used, dims, s);
+            if (moe::expert_down_f32h_supported(xkl, dims)) {   // h quantized inside down: same bytes
+                moe::expert_down_f32h(xkl, gd + g0, cnt, 1, eh, n_used, yd, dims, s);
+                return;
+            }
             quant::quantize_q8_1(eh + (size_t)k_lo * ff, xqh + dense_xq_bytes((size_t)k_lo * ff), ff,
                                  k_hi - k_lo + 1, s);
             moe::ExpertActs ha;
@@ -1893,16 +2013,7 @@ struct Engine::Impl {
         };
         host_gap_s += secs_since(t_route) - drain_s;
         launch_runs(resident, hit_launches);
-
-        // Shared expert with its sigmoid gate: it needs only m2, so it runs while the RAM-tier
-        // H2Ds and the NVMe misses are in flight. Its Q8 activation scratch (aq/ad) is reused by
-        // the later experts' h only after it in stream order.
-        const int ffs = cfg.n_ff_shexp;
-        gemv(w.sh_gate, m2, sg, ffs, H);
-        gemv(w.sh_up, m2, su, ffs, H);
-        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
-        gemv(w.sh_down, sh_h, sh, H, ffs);
-        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
+        // (The shared expert ran right after the router: moe_shared.)
 
         for (int k = 0; k < n_used; ++k)
             if (queued[k]) ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
@@ -1935,7 +2046,7 @@ struct Engine::Impl {
         }
         expert_wait_s += secs_since(t_wait);
         st.io_wait_seconds += secs_since(t_io);
-        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
+        // The ordered sum (K6) runs in moe_tail: alone, or folded into the next mixer's K9.
         host_gap_s += secs_since(t_done);
         streamer->end_layer(s);
 
@@ -1955,8 +2066,25 @@ struct Engine::Impl {
 
     // After the ordered sum: the shared expert's gated add and the layer's dumps, then the
     // residual combine. No per-step host values: the start of the next dense segment.
-    void moe_tail(int l) {
+    // next_mix (optional, not when dumping): the hc_mix that follows the combine (the next layer's
+    // attention mixer or the head's); then the ordered sum, the gated add and the combine are folded
+    // into its K9 (launch_hc_combine_mix, the same bits) and the mixer's outputs land in mix_out /
+    // inj_out. moe and ffn_out are then not stored.
+    void moe_tail(int l, const HcMixWeights* next_mix = nullptr, float* mix_out = nullptr, float* inj_out = nullptr) {
         const int H = cfg.hidden;
+        if (next_mix && !dumping) {
+            HcCombineIn in;
+            in.moe_w = ew;
+            in.moe_yd = yd;
+            in.n_used = n_used;
+            in.sh = sh;
+            in.sh_gate = gl;
+            in.inject = inj2;
+            ckb(launch_hc_combine_mix(X, in, *next_mix, hd, hcs, mix_out, inj_out, s, &actx),
+                "launch_hc_combine_mix (ffn)");
+            return;
+        }
+        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {
@@ -2042,13 +2170,21 @@ struct Engine::Impl {
 
         // The mixer's residual combine, the FFN's hc_mix and the router: the end of a dense segment.
         auto ffn_head = [&](int l) {
-            DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
-            launch_hc_combine(X, y, inj, H, hc, 1, s);
-            DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
-            ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            if (dumping) {
+                DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
+                launch_hc_combine(X, y, inj, H, hc, 1, s);
+                DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
+                ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            } else {   // the combine folded into the mixer's K9: the same bits, one launch fewer
+                HcCombineIn in;
+                in.b = y;
+                in.inject = inj;
+                ckb(launch_hc_combine_mix(X, in, L[l].hc_ffn, hd, hcs, m2, inj2, s, &actx), "launch_hc_combine_mix");
+            }
             D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
             moe_router(l);
+            moe_shared(l);
         };
         // Dense segments (seg_begin): 2 l = the previous layer's MoE tail (layer 0: the embedding),
         // PLE, hc_mix and the mixer (GDN: all of it and the FFN head; attention: up to its
@@ -2061,6 +2197,8 @@ struct Engine::Impl {
                     if (tok_type != GGMLType::Q8_0) launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
                     launch_hc_init(X, emb, H, hc, 1, s);
                     D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
+                } else if (!w.ple && !dumping) {   // the tail's combine folded into this mixer's K9
+                    moe_tail(l - 1, &w.hc_attn, m, inj);
                 } else {
                     moe_tail(l - 1);
                 }
@@ -2073,7 +2211,8 @@ struct Engine::Impl {
                         D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
                     }
                 }
-                ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
+                if (l == 0 || w.ple || dumping)
+                    ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
                 D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
                 DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
                 if (w.recr) {
@@ -2095,8 +2234,12 @@ struct Engine::Impl {
             moe_layer(l);
         }
         if (seg_begin(2 * cfg.n_layers, 1)) {
-            moe_tail(cfg.n_layers - 1);
-            ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            if (dumping) {
+                moe_tail(cfg.n_layers - 1);
+                ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            } else {
+                moe_tail(cfg.n_layers - 1, &head_mix, result_norm, nullptr);
+            }
             D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
             gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);

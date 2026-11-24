@@ -59,6 +59,28 @@ bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n
                    const HcMixScratch& scratch, float* mixed, float* inject_out,
                    cudaStream_t stream, const ActQ8Ctx* act = nullptr);
 
+// The block output a combine adds (one token), and the inject weights it uses.
+//   b set:        out[i] = b[i] (a mixer's output)
+//   moe_yd set:   out[i] = sum_k moe_w[k] * moe_yd[k][i] in k order (K6 launch_expert_weighted_sum)
+//   sh set:       out[i] += sh[i] * sigmoid(sh_gate[0]) (launch_shared_gate_add), the MoE section's
+// Each with its launcher's expression, so out[i] has the separate launches' bits; out is not stored.
+struct HcCombineIn {
+    const float* b = nullptr;
+    const float* moe_w = nullptr;
+    const float* moe_yd = nullptr;
+    int n_used = 0;
+    const float* sh = nullptr;
+    const float* sh_gate = nullptr;
+    const float* inject = nullptr;   // [hc]
+};
+
+// One token: K11 combine of the block output into X, then launch_hc_mix on the new X, with the
+// combine (and the block output's own small launches) folded into K9: the same bits as
+// launch_hc_combine + launch_hc_mix, fewer launches.
+bool launch_hc_combine_mix(float* X, const HcCombineIn& in, const HcMixWeights& w, const HcDims& d,
+                           const HcMixScratch& scratch, float* mixed, float* inject_out, cudaStream_t stream,
+                           const ActQ8Ctx* act = nullptr);
+
 // K9: xn[t][s*n + i] = rms(X[t][s][:])[i] * norm[s*n + i].
 void launch_hc_rmsnorm(const float* X, const float* norm, float* xn, int n_embd, int hc,
                        int n_tokens, float eps, cudaStream_t stream);

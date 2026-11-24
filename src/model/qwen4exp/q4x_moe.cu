@@ -119,19 +119,17 @@ constexpr int kNoIndex = 0x7fffffff;
 
 __global__ void __launch_bounds__(kThreads)
 k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict__ ids,
-              float* __restrict__ weights, float* __restrict__ probs_out) {
+              float* __restrict__ weights, float* __restrict__ probs_out, RouterMailbox mail) {
     Q4X_NO_CONTRACT
     __shared__ float  s_p[kRouterMaxExperts];
-    __shared__ unsigned char s_taken[kRouterMaxExperts];
     __shared__ double s_red[kWarps];
     __shared__ float  s_redf[kWarps];
-    __shared__ Cand   s_cand[kWarps];
     __shared__ float  s_selw[kMaxExpertUsed];
     __shared__ int    s_seli[kMaxExpertUsed];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = p.n_expert;
 
-    for (int e = tid; e < n; e += kThreads) { s_p[e] = in[e]; s_taken[e] = 0; }
+    for (int e = tid; e < n; e += kThreads) s_p[e] = in[e];
     __syncthreads();
 
     if (!p.input_is_probs) {
@@ -164,29 +162,32 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     if (probs_out)
         for (int e = tid; e < n; e += kThreads) probs_out[e] = s_p[e];
 
-    // ggml_argsort_top_k (descending), k rounds of a block-wide argmax.
+    // ggml_argsort_top_k (descending): n_used rounds of an argmax over the entries not taken yet.
+    // `better` is a strict total order on the non-NaN entries (larger p, then lower index) and never
+    // prefers a NaN, so each round's winner is unique whatever the reduction tree: one warp holding
+    // every entry in registers (lane l: entries l + 32 j) gives the rounds of the block-wide version
+    // without its 2 n_used barriers.
+    if (warp != 0) return;   // no barrier below
+    constexpr int kPerLane = kRouterMaxExperts / 32;
+    float v[kPerLane];
+#pragma unroll
+    for (int j = 0; j < kPerLane; ++j) v[j] = lane + 32 * j < n ? s_p[lane + 32 * j] : 0.0f;
+    uint32_t taken = 0;
+    int sel_i = -1;      // lane k < n_used: round k's winner
+    float sel_w = 0.0f;
     for (int k = 0; k < p.n_used; ++k) {
         Cand c{-INFINITY, kNoIndex};
-        for (int e = tid; e < n; e += kThreads)
-            if (!s_taken[e] && better(s_p[e], e, c)) { c.v = s_p[e]; c.i = e; }
-        c = warp_best(c);
-        if (lane == 0) s_cand[warp] = c;
-        __syncthreads();
-        if (tid == 0) {
-            Cand b = s_cand[0];
-            for (int w = 1; w < kWarps; ++w)
-                if (better(s_cand[w].v, s_cand[w].i, b)) b = s_cand[w];
-            if (b.i == kNoIndex) {             // only NaN left
-                s_seli[k] = -1;
-                s_selw[k] = 0.0f;
-            } else {
-                s_taken[b.i] = 1;
-                s_seli[k] = b.i;
-                s_selw[k] = s_p[b.i];
-            }
+#pragma unroll
+        for (int j = 0; j < kPerLane; ++j) {
+            const int e = lane + 32 * j;
+            if (e < n && !((taken >> j) & 1u) && better(v[j], e, c)) { c.v = v[j]; c.i = e; }
         }
-        __syncthreads();
+        c = warp_best(c);
+        if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
+        if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = c.v; }   // only NaN left: -1 / 0
     }
+    if (lane < p.n_used) { s_seli[lane] = sel_i; s_selw[lane] = sel_w; }
+    __syncwarp();
 
     if (tid == 0) {
         // ggml_sum_rows (double accumulate, float result), ggml_clamp, ggml_div.
@@ -200,6 +201,19 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
             if (scaled) w = gemv::mul_rn(w, p.w_scale);
             ids[k] = s_seli[k];
             weights[k] = w;
+            if (mail.host) mail.host[kRouterMailIds + k] = s_seli[k];
+        }
+    }
+    if (mail.host) {
+        // Only this wave writes host memory (the ids above from lane 0, x here), so one system-scope
+        // release fence (one per wave executing it, each a cache writeback) orders all of it before
+        // the sequence store.
+        if (mail.x)
+            for (int i = lane; i < mail.nx; i += 32) mail.host_x[i] = mail.x[i];
+        __threadfence_system();
+        if (lane == 0) {
+            const int32_t seq = atomicAdd(mail.counter, 1) + 1;
+            *reinterpret_cast<volatile int32_t*>(mail.host) = seq;
         }
     }
 }
@@ -458,11 +472,17 @@ void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int co
 }
 
 void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids,
-                        float* weights, float* probs, cudaStream_t stream) {
+                        float* weights, float* probs, cudaStream_t stream, const RouterMailbox* mail) {
     require(p.n_expert >= 1 && p.n_expert <= kRouterMaxExperts, "router: n_expert in [1, 1024]");
     require(p.n_used >= 1 && p.n_used <= kMaxExpertUsed && p.n_used <= p.n_expert,
             "router: n_used in [1, min(16, n_expert)]");
-    k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs);
+    RouterMailbox m;
+    if (mail && mail->host) {
+        require(mail->counter != nullptr, "router: mailbox needs its device counter");
+        require(!mail->x || (mail->host_x && mail->nx > 0), "router: mailbox x needs host_x and nx");
+        m = *mail;
+    }
+    k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs, m);
 }
 
 void launch_expert_gate_up(const uint8_t* const* tab, int n_used, int first, int count,
