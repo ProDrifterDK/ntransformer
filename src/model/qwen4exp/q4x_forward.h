@@ -31,8 +31,16 @@
 //                    VRAM experts, then the session's routing counts, then the loaded profile);
 //                    default the Q4X_PROFILE default path above; none = not written
 //   Q4X_READERS      reader threads (default 6)
-//   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
-//                    request per expert matrix); smaller requests raise the NVMe queue depth
+//   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4; smaller requests raise
+//                    the NVMe queue depth. 0 = adaptive (Q10): a demand miss submitted while
+//                    fewer reads than readers are in flight is split over the idle readers
+//                    (pieces >= 128 KiB). Unset: one request per expert matrix (Q10 measured
+//                    adaptive below its 5 % bar, docs/benchmarks/9070xt-2026-11-24-q10)
+//   Q4X_PREFETCH     1: next-layer prefetch (Q10, q4x_prefetch.h): layer l+1's router on layer
+//                    l's FFN input picks the experts read into the RAM arena during layer l; the
+//                    prediction precision is in the stats line. Same bits either way (I7).
+//                    Default 0 (below Q10's 5 % bar, see the README above); with 1 it runs only
+//                    when the plan has an SSD tier
 //   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
 //                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed,
 //                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched,
@@ -128,7 +136,7 @@ struct EngineOptions {
     // Placement from plan_engine(); the engine plans itself when plan.ok is false.
     moe::Plan plan;
     platform::HwProbe hw;              // the probe the plan used (H2D, CPU rates, workers)
-    int    read_chunk_kb = 0;          // Q4X_READ_CHUNK_KB (0 = one request per expert matrix)
+    int    read_chunk_kb = -1;         // Q4X_READ_CHUNK_KB (-1 unset: one request per matrix; 0 adaptive)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
@@ -179,6 +187,11 @@ struct EngineStats {
     // rounds, swaps, and swapped-in experts read from the file (commit blocks on those reads).
     double   swap_seconds = 0;
     uint64_t swap_rounds = 0, swaps = 0, swap_reads = 0;
+    // Next-layer prefetch (Q10): predictions expected / taken in time, predicted ids scored and
+    // routed, the same for the ids outside VRAM when taken; store prefetch reads issued, skipped
+    // (already in a tier), dropped (no free slot); demand batches that found a prefetch in flight.
+    uint64_t pf_layers = 0, pf_taken = 0, pf_ids = 0, pf_hits = 0, pf_miss_ids = 0, pf_miss_hits = 0;
+    uint64_t pf_issued = 0, pf_skipped = 0, pf_dropped = 0, pf_demand_waits = 0;
     uint64_t vram_hits = 0, ram_hits = 0, nvme_misses = 0;
     uint64_t read_bytes = 0, h2d_bytes = 0;
     double   reader_busy_seconds = 0;

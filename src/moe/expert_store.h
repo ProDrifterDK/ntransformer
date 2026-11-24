@@ -138,6 +138,10 @@ struct ExpertStoreConfig {
     // otherwise the span is split into requests of at most read_chunk bytes (a multiple of
     // io_align), so the reader pool keeps more reads of one layer in flight.
     size_t read_chunk = 0;
+    // Adaptive chunking (row Q10), only with read_chunk == 0: when a demand expert is submitted
+    // while the store has fewer reads in flight than reader threads, each part is split into
+    // about idle / parts requests of at least chunk_min bytes. 0 = off.
+    size_t chunk_min = 0;
     // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
     // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
     bool part_h2d = true;

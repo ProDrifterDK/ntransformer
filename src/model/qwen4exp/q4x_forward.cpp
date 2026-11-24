@@ -20,6 +20,7 @@
 #include "q4x_moe.h"
 #include "q4x_ple.h"
 #include "q4x_ple_store.h"
+#include "q4x_prefetch.h"
 #include "q4x_qsa.h"
 #include "model/loader.h"
 #include "core/cpu_pool.h"
@@ -420,9 +421,9 @@ void EngineOptions::from_env() {
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
     read_chunk_kb = env_int("Q4X_READ_CHUNK_KB", read_chunk_kb, 0, 1 << 20);
-    if (read_chunk_kb % 4) {
+    if (read_chunk_kb > 0 && read_chunk_kb % 4) {
         fprintf(stderr, "qwen4exp: ignoring Q4X_READ_CHUNK_KB=%d (not a multiple of 4)\n", read_chunk_kb);
-        read_chunk_kb = 0;
+        read_chunk_kb = -1;
     }
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
@@ -440,6 +441,15 @@ namespace {
 // Decode scratch, the router/shared-gate F32 widening and runtime allocations on top of the KV,
 // QSA and GDN states (the engine prints the planned and the allocated sizes at load).
 constexpr uint64_t kScratchBytes = 256ull << 20;
+// Q4X_READ_CHUNK_KB=0 (adaptive, Q10): smallest piece a demand read is split into.
+constexpr size_t kAdaptiveChunkMin = size_t(128) << 10;
+
+// Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
+// row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
+bool prefetch_enabled(const moe::Plan& p) {
+    const char* v = std::getenv("Q4X_PREFETCH");
+    return p.prefetch && p.ssd_bytes > 0 && v && std::strcmp(v, "1") == 0;
+}
 
 // Appends a reason to a plan (the planner's fixed array; dropped when full).
 void plan_reason(moe::Plan* p, const std::string& s) {
@@ -545,7 +555,11 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     else if (opt->profile_out.empty()) opt->profile_out = default_profile_path(ld);
     plan_reason(&p, opt->profile_out.empty() ? std::string("learned profile not written (Q4X_PROFILE_OUT=none)")
                                              : "learned profile written on exit to " + opt->profile_out);
-    if (p.prefetch) plan_reason(&p, "next-layer prefetch is planned but not wired yet (Q10)");
+    // Q10 measured prefetch below its 5 % bar: the planner's SSD-tier default stays, the engine runs
+    // it only with Q4X_PREFETCH=1 (prefetch_enabled).
+    if (p.ssd_bytes > 0)
+        plan_reason(&p, prefetch_enabled(p) ? "next-layer prefetch on (Q4X_PREFETCH=1)"
+                                            : "next-layer prefetch off (Q4X_PREFETCH=1 turns it on; Q10 measured it below 5 %)");
     opt->device_reserve_gb = reserve;
     opt->plan = p;
     opt->hw = hp;
@@ -670,6 +684,17 @@ struct Engine::Impl {
     RouterMailbox mail;                   // device addresses, as the kernel takes them
     volatile int32_t* mail_h = nullptr;   // host address of mail.host
     uint64_t router_seq = 0;
+    // Next-layer prefetch (Q10, q4x_prefetch.h): layer l+1's router on layer l's m2, launched
+    // right after layer l's router (scores, no softmax), its ids in their own mailbox.
+    bool prefetch_on = false;
+    RouterParams rp_pred;
+    float* rlog_p = nullptr;
+    int32_t* eids_p = nullptr;
+    float* ew_p = nullptr;
+    RouterMailbox pmail;
+    volatile int32_t* pmail_h = nullptr;
+    NextLayerPrefetch pf;
+    PrefetchStats pf_base;
 
     int n_past = 0;
     int n_used = 10;
@@ -1217,6 +1242,19 @@ struct Engine::Impl {
             mail.host = dev;
             mail.counter = dalloc<int32_t>(1);
         }
+        prefetch_on = prefetch_enabled(opt.plan) && NL > 1;
+        if (prefetch_on) {
+            rp_pred = rp;
+            rp_pred.input_is_probs = true;   // ranking only: the scores order the experts as p does
+            rlog_p = dalloc<float>(cfg.n_expert);
+            eids_p = dalloc<int32_t>(n_used);
+            ew_p = dalloc<float>(n_used);
+            int32_t* dev = nullptr;
+            pmail_h = halloc_mapped<int32_t>(kMaxExpertUsed, &dev);
+            pmail.host = dev;
+            pmail.counter = dalloc<int32_t>(1);
+            pf.init(pmail_h, n_used, cfg.n_expert);
+        }
 
         // ---- PLE store and hash ----
         {
@@ -1332,7 +1370,8 @@ struct Engine::Impl {
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
-            sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
+            sc.read_chunk = opt.read_chunk_kb > 0 ? round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align) : 0;
+            sc.chunk_min = opt.read_chunk_kb == 0 ? round_up(kAdaptiveChunkMin, sc.io_align) : 0;   // Q10 adaptive
             sc.part_h2d = opt.part_h2d;
             sc.swaps.every = opt.swap_every;
             sc.swaps.max = opt.swap_max;
@@ -1348,11 +1387,13 @@ struct Engine::Impl {
                         "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
                         "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
                         "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
-                        "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
+                        "%d readers, read chunk %zu KiB (0 = whole matrix), adaptive chunks >= %zu KiB (0 = off), "
+                        "next-layer prefetch %s\n",
                         moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
                         sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
                         pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
-                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024);
+                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024,
+                        sc.chunk_min / 1024, prefetch_on ? "on" : "off");
             }
             // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
             if (!opt.profile.empty()) {
@@ -1735,6 +1776,10 @@ struct Engine::Impl {
         if (act.enabled && w.router_bf16) m2r = m_bf16;
         launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
         launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s, &mail);
+        if (prefetch_on && l + 1 < cfg.n_layers) {   // Q10: the next layer's router on this m2
+            launch_f32_gemv(L[l + 1].router, m2r, rlog_p, cfg.n_expert, H, s);
+            launch_router_topk(rlog_p, rp_pred, eids_p, ew_p, nullptr, s, &pmail);
+        }
     }
 
     // Shared expert with its sigmoid gate. It needs only m2 and takes no per-step host value, so
@@ -1825,6 +1870,10 @@ struct Engine::Impl {
                 if (h_ids[j] == h_ids[k])   // the pipeline launches each slot once (top-k is distinct)
                     throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(h_ids[k]));
         }
+        // Q10: score the prediction made during layer l - 1; layer l + 1's is the next launch.
+        const bool predict = prefetch_on && l + 1 < cfg.n_layers;
+        if (prefetch_on) pf.score(l, h_ids);
+        if (predict) pf.expect(l + 1);
 
         // Lanes (DESIGN-v2b 4.2-4.4). VRAM hits run on the GPU. The misses (in the RAM arena or on the
         // SSD) are put in the stable order (window routing count desc, expert id asc; a decode window
@@ -1854,6 +1903,16 @@ struct Engine::Impl {
         // order (I4).
         const auto t_wait = Clock::now();
         streamer->begin_layer(l, h_ids, n_used, lanes ? on_cpu : nullptr);
+        // Q10: layer l + 1's prediction (launched right after this layer's router). Its reads are issued
+        // while the SSD has no demand read of this layer: here when every expert of the batch is
+        // already usable, else once the last one has landed (a prefetch read in flight is never
+        // preempted, so issuing it earlier delays this layer's own misses).
+        bool batch_io = false;
+        for (int k = 0; k < n_used; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            batch_io = batch_io || (r.cpu ? !r.host_ready : !r.uploaded);
+        }
+        if (predict && !batch_io) pf.poll(*streamer);
         double drain_s = 0;
         if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert usable before any compute
             const auto t0 = Clock::now();
@@ -2032,7 +2091,10 @@ struct Engine::Impl {
             const auto t0 = Clock::now();
             const int k = streamer->next_ready();
             ssd_wait_s += secs_since(t0);
-            if (k < 0) break;
+            if (k < 0) {
+                if (predict) pf.poll(*streamer);   // this layer's reads have all landed
+                break;
+            }
             if (streamer->ref(k).cpu) {
                 run_cpu(&k, 1);
                 continue;
@@ -2057,6 +2119,7 @@ struct Engine::Impl {
         // The ordered sum (K6) runs at the start of moe_tail (no per-step host values: captured).
         host_gap_s += secs_since(t_done);
         streamer->end_layer(s);
+        if (predict) pf.poll(*streamer);
 
         if (trace) {
             fprintf(trace, "%d\t%d\t", n_past, l);
@@ -2389,6 +2452,17 @@ EngineStats Engine::stats() const {
     e.swap_rounds = ss.swap_rounds - I.st_base.swap_rounds;
     e.swaps = ss.swaps - I.st_base.swaps;
     e.swap_reads = ss.swap_reads - I.st_base.swap_reads;
+    const PrefetchStats& ps = I.pf.stats();
+    e.pf_layers = ps.layers - I.pf_base.layers;
+    e.pf_taken = ps.taken - I.pf_base.taken;
+    e.pf_ids = ps.ids - I.pf_base.ids;
+    e.pf_hits = ps.hits - I.pf_base.hits;
+    e.pf_miss_ids = ps.miss_ids - I.pf_base.miss_ids;
+    e.pf_miss_hits = ps.miss_hits - I.pf_base.miss_hits;
+    e.pf_issued = ss.prefetch_issued - I.st_base.prefetch_issued;
+    e.pf_skipped = ss.prefetch_skipped - I.st_base.prefetch_skipped;
+    e.pf_dropped = ss.prefetch_dropped - I.st_base.prefetch_dropped;
+    e.pf_demand_waits = ss.demand_waits_on_prefetch - I.st_base.demand_waits_on_prefetch;
     e.read_bytes = rs.bytes - I.rd_base.bytes;
     e.reader_busy_seconds = rs.busy_seconds - I.rd_base.busy_seconds;
     e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
@@ -2409,6 +2483,7 @@ void Engine::mark_stats() {
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
+    I.pf_base = I.pf.stats();
 }
 
 std::string Engine::stats_line() const {
@@ -2450,9 +2525,20 @@ std::string Engine::stats_line() const {
              e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0, e.dense_issue_seconds / nt * 1e3,
              (double)e.graph_launches / nt, (unsigned long long)e.swaps, (unsigned long long)e.swap_rounds,
              (unsigned long long)e.swap_reads, e.swap_seconds / nt * 1e3);
-    char buf[2432];
+    // Q10's precision: share of the predicted ids routed at the predicted layer (all / outside VRAM).
+    char pfs[512] = "";
+    if (impl_->prefetch_on)
+        snprintf(pfs, sizeof pfs,
+                 "prefetch: %llu of %llu predictions in time, precision %.3f (outside VRAM %.3f of %llu ids), "
+                 "reads issued %llu, skipped %llu, dropped %llu, demand waits on a prefetch %llu | ",
+                 (unsigned long long)e.pf_taken, (unsigned long long)e.pf_layers,
+                 e.pf_ids ? (double)e.pf_hits / (double)e.pf_ids : 0.0,
+                 e.pf_miss_ids ? (double)e.pf_miss_hits / (double)e.pf_miss_ids : 0.0,
+                 (unsigned long long)e.pf_miss_ids, (unsigned long long)e.pf_issued, (unsigned long long)e.pf_skipped,
+                 (unsigned long long)e.pf_dropped, (unsigned long long)e.pf_demand_waits);
+    char buf[2944];
     snprintf(buf, sizeof(buf),
-             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"
+             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s%s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
              "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
              "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
@@ -2460,7 +2546,7 @@ std::string Engine::stats_line() const {
              "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
              (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
              e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
-             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, lanes, pct(e.vram_hits), pct(e.ram_hits),
+             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, lanes, pfs, pct(e.vram_hits), pct(e.ram_hits),
              pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
              e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
              e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,

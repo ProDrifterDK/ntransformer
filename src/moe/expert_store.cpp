@@ -277,8 +277,8 @@ struct ExpertStore::Impl {
             throw std::invalid_argument("expert store: vram_slots/ram_slots need one count per layer");
         if (!cfg.io_align || (cfg.io_align & (cfg.io_align - 1)))
             throw std::invalid_argument("expert store: io_align must be a power of two");
-        if (cfg.read_chunk % cfg.io_align)
-            throw std::invalid_argument("expert store: read_chunk must be a multiple of io_align");
+        if (cfg.read_chunk % cfg.io_align || cfg.chunk_min % cfg.io_align)
+            throw std::invalid_argument("expert store: read_chunk and chunk_min must be multiples of io_align");
         if (adapt_on()) {
             const SwapConfig& w = cfg.swaps;
             if (!(w.decay >= 0.0f && w.decay <= 1.0f) || !(w.min_gain >= 0.0f) || !(w.min_count >= 0.0f))
@@ -612,13 +612,22 @@ struct ExpertStore::Impl {
         const uint64_t e = r.key % (uint64_t)cfg.n_experts;
         const auto& parts = cfg.layers[(size_t)layer_of(r.key)];
         DioSpan spans[kMaxExpertParts];
+        size_t steps[kMaxExpertParts];
+        // Adaptive chunking: idle readers this expert's parts alone would not keep busy.
+        const int np = (int)parts.size();
+        const int idle = reader.threads() - inflight_reads;
+        const int pieces = !cfg.read_chunk && cfg.chunk_min && prio == ReadPriority::Demand && idle > np ? idle / np : 1;
         int total = 0;
         for (size_t p = 0; p < parts.size(); ++p) {
             const auto& t = parts[p];
             spans[p] = dio_span(t.base + e * t.stride, t.len, cfg.io_align);
             NT_STORE_INVARIANT(spans[p].len <= c.part_host_cap[p], "I5", "span larger than its slot sub-buffer");
             r.in_off[p] = spans[p].in_off;
-            r.part_left[p] = cfg.read_chunk ? (int)((spans[p].len + cfg.read_chunk - 1) / cfg.read_chunk) : 1;
+            steps[p] = cfg.read_chunk ? cfg.read_chunk : spans[p].len;
+            if (pieces > 1)
+                steps[p] = std::min(spans[p].len,
+                                    std::max(cfg.chunk_min, round_up((spans[p].len + pieces - 1) / pieces, cfg.io_align)));
+            r.part_left[p] = (int)((spans[p].len + steps[p] - 1) / steps[p]);
             r.part_copied[p] = false;
             total += r.part_left[p];
         }
@@ -627,7 +636,7 @@ struct ExpertStore::Impl {
         r.reads_left = total;
         for (size_t p = 0; p < parts.size(); ++p) {
             const DioSpan& span = spans[p];
-            const size_t step = cfg.read_chunk ? cfg.read_chunk : span.len;
+            const size_t step = steps[p];
             for (size_t done = 0; done < span.len; done += step) {
                 ReadRequest q;
                 q.file = parts[p].file;
