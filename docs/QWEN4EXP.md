@@ -381,3 +381,28 @@ size (slot count), which moves by a few slots between processes on a box with a 
 routing modes change much more (S1: TAIL KL 0.136, PRIOR 0.488) and gain more (TAIL 1.62-1.84x, PRIOR
 2.2-4.6x), because the Q8_0 VRAM tier holds only ~1,400 experts at these budgets.
 
+## Verify windows and commit (tasks Q7a, Q7b; DESIGN-v2 5)
+
+`Engine::window(tokens, T, ids)` runs the last accepted token and up to 4 drafts (T <= 5) at positions
+n_past .. n_past + T - 1 and `Engine::commit(n_keep)` keeps the first n_keep rows. Afterwards every state
+is bitwise that of n_keep `step()` calls; rejected rows leave nothing behind.
+
+| State | In the window | At commit |
+|---|---|---|
+| GDN state + conv history | Q7a's kernels with `write_state = false` over rows 0..t from the persistent state; the window keeps each layer's qkv / beta / alpha / z rows | replay: the same two launches with `write_state = true` over rows 0..n_keep-1 (`verify_gdn_commit`) |
+| KV cells, QSA ring, pooled keys, `n_tokens` | the decode step's appends (saved first by `verify_attn_save`) | rejected cells, the ring and the window's pool rows restored, accepted raw keys re-appended (`verify_attn_commit`) |
+| PLE conv history | the decode step's update; the window keeps each row's conv input | last `hist` rows of [saved history, rows 0..n_keep-1] (`verify_ple_commit`, device copies) |
+| PLE n-gram hasher (host) | advanced per row | restored, then fed the accepted tokens |
+
+Rows are decode steps run token by token (no batching across T yet: the dense GEMVs and the MoE section
+still run once per row) and uncaptured (the dense-segment graphs hold the decode GDN launches). The store
+commits n_keep tokens (swap cadence) and `stats().tokens` counts only accepted rows.
+
+`Q4X_VERIFY_TEST=<depth>[:<ids file>]` (greedy CLI only) decodes through windows of 1 + depth rows with
+forced drafts: with the ids of a plain run, window w keeps its first w % (depth + 1) drafts right, makes
+the next one wrong and the rest right again. The logits written per position must equal plain decode's
+byte for byte (Q8_0 `Q4X_ACT_Q8=1` S1 `12429824f2e34af5`, IQ2_XS `6016aeec93501ea8`, IQ2_XS default
+`53cb28b3d00dbe34` at `Q4X_VRAM_GB=8 Q4X_RAM_GB=5 Q4X_MISS_SPLIT=gpu`). Single-lane modes only: in
+hybrid / cpu splits the rejected rows' routing changes the VRAM tier, so the lanes and the bits may differ
+(DESIGN-v2b 5).
+

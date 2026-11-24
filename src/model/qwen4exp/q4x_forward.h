@@ -61,6 +61,9 @@
 //                    auto (refined online, not repeatable) | <0..1>: hybrid's PCIe share
 //   Q4X_CPU_WORKERS  CPU lane pool workers besides the caller (default physical cores - 1)
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
+//   Q4X_VERIFY_TEST=<depth>[:<ids file>] (CLI, greedy; test hook of Q7b) decode through verify
+//                    windows (Engine::window / commit) with forced drafts; the logits and ids must be
+//                    plain decode's (docs/QWEN4EXP.md, "Verify windows and commit")
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
 //                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does;
@@ -242,6 +245,23 @@ public:
     // the device until logits()/argmax(). dump selects whether this token goes to Q4X_DUMP.
     void step(int32_t token, bool dump);
     int  n_past() const;
+
+    // Verify window (DESIGN-v2 5, task Q7b). Runs tokens[0, T) (1 <= T <= kMaxWindow: the last
+    // accepted token and its drafts) at positions n_past() .. n_past() + T - 1. Row t's logits are
+    // bitwise those step() gives after the same tokens: each row is a decode step, except that the
+    // GDN layers run Q7a's window kernels from the persistent state without writing it; the KV
+    // cells, the QSA indexer, the PLE history and the n-gram hasher are saved first. n_past()
+    // advances by T. ids (optional, T entries): each row's device argmax. Not with Q4X_DUMP.
+    // The window stays open until commit(); step() and window() refuse to run meanwhile.
+    static constexpr int kMaxWindow = 5;
+    void window(const int32_t* tokens, int T, int32_t* ids);
+    // Closes the window keeping rows 0 .. n_keep - 1 (0 <= n_keep <= T): GDN states replay them,
+    // the rest is restored and the accepted indexer keys and n-grams go in again, so every state
+    // is bitwise that of n_keep step() calls and n_past() = window start + n_keep. The expert store
+    // commits n_keep tokens (swap cadence) and stats().tokens counts them.
+    void commit(int n_keep);
+    // Copies row t (< T) of the open or last window's logits (vocab floats) to host memory.
+    void window_logits(int t, float* host) const;
     // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
     // tiers, the PLE row cache and the counters are kept.
     void reset();

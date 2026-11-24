@@ -22,6 +22,7 @@
 #include "q4x_ple_store.h"
 #include "q4x_prefetch.h"
 #include "q4x_qsa.h"
+#include "q4x_verify.h"
 #include "model/loader.h"
 #include "core/cpu_pool.h"
 #include "io/direct_reader.h"
@@ -776,6 +777,26 @@ struct Engine::Impl {
 
     moe::RankedExperts profile_prior;   // the Q4X_PROFILE ranking loaded at start (empty: none)
     double swap_s = 0;                  // per step: host time in commit_tokens (the swap boundary)
+
+    // ---- verify window (Q7b, DESIGN-v2 5; Engine::window / commit) ----
+    // Row t of a window is decode step t (token-major), with two changes: a GDN layer keeps the
+    // window's qkv / beta / alpha / z rows and runs the window kernels over rows 0..t from the
+    // persistent state without writing it (row t = t + 1 single steps, Q7a), and the tail of
+    // step() does not commit the token to the store. Buffers are allocated at the first window.
+    struct Window {
+        bool alloc = false;
+        int T = 0;    // > 0: a window is open (until commit)
+        int t = -1;   // >= 0: running row t
+        int p0 = 0;
+        int32_t tokens[Engine::kMaxWindow] = {};
+        std::vector<float*> qkv, beta, alpha, z;   // per GDN layer, [kMaxWindow] rows each
+        float *conv = nullptr, *out = nullptr;     // [kMaxWindow][10240], [kMaxWindow][6144]
+        std::vector<VerifyAttnSave> save;          // per attention layer
+        std::vector<float*> keys;                  // per attention layer: raw indexer keys [kMaxWindow][head_dim]
+        float *ple_saved = nullptr, *ple_normed = nullptr;   // PLE history before the window, normed rows
+        float* logits = nullptr;                   // [kMaxWindow][vocab]
+        std::optional<PleHasher> hasher;           // the n-gram hasher before the window
+    } win;
 
     // stats
     EngineStats st;
@@ -1672,7 +1693,8 @@ struct Engine::Impl {
     // seg_begin returns false when it launched the segment's graph instead.
     bool seg_begin(int id, int T) {
         seg_t0 = Clock::now();
-        if (!opt.graphs || dumping || T < 1 || T > kGraphMaxT) return true;
+        // Window rows run uncaptured: their GDN launches differ from a decode step's (Q7b).
+        if (!opt.graphs || dumping || win.t >= 0 || T < 1 || T > kGraphMaxT) return true;
         const size_t i = (size_t)(T - 1) * n_seg + id;
         if (gexec[i]) {
             ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
@@ -1722,8 +1744,42 @@ struct Engine::Impl {
     void gdn_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        gemv_same_x(m, H, {{w.qkv, qkv, kGdnConvDim}, {w.zgate, z, kGdnValueDim}, {w.beta, beta, kGdnVHeads},
-                           {w.alpha, alpha, kGdnVHeads}});
+        // Verify window row t (Q7b): the projections land in the window's row t of this layer, and
+        // conv + delta run over rows 0..t from the persistent state without writing it.
+        const int wt = win.t;
+        float* qkv_ = wt >= 0 ? win.qkv[l] + (size_t)wt * kGdnConvDim : qkv;
+        float* z_ = wt >= 0 ? win.z[l] + (size_t)wt * kGdnValueDim : z;
+        float* beta_ = wt >= 0 ? win.beta[l] + (size_t)wt * kGdnVHeads : beta;
+        float* alpha_ = wt >= 0 ? win.alpha[l] + (size_t)wt * kGdnVHeads : alpha;
+        gemv_same_x(m, H, {{w.qkv, qkv_, kGdnConvDim}, {w.zgate, z_, kGdnValueDim}, {w.beta, beta_, kGdnVHeads},
+                           {w.alpha, alpha_, kGdnVHeads}});
+        if (wt >= 0) {
+            GdnConvArgs ca;
+            ca.qkv = win.qkv[l];
+            ca.conv_w = w.conv1d;
+            ca.conv_state = gdn_conv[l];
+            ca.out = win.conv;
+            ca.T = wt + 1;
+            ca.eps = cfg.norm_eps;
+            ca.write_state = false;
+            ck(launch_gdn_conv(ca, s), "launch_gdn_conv (window)");
+            GdnDeltaArgs da;
+            da.qkv_conv = win.conv;
+            da.beta_raw = win.beta[l];
+            da.alpha_raw = win.alpha[l];
+            da.dt_bias = w.dt_bias;
+            da.ssm_a = w.ssm_a;
+            da.z = win.z[l];
+            da.norm_w = w.ssm_norm;
+            da.state = gdn_state[l];
+            da.out = win.out;
+            da.T = wt + 1;
+            da.eps = cfg.norm_eps;
+            da.write_state = false;
+            ck(launch_gdn_delta(da, s), "launch_gdn_delta (window)");
+            gemv(w.ssm_out, win.out + (size_t)wt * kGdnValueDim, y, H, kGdnValueDim);
+            return;
+        }
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
             DF("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
@@ -1820,6 +1876,10 @@ struct Engine::Impl {
         const int pos = n_past;
         ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
         launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
+        if (win.t >= 0)   // the window's raw keys, re-appended at commit for the accepted rows (Q7b)
+            ck(cudaMemcpyAsync(win.keys[l] + (size_t)win.t * cfg.indexer_head_dim, kidx,
+                               (size_t)cfg.indexer_head_dim * sizeof(float), cudaMemcpyDeviceToDevice, s),
+               "window keys");
         launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
         if (dumping) DF("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
         const bool dense = qsa_is_dense(pos, qshape);
@@ -2304,6 +2364,7 @@ struct Engine::Impl {
         const auto t0 = Clock::now();
         if (n_past >= opt.ctx) throw std::runtime_error("qwen4exp: context full");
         if (token < 0 || token >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+        if (win.T > 0 && win.t < 0) throw std::logic_error("qwen4exp: step() while a verify window is open (commit first)");
         dumping = dump && dumper.on;
         const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
         const int hc = cfg.hc_mult;
@@ -2401,6 +2462,10 @@ struct Engine::Impl {
                 }
                 if (w.ple) {
                     ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
+                    if (win.t >= 0)   // the window's conv input rows, for the history at commit (Q7b)
+                        ck(cudaMemcpyAsync(win.ple_normed + (size_t)win.t * pd.hc_dim(), ples.normed,
+                                           (size_t)pd.hc_dim() * sizeof(float), cudaMemcpyDeviceToDevice, s),
+                           "window PLE rows");
                     if (dumping) {
                         D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
                         D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
@@ -2448,8 +2513,9 @@ struct Engine::Impl {
         // Window boundary (I7 rule 2, Q9's cadence): this step's token is committed; each multiple
         // of Q4X_SWAP_EVERY committed tokens runs one swap round here, between two tokens. Its
         // copies go on the store's copy stream and the next step's consumers wait on them.
+        // A window row is committed (or not) by commit(n_keep).
         const auto tc = Clock::now();
-        streamer->commit_tokens(1);
+        if (win.t < 0) streamer->commit_tokens(1);
         swap_s = secs_since(tc);
         const double step_s = secs_since(t0);
         if (step_log) {
@@ -2473,7 +2539,7 @@ struct Engine::Impl {
             if (opt.verbose) fprintf(stderr, "qwen4exp: miss share (auto) -> %.2f at position %d\n", f, n_past);
         }
         n_past++;
-        st.tokens++;
+        if (win.t < 0) st.tokens++;   // window rows count at commit, the accepted ones only
         st.step_seconds += step_s;
         st.ssd_wait_seconds += ssd_wait_s;
         st.cpu_lane_seconds += cpu_lane_s;
@@ -2505,7 +2571,133 @@ struct Engine::Impl {
                                          streamer->learned_profile(profile_prior), *err);
     }
 
+    // ---- verify window and commit (Q7b) --------------------------------------------------------
+    // Not zeroed: every buffer is written before it is read. A zeroing cudaMemset runs on the legacy
+    // stream, which a non-blocking stream does not wait for, so it could land after the window's
+    // first saves on s (seen: the PLE history saved by the first window wiped).
+    void window_alloc() {
+        if (win.alloc) return;
+        const int NL = cfg.n_layers, W = Engine::kMaxWindow;
+        win.qkv.assign(NL, nullptr);
+        win.beta.assign(NL, nullptr);
+        win.alpha.assign(NL, nullptr);
+        win.z.assign(NL, nullptr);
+        win.save.assign(NL, VerifyAttnSave{});
+        win.keys.assign(NL, nullptr);
+        for (int l = 0; l < NL; ++l) {
+            if (L[l].recr) {
+                win.qkv[l] = dalloc<float>((size_t)W * kGdnConvDim, false);
+                win.beta[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
+                win.alpha[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
+                win.z[l] = dalloc<float>((size_t)W * kGdnValueDim, false);
+            } else {
+                win.save[l].base = dalloc<uint8_t>(verify_attn_save_bytes(ashape, qshape, W), false);
+                win.save[l].T_max = W;
+                win.keys[l] = dalloc<float>((size_t)W * cfg.indexer_head_dim, false);
+            }
+        }
+        win.conv = dalloc<float>((size_t)W * kGdnConvDim, false);
+        win.out = dalloc<float>((size_t)W * kGdnValueDim, false);
+        win.ple_saved = dalloc<float>(ple_conv_state_floats(pd), false);
+        win.ple_normed = dalloc<float>((size_t)W * pd.hc_dim(), false);
+        win.logits = dalloc<float>((size_t)W * cfg.vocab_size, false);
+        win.alloc = true;
+    }
+
+    int32_t argmax_of(const float* lg) {
+        launch_argmax(lg, cfg.vocab_size, amax_scratch, amax_idx, s);
+        ck(cudaMemcpyAsync(h_small, amax_idx, sizeof(int32_t), cudaMemcpyDeviceToHost, s), "argmax D2H");
+        ck(cudaStreamSynchronize(s), "argmax sync");
+        return h_small[0];
+    }
+
+    void window(const int32_t* tokens, int T, int32_t* ids) {
+        if (win.T > 0) throw std::logic_error("qwen4exp: window() while a verify window is open (commit first)");
+        if (T < 1 || T > Engine::kMaxWindow) throw std::invalid_argument("qwen4exp: verify window size outside 1..5");
+        if (n_past + T > opt.ctx) throw std::runtime_error("qwen4exp: context full");
+        if (dumper.on) throw std::logic_error("qwen4exp: verify windows do not run with Q4X_DUMP");
+        if (cfg.ple_layers.size() > 1) throw std::logic_error("qwen4exp: verify windows support one PLE layer");
+        for (int t = 0; t < T; ++t)
+            if (tokens[t] < 0 || tokens[t] >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+        window_alloc();
+        win.p0 = n_past;
+        win.T = T;
+        std::copy(tokens, tokens + T, win.tokens);
+        win.hasher = *hasher;
+        ck(cudaMemcpyAsync(win.ple_saved, ple_conv, ple_conv_state_floats(pd) * sizeof(float), cudaMemcpyDeviceToDevice,
+                           s),
+           "window PLE save");
+        for (int l = 0; l < cfg.n_layers; ++l)
+            if (!L[l].recr) verify_attn_save(ashape, qshape, kv[l], qsa[l], n_past, T, win.save[l], s);
+        for (int t = 0; t < T; ++t) {
+            win.t = t;
+            try {
+                step(tokens[t], false);
+            } catch (...) {
+                win.t = -1;
+                throw;
+            }
+            ck(cudaMemcpyAsync(win.logits + (size_t)t * cfg.vocab_size, logits_d, (size_t)cfg.vocab_size * sizeof(float),
+                               cudaMemcpyDeviceToDevice, s),
+               "window logits");
+            if (ids) ids[t] = argmax_of(logits_d);
+        }
+        win.t = -1;
+    }
+
+    void commit(int n_keep) {
+        if (win.T == 0 || win.t >= 0) throw std::logic_error("qwen4exp: commit() without an open verify window");
+        if (n_keep < 0 || n_keep > win.T) throw std::invalid_argument("qwen4exp: commit n_keep outside 0..T");
+        const auto t0 = Clock::now();
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            const LayerW& w = L[l];
+            if (!w.recr) {
+                verify_attn_commit(ashape, qshape, kv[l], qsa[l], win.save[l], win.keys[l], w.idx_k_norm, n_keep, s);
+                continue;
+            }
+            // The window's arguments (gdn_layer), replayed over the first n_keep rows.
+            GdnConvArgs ca;
+            ca.qkv = win.qkv[l];
+            ca.conv_w = w.conv1d;
+            ca.conv_state = gdn_conv[l];
+            ca.out = win.conv;
+            ca.T = win.T;
+            ca.eps = cfg.norm_eps;
+            ca.write_state = false;
+            GdnDeltaArgs da;
+            da.qkv_conv = win.conv;
+            da.beta_raw = win.beta[l];
+            da.alpha_raw = win.alpha[l];
+            da.dt_bias = w.dt_bias;
+            da.ssm_a = w.ssm_a;
+            da.z = win.z[l];
+            da.norm_w = w.ssm_norm;
+            da.state = gdn_state[l];
+            da.out = win.out;
+            da.T = win.T;
+            da.eps = cfg.norm_eps;
+            da.write_state = false;
+            verify_gdn_commit(ca, da, n_keep, win.conv, win.out, s);
+        }
+        if (!cfg.ple_layers.empty()) verify_ple_commit(pd, ple_conv, win.ple_saved, win.ple_normed, n_keep, s);
+        *hasher = *win.hasher;
+        if (n_keep > 0) {
+            std::vector<int32_t> rows((size_t)n_keep * hasher->params().n_heads());
+            hasher->hash(win.tokens, n_keep, rows.data());
+        }
+        ck(cudaStreamSynchronize(s), "commit sync");
+        n_past = win.p0 + n_keep;
+        win.T = 0;
+        st.tokens += (uint64_t)n_keep;
+        const auto tc = Clock::now();
+        streamer->commit_tokens(n_keep);   // the swap cadence counts accepted tokens only
+        st.swap_seconds += secs_since(tc);
+        st.step_seconds += secs_since(t0);
+    }
+
     void reset() {
+        win.T = 0;
+        win.t = -1;
         ck(cudaStreamSynchronize(s), "reset sync");
         for (int l = 0; l < cfg.n_layers; ++l) {
             if (L[l].recr) {
@@ -2538,6 +2730,15 @@ Engine::~Engine() = default;
 void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
 int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
+void Engine::window(const int32_t* tokens, int T, int32_t* ids) { impl_->window(tokens, T, ids); }
+void Engine::commit(int n_keep) { impl_->commit(n_keep); }
+
+void Engine::window_logits(int t, float* host) const {
+    if (t < 0 || t >= kMaxWindow || !impl_->win.alloc) throw std::invalid_argument("qwen4exp: window row");
+    ck(cudaMemcpy(host, impl_->win.logits + (size_t)t * impl_->cfg.vocab_size,
+                  (size_t)impl_->cfg.vocab_size * sizeof(float), cudaMemcpyDeviceToHost),
+       "window logits D2H");
+}
 int Engine::vocab() const { return impl_->cfg.vocab_size; }
 
 void Engine::logits(float* host) const {

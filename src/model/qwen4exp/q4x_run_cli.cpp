@@ -501,7 +501,86 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         std::mt19937_64 rng(opt.seed);
         const auto t_gen = std::chrono::steady_clock::now();
         int gen_steps = 0;
-        for (int n = 0; n < n_gen; ++n) {
+        // Q4X_VERIFY_TEST=<depth>[:<ids file>] (Q7b test hook, greedy only): decode through verify
+        // windows of 1 + depth (1..4) tokens with forced drafts. With the ids of a plain run (the
+        // "generated ids" line), window w keeps its first w % (depth + 1) drafts right, makes the next
+        // one wrong and the rest right again (a rejection must drop them); without a file every draft
+        // is a guess. Rows are accepted while the draft equals the previous row's argmax, then
+        // commit(n_keep). The logits written per position and the ids must be plain greedy's, bitwise.
+        int vt_depth = 0;
+        std::vector<int> vt_ref;
+        if (const char* vt = std::getenv("Q4X_VERIFY_TEST"); vt && *vt) {
+            const std::string s(vt);
+            vt_depth = std::atoi(s.c_str());
+            if (vt_depth < 1 || vt_depth > Engine::kMaxWindow - 1 || !greedy)
+                throw std::runtime_error("qwen4exp: Q4X_VERIFY_TEST needs a depth 1..4 and greedy decoding");
+            if (const size_t c = s.find(':'); c != std::string::npos) {
+                std::FILE* f = std::fopen(s.substr(c + 1).c_str(), "r");
+                if (!f) throw std::runtime_error("qwen4exp: cannot read the Q4X_VERIFY_TEST ids file");
+                long v = 0;
+                bool in = false;
+                for (int ch; (ch = std::fgetc(f)) != EOF;) {
+                    if (ch >= '0' && ch <= '9') {
+                        v = (in ? v * 10 : 0) + (ch - '0');
+                        in = true;
+                    } else if (in) {
+                        vt_ref.push_back((int)v);
+                        in = false;
+                    }
+                }
+                if (in) vt_ref.push_back((int)v);
+                std::fclose(f);
+            }
+        }
+        int vt_windows = 0, vt_rows = 0;
+        for (int n = 0; vt_depth > 0 && n < n_gen;) {
+            int next = eng.argmax();
+            for (;;) {   // next is gen[n]
+                if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
+                gen.push_back(next);
+                fprintf(stdout, "%s", tok.decode_token(next).c_str());
+                fflush(stdout);
+                if ((next == cfg.eos_id && !ignore_eos) || n + 1 == n_gen) break;
+                const int T = std::min(vt_depth + 1, n_gen - 1 - n);
+                int32_t toks[Engine::kMaxWindow], ids[Engine::kMaxWindow];
+                toks[0] = next;
+                const int good = vt_windows % (vt_depth + 1);
+                for (int i = 1; i < T; ++i) {
+                    const int ref = n + i < (int)vt_ref.size() ? vt_ref[n + i] : -1;
+                    toks[i] = ref >= 0 && i != good + 1 ? ref : (int)(((ref >= 0 ? ref : toks[i - 1] * 31) + 7) % V);
+                }
+                eng.window(toks, T, ids);
+                int keep = 1;
+                while (keep < T && toks[keep] == ids[keep - 1]) ++keep;
+                for (int r = 1; r < keep; ++r)   // an accepted EOS ends generation: plain greedy stops there
+                    if (toks[r] == cfg.eos_id && !ignore_eos) {
+                        keep = r;
+                        break;
+                    }
+                eng.commit(keep);
+                ++vt_windows;
+                vt_rows += T;
+                for (int r = 0; r < keep; ++r) {
+                    eng.window_logits(r, logits.data());
+                    nonfinite += count_nonfinite(logits);
+                    positions++;
+                    if (dl && fwrite(logits.data(), sizeof(float), logits.size(), dl) != logits.size())
+                        throw std::runtime_error("qwen4exp: short write to --dump-logits");
+                }
+                gen_steps += keep;
+                for (int r = 1; r < keep; ++r) {
+                    gen.push_back(toks[r]);
+                    fprintf(stdout, "%s", tok.decode_token(toks[r]).c_str());
+                }
+                n += keep;
+                next = ids[keep - 1];
+            }
+            break;
+        }
+        if (vt_depth > 0)
+            fprintf(stderr, "qwen4exp: verify test: %d windows, %d rows, %d committed (depth %d, %zu reference ids)\n",
+                    vt_windows, vt_rows, gen_steps, vt_depth, vt_ref.size());
+        for (int n = 0; vt_depth == 0 && n < n_gen; ++n) {
             const int next = greedy ? eng.argmax() : sample_host(logits, opt, history, rng);
             if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
             gen.push_back(next);
