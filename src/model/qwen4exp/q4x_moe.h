@@ -126,6 +126,10 @@ struct RouterParams {
 };
 void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids,
                         float* weights, float* probs, cudaStream_t stream);
+// The same for `rows` rows: logits[r][n_expert] -> ids[r][n_used], weights[r][n_used], one CTA per
+// row, each row's bits those of launch_router_topk on it (batched prefill, q4x_prefill.h).
+void launch_router_topk_rows(const float* logits, const RouterParams& p, int rows, int32_t* ids,
+                             float* weights, cudaStream_t stream);
 
 // ---------------------------------------------------------------------------
 // K4-K6: routed experts. `tab` is a device array of 3 * n_used pointers,

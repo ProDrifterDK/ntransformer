@@ -190,6 +190,10 @@ public:
     // Runs the forward for `token` at position n_past() and advances it. The logits stay on
     // the device until logits()/argmax(). dump selects whether this token goes to Q4X_DUMP.
     void step(int32_t token, bool dump);
+    // Runs the prompt ids[0..n) from n_past() (q4x_prefill.h): layer-major chunks in the default
+    // arithmetic, else step(id, dump) per token (Q4X_ACT_Q8, Q4X_DUMP, Q4X_TRACE, Q4X_PREFILL=0). The
+    // last position's logits stay on the device; logits_all (host, n * vocab floats) gets every one.
+    void prefill(const int32_t* ids, int n, float* logits_all, bool dump);
     int  n_past() const;
     // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
     // tiers, the PLE row cache and the counters are kept.

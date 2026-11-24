@@ -121,6 +121,11 @@ __global__ void __launch_bounds__(kThreads)
 k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict__ ids,
               float* __restrict__ weights, float* __restrict__ probs_out) {
     Q4X_NO_CONTRACT
+    // One row per CTA (decode launches one; prefill one per token): the same per-row code.
+    in += (size_t)blockIdx.x * p.n_expert;
+    ids += (size_t)blockIdx.x * p.n_used;
+    weights += (size_t)blockIdx.x * p.n_used;
+    if (probs_out) probs_out += (size_t)blockIdx.x * p.n_expert;
     __shared__ float  s_p[kRouterMaxExperts];
     __shared__ unsigned char s_taken[kRouterMaxExperts];
     __shared__ double s_red[kWarps];
@@ -463,6 +468,15 @@ void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids
     require(p.n_used >= 1 && p.n_used <= kMaxExpertUsed && p.n_used <= p.n_expert,
             "router: n_used in [1, min(16, n_expert)]");
     k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs);
+}
+
+void launch_router_topk_rows(const float* logits, const RouterParams& p, int rows, int32_t* ids,
+                             float* weights, cudaStream_t stream) {
+    require(p.n_expert >= 1 && p.n_expert <= kRouterMaxExperts, "router: n_expert in [1, 1024]");
+    require(p.n_used >= 1 && p.n_used <= kMaxExpertUsed && p.n_used <= p.n_expert,
+            "router: n_used in [1, min(16, n_expert)]");
+    if (rows <= 0) return;
+    k_router_topk<<<rows, kThreads, 0, stream>>>(logits, p, ids, weights, nullptr);
 }
 
 void launch_expert_gate_up(const uint8_t* const* tab, int n_used, int first, int count,

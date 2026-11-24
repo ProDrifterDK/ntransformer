@@ -1,6 +1,613 @@
 #pragma once
 
-// qwen4exp layer-major ubatch prefill with union expert loads (DESIGN 2.6). Owner: T3.1.
+// qwen4exp layer-major ubatch prefill (DESIGN 2.6, DESIGN-v2 6, DESIGN-v2b 6). Owner: Q8a.
+//
+// A prompt runs in chunks of up to Q4X_PREFILL_CHUNK tokens. Each chunk goes through the model one
+// layer at a time for all its tokens:
+//   embeddings + PLE rows of the T tokens (host), hc_init
+//   per layer: PLE block, hc_mix, GDN (conv + delta scanned over T) or attention (K18/K19, QSA keys,
+//              K21 dense causal or K23 selection + K20 per row past 2051), hc_combine, hc_mix, router
+//              for T rows, one router readback, then the MoE section over the union of the routed
+//              experts: the (token, rank) pairs are sorted by expert (CSR, tokens ascending) and their
+//              input rows gathered once; per expert e (union order: VRAM-resident first, then
+//              ascending id) dequantize gate|up and down into FP16 and run two GEMMs with the SwiGLU
+//              in between, writing its pairs' output rows Y[off[e] ..); after the last expert the
+//              ordered reduce sums each token's Y rows in rank order k with the router weights (I4)
+//              and adds the gated shared expert, then hc_combine.
+//   head: hc_mix and the LM head for the last row (every row when the caller wants every logit).
+// Dense GEMMs (the projections, hc_mix, the shared expert) dequantize the weight into FP16 and call
+// hipBLAS/cuBLAS GemmEx (FP16 x FP16, FP32 accumulate and output); the F32-widened matrices (router,
+// indexer, shared-expert gate) use SGEMM. Elementwise ops, norms, the GDN scan, attention and the
+// reduce are the decode kernels on T rows.
+//
+// Expert loads go through the expert store (moe/expert_store.h) in demand batches of the union, so
+// I1-I3/I5 and the exclusive tiers hold unchanged; the CPU lane is not used (Q8b adds the CPU share).
+// Next-layer streaming: when layer l's last batch is issued, the store prefetches layer l + 1's
+// experts that are in neither tier (ascending id, at most Q4X_PREFILL_RING_MB bytes) into the RAM
+// admission part at PREFETCH priority, so the SSD keeps reading while layer l computes.
+//
+// Exactness. The FP16 GEMM rounds activations and weights to FP16: prefill logits differ from the
+// token-by-token path (measured in docs/QWEN4EXP.md) and the batched path is used only in the default
+// arithmetic. Q4X_ACT_Q8=1 (the llama.cpp parity mode), Q4X_DUMP, Q4X_TRACE and Q4X_PREFILL=0 keep the
+// token-by-token prompt, so the parity gates see the decode arithmetic. Repeatable run to run: every
+// output row is written by one expert once, the reduce is in k order, and the union order depends
+// only on the routing and the VRAM residency at the start of the layer.
+//
+// Environment:
+//   Q4X_PREFILL          1 (default): batched prefill in the default arithmetic; 0: token by token
+//   Q4X_PREFILL_CHUNK    tokens per chunk (default 512, at most the context); sizes the scratch the
+//                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens, so
+//                        the VRAM tier is that much smaller; Q8b sizes it to the prompt)
+//   Q4X_PREFILL_RING_MB  next-layer stream budget in MB (default 1024; 0: no next-layer prefetch)
+
+#include "q4x_attn.h"
+#include "q4x_dense.h"
+#include "q4x_gdn.h"
+#include "q4x_hc.h"
+#include "q4x_moe.h"
+#include "q4x_ple.h"
+#include "q4x_ple_store.h"
+#include "q4x_qsa.h"
+#include "q4x_verify.h"
+#include "core/types.h"
+#include "moe/expert_store.h"
+
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace nt::q4x {
+
+struct PrefillOptions {
+    bool   on = true;          // Q4X_PREFILL
+    int    chunk = 512;        // Q4X_PREFILL_CHUNK
+    size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
+    static PrefillOptions from_env(int ctx);
+};
+
+// ---- kernels (q4x_moe_prefill.cu); asynchronous, std::invalid_argument on bad arguments ----
+// y[i] = fp16(x[i]) (round to nearest even).
+void launch_prefill_to_f16(const float* x, __half* y, size_t n, cudaStream_t s);
+// Weight types with an FP16 dequant: Q8_0, BF16 and quant::dequant_f16_fn's formats.
+bool prefill_dequant_supported(GGMLType t);
+// dst[i] = fp16(dequant(src)[i]) for i < n (whole blocks), ggml's dequantize_row arithmetic.
+void launch_prefill_dequant_f16(GGMLType t, const void* src, int64_t n, __half* dst, cudaStream_t s);
+// dst[r][:] = src[rows[r]][:] for r < n_rows, rows of n halves; a row index outside [0, src_rows)
+// writes NaN (index assert).
+void launch_prefill_gather_rows(const __half* src, int src_rows, const int32_t* rows, int n_rows, int n,
+                                __half* dst, cudaStream_t s);
+// h[r][j] = fp16(silu(gu[r][j]) * gu[r][ff + j]) with k_silu_glu's arithmetic.
+void launch_prefill_swiglu_f16(const float* gu, int n_rows, int ff, __half* h, cudaStream_t s);
+// The ordered reduce: out[t] = sum_k w[t][k] * Y[pos[t * n_used + k]] in k order (k_weighted_sum's
+// arithmetic) + sh[t] * sigmoid(gl[t]) (k_shared_gate_add's). Y holds one row of `hidden` floats per
+// (token, rank) pair in expert order; a pos outside [0, T * n_used) gives NaN (index assert).
+void launch_prefill_moe_combine(const float* w, const float* Y, const int32_t* pos, const float* sh,
+                                const float* gl, int T, int n_used, int hidden, float* out, cudaStream_t s);
+
+// ---- FP16 / F32 GEMM over token rows (q4x_prefill.cpp, hipBLAS / cuBLAS called directly) ----
+// All matrices in ggml layout (rows of `cols` weights); activations and outputs token-major:
+// y[t * ldy + r] = sum_c W[r][c] * x[t][c] for t < T, r < rows.
+class PrefillGemm {
+public:
+    // wh: FP16 weight scratch of wh_n halves; xh: FP16 activation scratch of xh_n halves.
+    PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n);
+    ~PrefillGemm();
+    PrefillGemm(const PrefillGemm&) = delete;
+    PrefillGemm& operator=(const PrefillGemm&) = delete;
+    // Dense weight of any prefill_dequant_supported type: dequantized into wh, x converted into xh.
+    void dense(const DenseW& W, const float* x, float* y, int rows, int cols, int T, int ldy = 0);
+    // FP16 weight and FP16 activations already in place.
+    void f16(const __half* W, const __half* x, float* y, int rows, int cols, int T, int ldy = 0);
+    // F32 weight and activations (SGEMM).
+    void f32(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy = 0);
+
+private:
+    cudaStream_t s_;
+    void* h_ = nullptr;
+    __half *wh_, *xh_;
+    size_t wh_n_, xh_n_;
+};
+
+// Device and pinned buffers of one chunk of C tokens (prefill_alloc).
+struct PrefillState {
+    PrefillOptions opt;
+    int C = 0;
+    float *X = nullptr, *emb = nullptr, *m = nullptr, *m2 = nullptr, *y = nullptr, *ffn = nullptr, *sh = nullptr;
+    float *inj = nullptr, *inj2 = nullptr, *hcs_base = nullptr, *mix = nullptr;
+    HcMixScratch hcs;
+    PleScratch ples;
+    // mixer views into mix (a layer is GDN or attention; PLE runs before either)
+    float *qkv = nullptr, *z = nullptr, *beta = nullptr, *alpha = nullptr, *conv_out = nullptr, *gdn_out = nullptr;
+    float *qf = nullptr, *kr = nullptr, *vr = nullptr, *q_out = nullptr, *gate_out = nullptr, *k_out = nullptr,
+          *attn_o = nullptr, *kidx = nullptr, *qidx = nullptr;
+    float *rlog = nullptr, *ew = nullptr, *sg = nullptr, *su = nullptr, *shh = nullptr, *gl = nullptr;
+    float *scores = nullptr, *gu = nullptr, *ye = nullptr;
+    int64_t score_cap = 0;
+    int32_t *eids = nullptr, *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr, *rows_d = nullptr,
+            *pos_d = nullptr;
+    uint8_t *ple_rows_d = nullptr, *tok_d = nullptr;
+    __half *m2h = nullptr, *xe = nullptr, *hh = nullptr, *ewh = nullptr;
+    // pinned
+    int32_t *h_eids = nullptr, *h_pos4 = nullptr, *h_rows = nullptr, *h_pos = nullptr;
+    float* h_emb = nullptr;
+    uint8_t *h_ple_rows = nullptr, *h_tok = nullptr;
+    std::unique_ptr<PrefillGemm> gemm;
+    cudaEvent_t ids_ready = nullptr;   // the router ids' D2H landed (the host waits on it, not the stream)
+    size_t dev_bytes = 0;
+    PrefillState() = default;
+    PrefillState(const PrefillState&) = delete;
+    PrefillState& operator=(const PrefillState&) = delete;
+    ~PrefillState() {
+        if (ids_ready) (void)cudaEventDestroy(ids_ready);
+    }
+};
+
+namespace prefill_detail {
+
+using PClock = std::chrono::steady_clock;
+inline double secs(PClock::time_point t0) { return std::chrono::duration<double>(PClock::now() - t0).count(); }
+
+inline void ck(cudaError_t e, const char* what) {
+    if (e != cudaSuccess) throw std::runtime_error(std::string("qwen4exp prefill: ") + what + ": " + cudaGetErrorString(e));
+}
+
+// hc_mix (q4x_hc.h launch_hc_mix) for T rows with the projections as GEMMs.
+template <class E>
+void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T, float* mixed, float* inj) {
+    const HcDims& d = I.hd;
+    const int hd = d.hc * d.n_embd, lr = d.low_rank, hc = d.hc, li = lr + hc;
+    launch_hc_rmsnorm(X, w.norm, P.hcs.xn, d.n_embd, hc, T, d.eps, I.s);
+    if (w.down_inject) {
+        P.gemm->dense(DenseW{w.down_inject, w.type}, P.hcs.xn, P.hcs.li, li, hd, T, li);
+    } else {
+        P.gemm->dense(DenseW{w.down, w.type}, P.hcs.xn, P.hcs.li, lr, hd, T, li);
+        P.gemm->dense(DenseW{w.inject, w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
+    }
+    launch_hc_split(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
+    P.gemm->dense(DenseW{w.up, w.type}, P.hcs.lo, P.hcs.gate, hd, lr, T);
+    launch_hc_gated_mean(P.hcs.xn, P.hcs.gate, mixed, d.n_embd, hc, T, I.s);
+}
+
+} // namespace prefill_detail
+
+// Allocates the chunk buffers with the engine's allocators (counted in its VRAM / pinned totals).
+// Called at load before the expert tier, so the tier is sized with them in place. Returns null when
+// Q4X_PREFILL=0.
+template <class E>
+std::unique_ptr<PrefillState> prefill_alloc(E& I) {
+    auto P = std::make_unique<PrefillState>();
+    P->opt = PrefillOptions::from_env(I.opt.ctx);
+    if (!P->opt.on) return nullptr;
+    const auto& cfg = I.cfg;
+    const size_t before = I.dev_bytes;
+    const size_t C = (size_t)P->opt.chunk;
+    P->C = P->opt.chunk;
+    const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden, lr = cfg.hc_low_rank, hc = cfg.hc_mult;
+    const int nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
+    const int idh = cfg.indexer_head_dim, idn = cfg.indexer_n_head * cfg.indexer_head_dim;
+    const int ff = cfg.n_ff_exp, ffs = cfg.n_ff_shexp, nu = cfg.n_expert_used, ed = I.pd.emb_dim();
+    for (int l = 0; l < cfg.n_layers; ++l) {
+        const auto& w = I.L[l];
+        if (!prefill_dequant_supported(w.gu_type) || !prefill_dequant_supported(w.down_type) ||
+            !prefill_dequant_supported(w.hc_attn.type) || !prefill_dequant_supported(w.hc_ffn.type) ||
+            !prefill_dequant_supported(w.sh_gate.type) || (w.ple && !prefill_dequant_supported(w.plew.type)) ||
+            (w.recr ? !prefill_dequant_supported(w.qkv.type) || !prefill_dequant_supported(w.ssm_out.type)
+                    : !prefill_dequant_supported(w.wq.type) || !prefill_dequant_supported(w.wo.type)))
+            throw std::runtime_error("qwen4exp: blk." + std::to_string(l) +
+                                     " has a weight type without an FP16 dequant; set Q4X_PREFILL=0");
+    }
+    P->X = I.template dalloc<float>(C * HD);
+    P->emb = I.template dalloc<float>(C * H);
+    P->m = I.template dalloc<float>(C * H);
+    P->m2 = I.template dalloc<float>(C * H);
+    P->y = I.template dalloc<float>(C * H);
+    P->ffn = I.template dalloc<float>(C * H);
+    P->sh = I.template dalloc<float>(C * H);
+    P->inj = I.template dalloc<float>(C * hc);
+    P->inj2 = I.template dalloc<float>(C * hc);
+    P->hcs_base = I.template dalloc<float>(hc_mix_scratch_floats(I.hd, (int)C));
+    P->hcs = hc_mix_scratch_from(P->hcs_base, I.hd, (int)C);
+    const size_t gdn_n = C * (2 * (size_t)kGdnConvDim + 2 * (size_t)kGdnValueDim + 2 * (size_t)kGdnVHeads);
+    const size_t att_n = C * (2 * (size_t)nq + 3 * (size_t)nkv + 3 * (size_t)nq + idh + idn);
+    const size_t ple_n = ple_scratch_floats(I.pd, (int)C);
+    P->mix = I.template dalloc<float>(std::max({gdn_n, att_n, ple_n}));
+    P->ples = ple_scratch_from(P->mix, I.pd, (int)C);
+    float* q = P->mix;
+    auto take = [&](size_t n) { float* r = q; q += n; return r; };
+    P->qkv = take(C * kGdnConvDim);
+    P->z = take(C * kGdnValueDim);
+    P->beta = take(C * kGdnVHeads);
+    P->alpha = take(C * kGdnVHeads);
+    P->conv_out = take(C * kGdnConvDim);
+    P->gdn_out = take(C * kGdnValueDim);
+    q = P->mix;
+    P->qf = take(C * 2 * nq);
+    P->kr = take(C * nkv);
+    P->vr = take(C * nkv);
+    P->q_out = take(C * nq);
+    P->gate_out = take(C * nq);
+    P->k_out = take(C * nkv);
+    P->attn_o = take(C * nq);
+    P->kidx = take(C * idh);
+    P->qidx = take(C * idn);
+    P->rlog = I.template dalloc<float>(C * cfg.n_expert);
+    P->ew = I.template dalloc<float>(C * nu);
+    P->eids = I.template dalloc<int32_t>(C * nu);
+    P->sg = I.template dalloc<float>(C * ffs);
+    P->su = I.template dalloc<float>(C * ffs);
+    P->shh = I.template dalloc<float>(C * ffs);
+    P->gl = I.template dalloc<float>(C);
+    P->score_cap = (int64_t)C * (qsa_visible_pools((int64_t)I.opt.ctx - 1, I.qshape.kpool) + 1);
+    P->scores = I.template dalloc<float>((size_t)P->score_cap, false);
+    P->cells = I.template dalloc<int32_t>(C * qsa_max_sel(I.qshape), false);
+    P->n_sel = I.template dalloc<int32_t>(C);
+    P->pos4 = I.template dalloc<int32_t>(4 * C);
+    P->rows_d = I.template dalloc<int32_t>(C * nu);
+    P->pos_d = I.template dalloc<int32_t>(C * nu);
+    P->ple_rows_d = I.template dalloc<uint8_t>(C * I.pd.n_heads * I.pd.row_bytes(), false);
+    if (I.tok_type != GGMLType::Q8_0) P->tok_d = I.template dalloc<uint8_t>(C * I.tok_row_bytes, false);
+    P->gu = I.template dalloc<float>(C * 2 * ff, false);
+    P->ye = I.template dalloc<float>(C * nu * H, false);
+    P->m2h = I.template dalloc<__half>(C * H, false);
+    P->xe = I.template dalloc<__half>(C * nu * H, false);
+    P->hh = I.template dalloc<__half>(C * ff, false);
+    P->ewh = I.template dalloc<__half>((size_t)3 * ff * H, false);
+    // FP16 scratch for the largest dense weight and the widest activation rows.
+    const size_t wmax = std::max({(size_t)(lr + hc) * HD, (size_t)HD * lr, (size_t)kGdnConvDim * H,
+                                  (size_t)kGdnValueDim * H, (size_t)2 * nq * H, (size_t)nq * H, (size_t)ffs * H,
+                                  (size_t)HD * ed, (size_t)H * ed});
+    const size_t xmax = C * std::max({(size_t)HD, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H});
+    __half* wh = I.template dalloc<__half>(wmax, false);
+    __half* xh = I.template dalloc<__half>(xmax, false);
+    P->gemm = std::make_unique<PrefillGemm>(I.s, wh, wmax, xh, xmax);
+    P->h_eids = I.template halloc<int32_t>(C * nu);
+    P->h_pos4 = I.template halloc<int32_t>(4 * C);
+    P->h_rows = I.template halloc<int32_t>(C * nu);
+    P->h_pos = I.template halloc<int32_t>(C * nu);
+    prefill_detail::ck(cudaEventCreateWithFlags(&P->ids_ready, cudaEventDisableTiming), "cudaEventCreate");
+    P->h_emb = I.template halloc<float>(C * H);
+    P->h_ple_rows = I.template halloc<uint8_t>(C * I.pd.n_heads * I.pd.row_bytes() + 64);
+    if (I.tok_type != GGMLType::Q8_0) P->h_tok = I.template halloc<uint8_t>(C * I.tok_row_bytes);
+    P->dev_bytes = I.dev_bytes - before;
+    if (I.opt.verbose)
+        fprintf(stderr, "qwen4exp: prefill: chunk %d tokens, %.2f GB of device scratch, next-layer stream %.0f MB "
+                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB)\n",
+                P->C, P->dev_bytes / 1e9, P->opt.ring_bytes / 1048576.0);
+    return P;
+}
+
+// Whether prefill_run takes the batched path (otherwise it feeds the tokens to step()).
+template <class E>
+bool prefill_batched(const E& I) {
+    return I.pf && !I.act.enabled && !I.dumper.on && !I.trace;
+}
+
+// One chunk of T <= C tokens at position I.n_past; advances n_past. When logits_all is non-null the
+// LM head runs for every row and row t's logits go to logits_all + t * vocab (host).
+template <class E>
+void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
+    using namespace prefill_detail;
+    PrefillState& P = *I.pf;
+    const auto t0 = PClock::now();
+    const auto& cfg = I.cfg;
+    const cudaStream_t s = I.s;
+    const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden, hc = cfg.hc_mult, NL = cfg.n_layers;
+    const int nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
+    const int ff = cfg.n_ff_exp, ffs = cfg.n_ff_shexp, nu = I.n_used, NE = cfg.n_expert;
+    const int p0 = I.n_past;
+    if (T < 1 || T > P.C) throw std::logic_error("qwen4exp: prefill chunk size");
+    if (p0 + T > I.opt.ctx) throw std::runtime_error("qwen4exp: context full");
+    for (int t = 0; t < T; ++t)
+        if (ids[t] < 0 || ids[t] >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+
+    // ---- host inputs: PLE rows, embeddings, positions ----
+    {
+        const auto tp = PClock::now();
+        const int nh = I.pd.n_heads;
+        std::vector<int32_t> rows32((size_t)T * nh);
+        I.hasher->hash(ids, T, rows32.data());
+        std::vector<uint64_t> rows64(rows32.size());
+        for (size_t i = 0; i < rows32.size(); ++i) rows64[i] = (uint64_t)(uint32_t)rows32[i];
+        const PleBatchStats bs = I.ple_store->fetch_rows(rows64.data(), rows64.size(), P.h_ple_rows);
+        I.st.ple_rows += bs.rows;
+        I.st.ple_lru_hits += bs.lru_hits;
+        I.st.ple_seconds += secs(tp);
+    }
+    for (int t = 0; t < T; ++t) {
+        const uint8_t* row = I.tok_embd_host + (size_t)ids[t] * I.tok_row_bytes;
+        if (I.tok_type != GGMLType::Q8_0) {
+            std::memcpy(P.h_tok + (size_t)t * I.tok_row_bytes, row, I.tok_row_bytes);
+            continue;
+        }
+        float* e = P.h_emb + (size_t)t * H;
+        for (int b = 0; b < H / 32; ++b) {   // ggml dequantize_row_q8_0, as step()
+            const uint8_t* blk = row + (size_t)b * 34;
+            uint16_t dbits;
+            std::memcpy(&dbits, blk, 2);
+            const float d = fp16_to_fp32_host(dbits);
+            const int8_t* qs = reinterpret_cast<const int8_t*>(blk + 2);
+            for (int j = 0; j < 32; ++j) e[b * 32 + j] = (float)qs[j] * d;
+        }
+    }
+    {
+        std::vector<int32_t> pos(T);
+        for (int t = 0; t < T; ++t) pos[t] = p0 + t;
+        attn_text_positions(pos.data(), T, P.h_pos4);
+    }
+    ck(cudaMemcpyAsync(P.pos4, P.h_pos4, 4 * (size_t)T * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
+    if (I.tok_type != GGMLType::Q8_0) {
+        ck(cudaMemcpyAsync(P.tok_d, P.h_tok, (size_t)T * I.tok_row_bytes, cudaMemcpyHostToDevice, s), "embd rows H2D");
+        launch_dequant_rows_f32(I.tok_type, P.tok_d, (int64_t)T * H, 1.0f, P.emb, s);
+    } else {
+        ck(cudaMemcpyAsync(P.emb, P.h_emb, (size_t)T * H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+    }
+    ck(cudaMemcpyAsync(P.ple_rows_d, P.h_ple_rows, (size_t)T * I.pd.n_heads * I.pd.row_bytes(), cudaMemcpyHostToDevice,
+                       s),
+       "PLE rows H2D");
+    launch_hc_init(P.X, P.emb, H, hc, T, s);
+
+    double router_sync = 0, ssd_wait = 0;
+    size_t union_sum = 0, batches = 0, prefetched = 0;
+    std::vector<int> cnt(NE), off(NE + 1), fill(NE), order;
+    std::vector<int32_t> batch_ids;
+    std::vector<char> done;
+    moe::ExpertStore& st = *I.streamer;
+
+    for (int l = 0; l < NL; ++l) {
+        const auto& w = I.L[l];
+        // ---- PLE ----
+        if (w.ple) {
+            const PleDims& pd = I.pd;
+            launch_ple_dequant_rows(P.ple_rows_d, P.ples.emb, pd, T, w.plew.emb_scale, s);
+            P.gemm->dense(DenseW{w.plew.key, w.plew.type}, P.ples.emb, P.ples.key, pd.hc_dim(), pd.emb_dim(), T);
+            P.gemm->dense(DenseW{w.plew.value, w.plew.type}, P.ples.emb, P.ples.value, pd.n_embd, pd.emb_dim(), T);
+            launch_ple_gate_norm(P.X, P.ples.key, P.ples.value, w.plew, pd, T, P.ples.gate, P.ples.gated, P.ples.normed,
+                                 s);
+            launch_ple_conv_add(P.X, P.ples.gated, P.ples.normed, w.plew.conv1d, I.ple_conv, pd, T, P.ples.conv, s);
+        }
+        // ---- token mixer ----
+        hc_mix(I, P, P.X, w.hc_attn, T, P.m, P.inj);
+        if (w.recr) {
+            P.gemm->dense(w.qkv, P.m, P.qkv, kGdnConvDim, H, T);
+            P.gemm->dense(w.zgate, P.m, P.z, kGdnValueDim, H, T);
+            P.gemm->dense(w.beta, P.m, P.beta, kGdnVHeads, H, T);
+            P.gemm->dense(w.alpha, P.m, P.alpha, kGdnVHeads, H, T);
+            GdnConvArgs ca;
+            ca.qkv = P.qkv;
+            ca.conv_w = w.conv1d;
+            ca.conv_state = I.gdn_conv[l];
+            ca.out = P.conv_out;
+            ca.T = T;
+            ca.eps = cfg.norm_eps;
+            ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
+            GdnDeltaArgs da;
+            da.qkv_conv = P.conv_out;
+            da.beta_raw = P.beta;
+            da.alpha_raw = P.alpha;
+            da.dt_bias = w.dt_bias;
+            da.ssm_a = w.ssm_a;
+            da.z = P.z;
+            da.norm_w = w.ssm_norm;
+            da.state = I.gdn_state[l];
+            da.out = P.gdn_out;
+            da.T = T;
+            da.eps = cfg.norm_eps;
+            ck(launch_gdn_delta(da, s), "launch_gdn_delta");
+            P.gemm->dense(w.ssm_out, P.gdn_out, P.y, H, kGdnValueDim, T);
+        } else {
+            P.gemm->dense(w.wq, P.m, P.qf, 2 * nq, H, T);
+            P.gemm->dense(w.wk, P.m, P.kr, nkv, H, T);
+            P.gemm->dense(w.wv, P.m, P.vr, nkv, H, T);
+            P.gemm->f32(w.idx_k, P.m, P.kidx, cfg.indexer_head_dim, H, T);
+            const int64_t last = (int64_t)p0 + T - 1;
+            if (qsa_is_dense(last, I.qshape)) {
+                ck(launch_attn_qk_norm_rope(I.ashape, P.qf, P.kr, w.q_norm, w.k_norm, P.pos4, T, P.q_out, P.gate_out,
+                                            P.k_out, s),
+                   "launch_attn_qk_norm_rope");
+                ck(launch_attn_kv_append(I.ashape, P.k_out, P.vr, p0, T, I.kv[l], s), "launch_attn_kv_append");
+                launch_qsa_append_keys(I.qshape, I.qsa[l], P.kidx, T, w.idx_k_norm, s);
+                ck(launch_attn_prefill(I.ashape, P.q_out, P.gate_out, I.kv[l], p0, T, P.attn_o, s), "launch_attn_prefill");
+            } else {
+                P.gemm->f32(w.idx_q, P.m, P.qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, T);
+                VerifyAttnArgs va;
+                va.shape = I.ashape;
+                va.q_full = P.qf;
+                va.k_raw = P.kr;
+                va.v_raw = P.vr;
+                va.q_norm = w.q_norm;
+                va.k_norm = w.k_norm;
+                va.pos4 = P.pos4;
+                va.cache = I.kv[l];
+                va.q_out = P.q_out;
+                va.gate_out = P.gate_out;
+                va.k_out = P.k_out;
+                va.out = P.attn_o;
+                va.qshape = I.qshape;
+                va.qsa = &I.qsa[l];
+                va.idx_k_raw = P.kidx;
+                va.idx_q = P.qidx;
+                va.idx_k_norm = w.idx_k_norm;
+                va.idx_q_norm = w.idx_q_norm;
+                va.scores = P.scores;
+                va.score_cap = P.score_cap;
+                va.cells = P.cells;
+                va.n_sel = P.n_sel;
+                va.p0 = p0;
+                va.T = T;
+                launch_verify_attn(va, s);
+            }
+            P.gemm->dense(w.wo, P.attn_o, P.y, H, nq, T);
+        }
+        launch_hc_combine(P.X, P.y, P.inj, H, hc, T, s);
+        // ---- FFN head and router ----
+        hc_mix(I, P, P.X, w.hc_ffn, T, P.m2, P.inj2);
+        P.gemm->f32(w.router, P.m2, P.rlog, NE, H, T);
+        launch_router_topk_rows(P.rlog, I.rp, T, P.eids, P.ew, s);
+        ck(cudaMemcpyAsync(P.h_eids, P.eids, (size_t)T * nu * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+        ck(cudaEventRecord(P.ids_ready, s), "cudaEventRecord");
+        // shared expert and its gate (they need only m2): queued behind the readback, they run while the
+        // host builds the union
+        P.gemm->dense(w.sh_gate, P.m2, P.sg, ffs, H, T);
+        P.gemm->dense(w.sh_up, P.m2, P.su, ffs, H, T);
+        launch_expert_silu_glu(P.sg, P.su, P.shh, T * ffs, s);
+        P.gemm->dense(w.sh_down, P.shh, P.sh, H, ffs, T);
+        P.gemm->f32(w.sh_gate_inp, P.m2, P.gl, 1, H, T);
+        launch_prefill_to_f16(P.m2, P.m2h, (size_t)T * H, s);
+        {
+            const auto tr = PClock::now();
+            ck(cudaEventSynchronize(P.ids_ready), "router sync");
+            router_sync += secs(tr);
+        }
+        // ---- union of the routed experts: per expert its (token, rank) pairs, token ascending ----
+        std::fill(cnt.begin(), cnt.end(), 0);
+        for (int i = 0; i < T * nu; ++i) {
+            const int e = P.h_eids[i];
+            if (e < 0 || e >= NE)
+                throw std::runtime_error("qwen4exp: router returned expert id " + std::to_string(e) + " at layer " +
+                                         std::to_string(l) + " (non-finite router logits?)");
+            cnt[e]++;
+        }
+        off[0] = 0;
+        for (int e = 0; e < NE; ++e) off[e + 1] = off[e] + cnt[e];
+        std::copy(off.begin(), off.end() - 1, fill.begin());
+        for (int t = 0; t < T; ++t)
+            for (int k = 0; k < nu; ++k) {
+                const int e = P.h_eids[t * nu + k];
+                for (int j = 0; j < k; ++j)
+                    if (P.h_eids[t * nu + j] == e)
+                        throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(e));
+                P.h_rows[fill[e]] = t;
+                P.h_pos[t * nu + k] = fill[e];
+                fill[e]++;
+            }
+        ck(cudaMemcpyAsync(P.rows_d, P.h_rows, (size_t)T * nu * sizeof(int32_t), cudaMemcpyHostToDevice, s), "rows H2D");
+        ck(cudaMemcpyAsync(P.pos_d, P.h_pos, (size_t)T * nu * sizeof(int32_t), cudaMemcpyHostToDevice, s),
+           "pos H2D");
+        // every (token, rank) pair's input row, in expert order: expert e's rows are xe[off[e] ..)
+        launch_prefill_gather_rows(P.m2h, T, P.rows_d, T * nu, H, P.xe, s);
+        order.clear();
+        for (int e = 0; e < NE; ++e)
+            if (cnt[e] && st.in_vram(l, e)) order.push_back(e);
+        for (int e = 0; e < NE; ++e)
+            if (cnt[e] && !st.in_vram(l, e)) order.push_back(e);
+        union_sum += order.size();
+        // Batch size: the whole union when a quarter of the class's VRAM slots and half of its admission
+        // part hold it (one batch per layer: every read is issued at once), else those bounds.
+        const size_t adm = I.streamer->ram_slots(l) * (size_t)(100 - I.opt.plan.ram_profile_pct) / 100;
+        const int B = (int)std::max<size_t>(1, std::min<size_t>({(size_t)NE, std::max<size_t>(nu, st.vram_slots(l) / 4),
+                                                                  std::max<size_t>(1, adm / 2)}));
+        const size_t mat_n = (size_t)ff * H, gu_n = 2 * mat_n;
+        // gate and up back to back in the slot (the usual layout): one dequant for both
+        const bool gu_joint = st.part_offset(l, 1) == st.part_offset(l, 0) + st.part_len(l, 0);
+        auto compute = [&](int e, const moe::ExpertRef& r) {
+            if (gu_joint) {
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)gu_n, P.ewh, s);
+            } else {
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)mat_n, P.ewh, s);
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 1), (int64_t)mat_n, P.ewh + mat_n, s);
+            }
+            launch_prefill_dequant_f16(w.down_type, r.dev + st.part_offset(l, 2), (int64_t)mat_n, P.ewh + gu_n, s);
+            const int n_e = cnt[e];
+            P.gemm->f16(P.ewh, P.xe + (size_t)off[e] * H, P.gu, 2 * ff, H, n_e);
+            launch_prefill_swiglu_f16(P.gu, n_e, ff, P.hh, s);
+            P.gemm->f16(P.ewh + gu_n, P.hh, P.ye + (size_t)off[e] * H, H, ff, n_e);
+        };
+        for (size_t b0 = 0; b0 < order.size(); b0 += (size_t)B) {
+            const int nb = (int)std::min<size_t>((size_t)B, order.size() - b0);
+            batch_ids.assign(order.begin() + (long)b0, order.begin() + (long)b0 + nb);
+            st.begin_layer(l, batch_ids.data(), nb, nullptr);
+            ++batches;
+            if (b0 + (size_t)nb >= order.size() && l + 1 < NL && P.opt.ring_bytes > 0 && 10 * order.size() >= 9 * (size_t)NE) {
+                // next-layer stream: layer l + 1's experts in neither tier, ascending id, within the budget;
+                // only when this layer's union covered >= 90 % of the experts (then layer l + 1's will
+                // too, and a guessed read is almost never wasted; small chunks would only clog the SSD)
+                const size_t eb = I.streamer->ram_slot_bytes(l + 1);
+                std::vector<int32_t> pre;
+                for (int e = 0; e < NE && (pre.size() + 1) * eb <= P.opt.ring_bytes; ++e)
+                    if (!st.in_vram(l + 1, e) && !st.in_ram(l + 1, e)) pre.push_back(e);
+                if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size());
+                prefetched += pre.size();
+            }
+            done.assign(nb, 0);
+            for (int k = 0; k < nb; ++k) {
+                const moe::ExpertRef& r = st.ref(k);
+                if (!r.uploaded) continue;
+                if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
+                compute(batch_ids[k], r);
+                done[k] = 1;
+            }
+            for (;;) {
+                const auto tw = PClock::now();
+                const int k = st.next_ready();
+                ssd_wait += secs(tw);
+                if (k < 0) break;
+                if (done[k]) continue;
+                const moe::ExpertRef& r = st.ref(k);
+                if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
+                compute(batch_ids[k], r);
+                done[k] = 1;
+            }
+            for (int k = 0; k < nb; ++k)
+                if (!done[k]) throw std::logic_error("qwen4exp: prefill expert never became usable");
+            st.end_layer(s);
+        }
+        // ---- ordered reduce + gated shared expert, residual ----
+        launch_prefill_moe_combine(P.ew, P.ye, P.pos_d, P.sh, P.gl, T, nu, H, P.ffn, s);
+        launch_hc_combine(P.X, P.ffn, P.inj2, H, hc, T, s);
+    }
+    // ---- head: the last row (every row for logits_all), with the decode kernels ----
+    const int V = cfg.vocab_size;
+    for (int t = logits_all ? 0 : T - 1; t < T; ++t) {
+        if (!launch_hc_mix(P.X + (size_t)t * HD, I.head_mix, I.hd, 1, I.hcs, I.result_norm, nullptr, s, &I.actx))
+            throw std::runtime_error("qwen4exp: launch_hc_mix (head) rejected its arguments");
+        I.gemv(I.w_out, I.result_norm, I.logits_d, V, H);
+        if (logits_all)
+            ck(cudaMemcpyAsync(logits_all + (size_t)t * V, I.logits_d, (size_t)V * sizeof(float), cudaMemcpyDeviceToHost,
+                               s),
+               "logits D2H");
+    }
+    ck(cudaGetLastError(), "prefill launch");
+    ck(cudaStreamSynchronize(s), "prefill sync");
+    const double dt = secs(t0);
+    I.n_past += T;
+    I.st.tokens += (uint64_t)T;
+    I.st.step_seconds += dt;
+    I.st.ssd_wait_seconds += ssd_wait;
+    I.poll_device();
+    if (I.opt.verbose)
+        fprintf(stderr,
+                "qwen4exp: prefill chunk %d tokens at %d: %.3f s (%.1f tok/s), union %.1f experts/layer in %zu batches, "
+                "router sync %.3f s, SSD wait %.3f s, next-layer prefetch %zu experts\n",
+                T, p0, dt, T / dt, (double)union_sum / NL, batches, router_sync, ssd_wait, prefetched);
+}
+
+// The prompt ids[0..n): batched chunks when prefill_batched(I), else step(id, dump) per token. With
+// logits_all (host, n * vocab floats) every position's logits are returned.
+template <class E>
+void prefill_run(E& I, const int32_t* ids, int n, float* logits_all, bool dump) {
+    if (!prefill_batched(I)) {
+        for (int i = 0; i < n; ++i) {
+            I.step(ids[i], dump);
+            if (logits_all)
+                prefill_detail::ck(cudaMemcpy(logits_all + (size_t)i * I.cfg.vocab_size, I.logits_d,
+                                              (size_t)I.cfg.vocab_size * sizeof(float), cudaMemcpyDeviceToHost),
+                                   "logits D2H");
+        }
+        return;
+    }
+    for (int i = 0; i < n; i += I.pf->C) {
+        const int T = std::min(I.pf->C, n - i);
+        prefill_chunk(I, ids + i, T, logits_all ? logits_all + (size_t)i * I.cfg.vocab_size : nullptr);
+    }
+}
+
 } // namespace nt::q4x
