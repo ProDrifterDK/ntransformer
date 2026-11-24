@@ -37,7 +37,9 @@ static_assert(kGdnConvK == 4, "the conv window below is unrolled for K = 4");
 // seq = [state slot 0, 1, 2 | x_0, x_1, ...]; ssm_conv sums k = 0..3 in order
 // (ops.cpp:9981-9988). Only chunk 0 touches the conv state: it reads the old slots first and
 // writes the new ones (the last 3 raw inputs, seq[T .. T + 2]) after its own tokens, and no
-// other chunk reads the state, so there is no cross-block race.
+// other chunk reads the state, so there is no cross-block race. kWriteState = false (verify
+// window) skips that write and nothing else.
+template <bool kWriteState>
 __global__ void __launch_bounds__(kConvThreads)
 k_gdn_conv(const float* __restrict__ qkv, int qkv_stride, const float* __restrict__ conv_w,
            float* __restrict__ conv_state, float* __restrict__ out, float* __restrict__ silu_out,
@@ -87,7 +89,7 @@ k_gdn_conv(const float* __restrict__ qkv, int qkv_stride, const float* __restric
         a2 = x;
     }
 
-    if (blockIdx.y == 0) {
+    if (kWriteState && blockIdx.y == 0) {
 #pragma unroll
         for (int i = 0; i < kGdnConvK - 1; ++i) {
             const int idx = T + i;
@@ -135,6 +137,8 @@ __device__ __forceinline__ float dot4(const float4& a, const float4& b) {
 //   S *= exp(g); d_j = (v_j - sum_i S[i][j] k_i) * beta; S[i][j] += k_i d_j;
 //   o_j = sum_i S[i][j] q_i / sqrt(128), with q and k from k-head h % 16 (tiled broadcast).
 // The xor butterflies leave the same sum in every lane, so all lanes update with the same d_j.
+// kWriteState = false (verify window) skips the final state store and nothing else.
+template <bool kWriteState>
 __global__ void __launch_bounds__(kDeltaThreads)
 k_gdn_delta(DeltaParams p) {
     constexpr int C = kGdnConvDim;
@@ -220,9 +224,11 @@ k_gdn_delta(DeltaParams p) {
         }
     }
 
+    if (kWriteState) {
 #pragma unroll
-    for (int r = 0; r < kRowsPerWarp; ++r)
-        *reinterpret_cast<float4*>(S + (size_t)(j0 + r) * D + lane * 4) = s[r];
+        for (int r = 0; r < kRowsPerWarp; ++r)
+            *reinterpret_cast<float4*>(S + (size_t)(j0 + r) * D + lane * 4) = s[r];
+    }
 }
 
 bool aligned16(const void* ptr) { return (reinterpret_cast<uintptr_t>(ptr) & 15u) == 0; }
@@ -235,8 +241,12 @@ cudaError_t launch_gdn_conv(const GdnConvArgs& a, cudaStream_t stream) {
         return kInvalidValue;
     if (a.T == 0) return cudaSuccess;
     const dim3 grid(kConvHeads, (a.T + kConvTokensPerBlock - 1) / kConvTokensPerBlock);
-    k_gdn_conv<<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
-                                                  a.silu_out, a.T, a.eps);
+    if (a.write_state)
+        k_gdn_conv<true><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
+                                                            a.silu_out, a.T, a.eps);
+    else
+        k_gdn_conv<false><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
+                                                             a.silu_out, a.T, a.eps);
     return cudaGetLastError();
 }
 
@@ -248,7 +258,10 @@ cudaError_t launch_gdn_delta(const GdnDeltaArgs& a, cudaStream_t stream) {
     if (a.T == 0) return cudaSuccess;
     DeltaParams p{a.qkv_conv, a.beta_raw, a.alpha_raw, a.ba_stride, a.dt_bias, a.ssm_a, a.z,
                   a.z_stride, a.norm_w, a.state, a.out, a.o_raw, a.beta_out, a.g_out, a.T, a.eps};
-    k_gdn_delta<<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
+    if (a.write_state)
+        k_gdn_delta<true><<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
+    else
+        k_gdn_delta<false><<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
     return cudaGetLastError();
 }
 

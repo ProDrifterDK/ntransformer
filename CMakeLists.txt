@@ -178,6 +178,7 @@ set(Q4X_PRECISE_SOURCES
     src/model/qwen4exp/q4x_moe.cu
     src/model/qwen4exp/q4x_dense.cu
     src/model/qwen4exp/q4x_moe_prefill.cu
+    src/model/qwen4exp/q4x_verify.cu
     # Shared GPU quant and expert kernels (DESIGN-v2b 2.3), parity-checked like the q4x kernels
     src/quant/gpu/gemv.cu
     src/quant/gpu/dequant.cu
@@ -205,6 +206,7 @@ set(Q4X_TEST_SOURCES
     tests/test_q4x_attn.cu
     tests/test_q4x_qsa.cu
     tests/test_q4x_moe.cu
+    tests/test_q4x_verify.cu
     tests/test_q4x_streamer.cpp
     tests/test_q4x_ple_store.cpp
     tests/test_q4x_lanes.cpp
@@ -267,7 +269,7 @@ if(USE_HIP)
     set_source_files_properties(${CUDA_SOURCES} tests/test_peer_cache.cu
         tests/test_ds41_q8.cu src/model/ds41/ds41_shared.cu src/model/ds41/ds41_attention.cu
         ${Q4X_PRECISE_SOURCES} tests/test_q4x_gdn.cu tests/test_q4x_hc_ple.cu
-        tests/test_q4x_attn.cu tests/test_q4x_qsa.cu tests/test_q4x_moe.cu
+        tests/test_q4x_attn.cu tests/test_q4x_qsa.cu tests/test_q4x_moe.cu tests/test_q4x_verify.cu
         PROPERTIES LANGUAGE HIP)
     set(MOE_TEST_CU ${MOE_TEST_SOURCES})
     list(FILTER MOE_TEST_CU INCLUDE REGEX "\\.cu$")
@@ -281,7 +283,7 @@ if(USE_HIP)
         src/model/glm5/glm5_gpu2.cu tests/test_ds41_q8.cu
         src/model/qwen4exp/q4x_head.cu ${Q4X_PRECISE_SOURCES}
         tests/test_q4x_gdn.cu tests/test_q4x_hc_ple.cu tests/test_q4x_attn.cu
-        tests/test_q4x_qsa.cu tests/test_q4x_moe.cu
+        tests/test_q4x_qsa.cu tests/test_q4x_moe.cu tests/test_q4x_verify.cu
         PROPERTIES COMPILE_OPTIONS -fno-finite-math-only)
 endif()
 

@@ -106,10 +106,16 @@ __global__ void k_kv_append(const float* __restrict__ k, const float* __restrict
 // butterfly, and each output dim is one thread's sequential fma chain. A cell
 // a query must not see contributes p = 0 exactly against a finite V, so its
 // running max, sum and accumulator are unchanged.
+//
+// Verify windows (TQ == 1, grid.x = T): with n_cells_dev, query t reads its
+// own list cells + t * cell_stride of n_cells_dev[t] entries (clamped to
+// [0, cell_stride]); list entries outside the cache read cell 0 instead of
+// faulting. Valid lists take exactly the decode path's instructions.
 template <int TQ>
 __global__ void __launch_bounds__(kThreads)
 k_attn(const float* __restrict__ q, const float* __restrict__ gate, const __half* __restrict__ kc,
        const __half* __restrict__ vc, int capacity, const int32_t* __restrict__ cells, int n_cells,
+       int cell_stride, const int32_t* __restrict__ n_cells_dev,
        int n_past, int T, int n_head, int group, float kq_scale, float* __restrict__ out) {
     __shared__ float s_q[TQ * D];
     __shared__ __align__(16) __half s_kv[kTileK * kKvPitch];
@@ -135,6 +141,10 @@ k_attn(const float* __restrict__ q, const float* __restrict__ gate, const __half
 #pragma unroll
     for (int qi = 0; qi < TQ; ++qi) acc[qi] = 0.0f;
 
+    if (cells && n_cells_dev) {
+        cells += (size_t)t0 * cell_stride;
+        n_cells = min(max(n_cells_dev[t0], 0), cell_stride);
+    }
     auto query_len = [&](int qi) { return cells ? n_cells : n_past + t0 + qi + 1; };
     const int max_len = query_len(nq - 1);
     // Loads one tile of f16 rows into s_kv in 16-byte chunks (rows are 512 B
@@ -146,7 +156,11 @@ k_attn(const float* __restrict__ q, const float* __restrict__ gate, const __half
             const int j = i / kChunks, c = i % kChunks;
             uint4 val = make_uint4(0u, 0u, 0u, 0u);
             if (j < tile_n) {
-                const int cell = cells ? cells[c0 + j] : c0 + j;
+                int cell = c0 + j;
+                if (cells) {
+                    cell = cells[c0 + j];
+                    if ((unsigned)cell >= (unsigned)capacity) cell = 0;
+                }
                 val = *reinterpret_cast<const uint4*>(base + (size_t)cell * D + c * 8);
             }
             *reinterpret_cast<uint4*>(s_kv + j * kKvPitch + c * 8) = val;
@@ -283,8 +297,21 @@ cudaError_t launch_attn_decode(const AttnShape& shape, const float* q, const flo
     if (!cells && n_cells > cache.capacity) return cudaErrorInvalidValue;
     // Dense decode is prefill of one query at cell n_cells - 1 (same kernel body).
     k_attn<1><<<dim3(1, shape.n_head), kThreads, 0, stream>>>(
-        q, gate, cache.k, cache.v, cache.capacity, cells, n_cells, cells ? 0 : n_cells - 1, 1, shape.n_head,
-        shape.n_head / shape.n_head_kv, shape.kq_scale, out);
+        q, gate, cache.k, cache.v, cache.capacity, cells, n_cells, 0, nullptr, cells ? 0 : n_cells - 1, 1,
+        shape.n_head, shape.n_head / shape.n_head_kv, shape.kq_scale, out);
+    return cudaGetLastError();
+}
+
+cudaError_t launch_attn_window(const AttnShape& shape, const float* q, const float* gate, AttnKvCache cache,
+                               const int32_t* cells, int cell_stride, const int32_t* n_cells, int n_past, int T,
+                               float* out, cudaStream_t stream) {
+    if (!shape_ok(shape) || T < 0 || n_past < 0 || n_past + T > cache.capacity) return cudaErrorInvalidValue;
+    if (cells && (!n_cells || cell_stride < 1)) return cudaErrorInvalidValue;
+    if (T == 0) return cudaSuccess;
+    // Query t is the decode of cell n_past + t: same kernel body, one query per block.
+    k_attn<1><<<dim3(T, shape.n_head), kThreads, 0, stream>>>(
+        q, gate, cache.k, cache.v, cache.capacity, cells, 0, cells ? cell_stride : 0, cells ? n_cells : nullptr,
+        n_past, T, shape.n_head, shape.n_head / shape.n_head_kv, shape.kq_scale, out);
     return cudaGetLastError();
 }
 
@@ -294,7 +321,7 @@ cudaError_t launch_attn_prefill(const AttnShape& shape, const float* q, const fl
     if (T == 0) return cudaSuccess;
     const dim3 grid((T + kTileQPrefill - 1) / kTileQPrefill, shape.n_head);
     k_attn<kTileQPrefill><<<grid, kThreads, 0, stream>>>(
-        q, gate, cache.k, cache.v, cache.capacity, nullptr, 0, n_past, T, shape.n_head,
+        q, gate, cache.k, cache.v, cache.capacity, nullptr, 0, 0, nullptr, n_past, T, shape.n_head,
         shape.n_head / shape.n_head_kv, shape.kq_scale, out);
     return cudaGetLastError();
 }
