@@ -271,6 +271,8 @@ public:
     bool in_vram(int layer, int expert) const;
     bool in_ram(int layer, int expert) const;
     bool in_profile(int layer, int expert) const;   // a profile expert (in its slot or in VRAM)
+    // VRAM membership of every pair, [n_layers][n_experts], 1 = in VRAM (Q4X_ROUTE_PRIOR).
+    std::vector<uint8_t> vram_resident() const;
 
     struct Impl;
 private:

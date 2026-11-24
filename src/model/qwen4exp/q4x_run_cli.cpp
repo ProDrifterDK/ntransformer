@@ -242,18 +242,28 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     j += b;
     j += "  \"split\": " + json_str(moe::split_name(pl.split)) + ", \"regime\": " + json_str(moe::regime_name(pl.regime)) + ",\n";
     const EngineStats es = eng.stats();
+    // The approximate modes in force (A1), as a list of "name=value" strings; [] in exact mode.
+    std::string approx;
+    for (std::string a = approximate_modes(eo); !a.empty();) {
+        const size_t c = a.find(", ");
+        approx += (approx.empty() ? "" : ", ") + json_str(a.substr(0, c));
+        a = c == std::string::npos ? std::string() : a.substr(c + 2);
+    }
     snprintf(b, sizeof b,
              "  \"plan_vram_cache_gb\": %.3f, \"plan_ram_arena_gib\": %.3f, \"vram_tier_slots\": %zu, "
              "\"ram_tier_slots\": %zu, \"engine_vram_gb\": %.3f, \"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, "
-             "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [],\n",
+             "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [%s], "
+             "\"tail_skipped\": %llu, \"hc_q8_tensors\": %zu,\n",
              pl.vram_cache_bytes / 1e9, pl.ram_arena_bytes / 1073741824.0, es.vram_tier_slots, es.ram_tier_slots,
              es.engine_vram_bytes / 1e9, es.device_used_peak / 1e9, es.pinned_bytes / 1073741824.0, pl.ram_profile_pct,
-             pl.pool_workers, pl.repeatable ? "true" : "false");
+             pl.pool_workers, pl.repeatable ? "true" : "false", approx.c_str(), (unsigned long long)es.tail_skipped,
+             es.hc_q8_tensors);
     j += b;
     j += "  \"profile\": " + json_str(eo.profile) + ",\n";
     const char* env_keys[] = {"Q4X_VRAM_GB", "Q4X_RAM_GB", "Q4X_DEVICE_MAX_GB", "Q4X_DEVICE_RESERVE_GB", "Q4X_MISS_SPLIT",
                               "Q4X_MISS_SHARE", "Q4X_CPU_WORKERS", "Q4X_READERS", "Q4X_PROFILE", "Q4X_RAM_PROFILE_PCT",
-                              "Q4X_ACT_Q8", "Q4X_PIPELINE", "Q4X_SWAP_EVERY", "Q4X_SWAP_MAX", "Q4X_PROFILE_OUT"};
+                              "Q4X_ACT_Q8", "Q4X_PIPELINE", "Q4X_SWAP_EVERY", "Q4X_SWAP_MAX", "Q4X_PROFILE_OUT",
+                              "Q4X_ROUTE_TAIL_SKIP", "Q4X_ROUTE_PRIOR", "Q4X_HC_Q8"};
     j += "  \"env\": {";
     bool first = true;
     for (const char* k : env_keys) {

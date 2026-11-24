@@ -434,6 +434,24 @@ void EngineOptions::from_env() {
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
+    route_tail_skip = env_int("Q4X_ROUTE_TAIL_SKIP", route_tail_skip, 0, 9);
+    route_prior = (float)env_double("Q4X_ROUTE_PRIOR", route_prior);
+    hc_q8 = env_int("Q4X_HC_Q8", hc_q8 ? 1 : 0, 0, 1) != 0;
+}
+
+std::string approximate_modes(const EngineOptions& opt) {
+    std::string s;
+    char b[64];
+    if (opt.route_tail_skip > 0) {
+        std::snprintf(b, sizeof b, "route_tail_skip=%d", opt.route_tail_skip);
+        s += b;
+    }
+    if (opt.route_prior > 0.0f) {
+        std::snprintf(b, sizeof b, "%sroute_prior=%g", s.empty() ? "" : ", ", (double)opt.route_prior);
+        s += b;
+    }
+    if (opt.hc_q8) s += s.empty() ? "hc_q8" : ", hc_q8";
+    return s;
 }
 
 namespace {
@@ -465,7 +483,7 @@ std::string default_profile_path(const GGUFLoader& ld) {
 
 } // namespace
 
-moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx) {
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx, bool hc_q8) {
     moe::MoeFootprint fp;
     fp.n_layers = cfg.n_layers;
     fp.n_expert = cfg.n_expert;
@@ -473,6 +491,12 @@ moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int 
     using TC = TensorClass;
     fp.dense_gpu = inv.class_bytes[(int)TC::DenseOther] + inv.class_bytes[(int)TC::SharedExpert] +
                    (inv.output ? inv.class_bytes[(int)TC::Output] : inv.class_bytes[(int)TC::TokenEmbd]);
+    // Q4X_HC_Q8: each BF16 hyper-connection down/up projection is uploaded as Q8_0 (34 B per 32
+    // values instead of 64), the bytes Engine::Impl::hc_q8_weight allocates.
+    for (int l = 0; hc_q8 && l < cfg.n_layers && l < (int)inv.layers.size(); ++l)
+        for (const char* suf : {"hc_attn_down.weight", "hc_attn_up.weight", "hc_ffn_down.weight", "hc_ffn_up.weight"})
+            if (const GGUFTensorInfo* ti = inv.layers[l].get(suf); ti && ti->ggml_type == GGMLType::BF16)
+                fp.dense_gpu -= ti->nbytes - ti->nbytes / 64 * 34;
     fp.ple_table = inv.class_bytes[(int)TC::PleTable];
     uint64_t state = kScratchBytes;
     const uint64_t pools = (uint64_t)ctx / (uint64_t)std::max(1, cfg.indexer_kpool) + 1;
@@ -506,7 +530,7 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
         *err = "more layers than the planner holds";
         return false;
     }
-    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx);
+    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx, opt->hc_q8);
     for (int l = 0; l < fp.n_layers; ++l) {
         if (fp.pair[l] < 0) {
             *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
@@ -560,6 +584,9 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     if (p.ssd_bytes > 0)
         plan_reason(&p, prefetch_enabled(p) ? "next-layer prefetch on (Q4X_PREFETCH=1)"
                                             : "next-layer prefetch off (Q4X_PREFETCH=1 turns it on; Q10 measured it below 5 %)");
+    const std::string approx = approximate_modes(*opt);
+    plan_reason(&p, approx.empty() ? std::string("exact: no approximate mode")
+                                   : "approximate: " + approx + " (the output differs from exact mode)");
     opt->device_reserve_gb = reserve;
     opt->plan = p;
     opt->hw = hp;
@@ -695,6 +722,11 @@ struct Engine::Impl {
     volatile int32_t* pmail_h = nullptr;
     NextLayerPrefetch pf;
     PrefetchStats pf_base;
+    // Approximate modes (A1): the tail-skip rank in force (0 off), and Q4X_ROUTE_PRIOR's residency
+    // table [n_layers][n_expert] (1 = in VRAM at the step's start), host copy and device copy.
+    int tail_skip = 0;
+    uint8_t* prior_res_h = nullptr;
+    uint8_t* prior_res_d = nullptr;
 
     int n_past = 0;
     int n_used = 10;
@@ -898,6 +930,42 @@ struct Engine::Impl {
         return DenseW{upload_raw(ti), ti->ggml_type};
     }
 
+    // Q4X_HC_Q8: a BF16 matrix uploaded as Q8_0 blocks with ggml's reference rounding
+    // (quantize_row_q8_0_ref, as Strata's q8_0_of_bf16): d = amax / 127 stored as fp16 (round to
+    // nearest even), q = roundf(x * (1 / d)) with the f32 d.
+    DenseW hc_q8_weight(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
+        need(ti, what);
+        if (ti->ggml_type != GGMLType::BF16 || ti->shape.size() < 2 || ti->shape[0] != cols || ti->shape[1] != rows ||
+            cols % 32 != 0 || (size_t)cols * (size_t)rows * 2 != ti->nbytes)
+            throw std::runtime_error("qwen4exp: Q4X_HC_Q8: " + what + " is not a BF16 [" + std::to_string(cols) +
+                                     ", " + std::to_string(rows) + "] matrix");
+        const size_t n = (size_t)cols * (size_t)rows;
+        std::vector<uint8_t> q(n / 32 * 34);
+        const uint64_t off = abs_offset(ti);
+        for (size_t pos = 0; pos < ti->nbytes; pos += kLoadChunk) {   // kLoadChunk: whole 32-value blocks
+            const size_t len = std::min(kLoadChunk, ti->nbytes - pos);
+            const size_t in_off = read_range(ti->shard, off + pos, len);
+            const uint16_t* h = reinterpret_cast<const uint16_t*>(staging + in_off);
+            for (size_t b = 0; b < len / 64; ++b) {
+                float v[32], amax = 0.0f;
+                for (int j = 0; j < 32; ++j) {
+                    v[j] = bf16_to_fp32_host(h[b * 32 + j]);
+                    amax = std::max(amax, std::fabs(v[j]));
+                }
+                const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+                uint8_t* o = q.data() + (pos / 64 + b) * 34;
+                const __half dh = __float2half_rn(d);
+                std::memcpy(o, &dh, 2);
+                for (int j = 0; j < 32; ++j) o[2 + j] = (uint8_t)(int8_t)std::lround(v[j] * id);
+            }
+        }
+        uint8_t* dev = dalloc<uint8_t>(q.size(), false);
+        ck(cudaMemcpy(dev, q.data(), q.size(), cudaMemcpyHostToDevice), "upload H2D");
+        resident_bytes += q.size();
+        st.hc_q8_tensors++;
+        return DenseW{dev, GGMLType::Q8_0};
+    }
+
     // F32 tensor; BF16 and F16 are converted to F32 on the host (exact).
     const float* f32(const GGUFTensorInfo* ti, const std::string& what, int64_t n) {
         need(ti, what);
@@ -1020,18 +1088,29 @@ struct Engine::Impl {
                 const std::string sd = side;
                 hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
                 std::vector<DenseW> ws;
+                bool q8 = false;
                 if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
                     ws.push_back(dense(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult));
                     hw.down_inject = static_cast<const uint8_t*>(ws.back().w);
                 } else {
-                    ws.push_back(dense(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
-                                       cfg.hc_low_rank));
+                    // Q4X_HC_Q8 (approximate): BF16 down/up as Q8_0, the inject rows as stored (Strata).
+                    const GGUFTensorInfo* dn = T(("hc_" + sd + "_down.weight").c_str());
+                    const GGUFTensorInfo* upi = T(("hc_" + sd + "_up.weight").c_str());
+                    q8 = opt.hc_q8 && dn && upi && dn->ggml_type == GGMLType::BF16 && upi->ggml_type == GGMLType::BF16;
+                    ws.push_back(q8 ? hc_q8_weight(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank)
+                                    : dense(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank));
                     hw.down = static_cast<const uint8_t*>(ws.back().w);
-                    ws.push_back(dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
-                                       cfg.hc_mult));
-                    hw.inject = static_cast<const uint8_t*>(ws.back().w);
+                    const DenseW ij = dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
+                                            cfg.hc_mult);
+                    hw.inject = static_cast<const uint8_t*>(ij.w);
+                    if (!q8) ws.push_back(ij);
+                    else if (ij.type != GGMLType::BF16)
+                        throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_inject is not BF16 (Q4X_HC_Q8)");
+                    hw.inject_bf16 = q8;
                 }
-                ws.push_back(dense(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
+                const GGUFTensorInfo* upt = T(("hc_" + sd + "_up.weight").c_str());
+                ws.push_back(q8 ? hc_q8_weight(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD)
+                                : dense(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
                 hw.up = static_cast<const uint8_t*>(ws.back().w);
                 hw.type = ws[0].type;
                 for (const DenseW& d : ws)
@@ -1242,6 +1321,10 @@ struct Engine::Impl {
             mail.host = dev;
             mail.counter = dalloc<int32_t>(1);
         }
+        if (opt.route_prior > 0.0f) {   // Q4X_ROUTE_PRIOR: VRAM residency per (layer, expert), step start
+            prior_res_h = halloc<uint8_t>((size_t)NL * cfg.n_expert);
+            prior_res_d = dalloc<uint8_t>((size_t)NL * cfg.n_expert);
+        }
         prefetch_on = prefetch_enabled(opt.plan) && NL > 1;
         if (prefetch_on) {
             rp_pred = rp;
@@ -1381,8 +1464,15 @@ struct Engine::Impl {
             pinned_bytes += streamer->pinned_bytes();
             st.vram_tier_slots = vram_total;
             st.ram_tier_slots = ram_total;
+            // Q4X_ROUTE_TAIL_SKIP is off when the VRAM tier holds 90 % or more of the experts (Strata).
+            tail_skip = opt.route_tail_skip;
+            if (tail_skip > 0 && (double)vram_total >= 0.9 * NL * cfg.n_expert) {
+                tail_skip = 0;
+                fprintf(stderr, "qwen4exp: Q4X_ROUTE_TAIL_SKIP=%d not applied: the VRAM tier holds %zu of %d experts\n",
+                        opt.route_tail_skip, vram_total, NL * cfg.n_expert);
+            }
             if (opt.verbose) {
-                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx);
+                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx, opt.hc_q8);
                 fprintf(stderr,
                         "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
                         "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
@@ -1775,7 +1865,12 @@ struct Engine::Impl {
         if (act.enabled && (w.router_bf16 || w.sh_gate_inp_bf16)) launch_round_bf16(m2, m_bf16, H, s);
         if (act.enabled && w.router_bf16) m2r = m_bf16;
         launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
-        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s, &mail);
+        RouterParams rl = rp;
+        if (prior_res_d) {   // Q4X_ROUTE_PRIOR: this layer's step-start residency (fixed address: captured)
+            rl.prior_res = prior_res_d + (size_t)l * cfg.n_expert;
+            rl.prior = opt.route_prior;
+        }
+        launch_router_topk(rlog, rl, eids, ew, dumping ? probs : nullptr, s, &mail);
         if (prefetch_on && l + 1 < cfg.n_layers) {   // Q10: the next layer's router on this m2
             launch_f32_gemv(L[l + 1].router, m2r, rlog_p, cfg.n_expert, H, s);
             launch_router_topk(rlog_p, rp_pred, eids_p, ew_p, nullptr, s, &pmail);
@@ -1879,6 +1974,30 @@ struct Engine::Impl {
         if (prefetch_on) pf.score(l, h_ids);
         if (predict) pf.expect(l + 1);
 
+        // Q4X_ROUTE_TAIL_SKIP (approximate, Strata's rule for a one-token window): an expert at rank
+        // >= tail_skip that is not in VRAM is neither read nor computed and its weight is dropped.
+        // The kept experts move to slots [0, nu) in router order (ids here, weights and the zeroed
+        // tail of yd on the device), so the ordered sum adds exactly them, in the same order.
+        int nu = n_used;
+        if (tail_skip > 0) {
+            RouteKeep keep;
+            for (int k = 0; k < n_used; ++k)
+                if (k < tail_skip || streamer->in_vram(l, h_ids[k])) keep.idx[keep.n++] = (int8_t)k;
+            if (keep.n < n_used) {
+                launch_route_tail_compact(ew, yd, keep, n_used, H, s);
+                for (int i = 0; i < keep.n; ++i) {
+                    h_ids[i] = h_ids[keep.idx[i]];
+                    h_w[i] = h_w[keep.idx[i]];
+                }
+                for (int k = keep.n; k < n_used; ++k) {   // dumps and the trace show the dropped slots
+                    h_ids[k] = -1;
+                    h_w[k] = 0.0f;
+                }
+                st.tail_skipped += (uint64_t)(n_used - keep.n);
+                nu = keep.n;
+            }
+        }
+
         // Lanes (DESIGN-v2b 4.2-4.4). VRAM hits run on the GPU. The misses (in the RAM arena or on the
         // SSD) are put in the stable order (window routing count desc, expert id asc; a decode window
         // is one token, so id asc) and the leading pcie_count() go over PCIe to the GPU lane, the rest
@@ -1888,11 +2007,11 @@ struct Engine::Impl {
         if (lanes) {
             moe::MissExpert miss[kMaxExpertUsed];
             int nm = 0;
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (!streamer->in_vram(l, h_ids[k])) miss[nm++] = moe::MissExpert{h_ids[k], 1};
             const int np = moe::split_misses(miss, nm, share[l]);
             for (int i = np; i < nm; ++i)
-                for (int k = 0; k < n_used; ++k)
+                for (int k = 0; k < nu; ++k)
                     if (h_ids[k] == miss[i].id) on_cpu[k] = 1;
         }
 
@@ -1906,13 +2025,13 @@ struct Engine::Impl {
         // and the final sum runs in k order, so the result is bitwise the same whatever the arrival
         // order (I4).
         const auto t_wait = Clock::now();
-        streamer->begin_layer(l, h_ids, n_used, lanes ? on_cpu : nullptr);
+        streamer->begin_layer(l, h_ids, nu, lanes ? on_cpu : nullptr);
         // Q10: layer l + 1's prediction (launched right after this layer's router). Its reads are issued
         // while the SSD has no demand read of this layer: here when every expert of the batch is
         // already usable, else once the last one has landed (a prefetch read in flight is never
         // preempted, so issuing it earlier delays this layer's own misses).
         bool batch_io = false;
-        for (int k = 0; k < n_used; ++k) {
+        for (int k = 0; k < nu; ++k) {
             const ExpertRef& r = streamer->ref(k);
             batch_io = batch_io || (r.cpu ? !r.host_ready : !r.uploaded);
         }
@@ -1926,7 +2045,7 @@ struct Engine::Impl {
             ssd_wait_s += drain_s;
         }
         const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
-        for (int k = 0; k < n_used; ++k) {
+        for (int k = 0; k < nu; ++k) {
             const ExpertRef& r = streamer->ref(k);
             for (int pidx = 0; pidx < 3; ++pidx)
                 ht[pidx * n_used + k] = r.cpu ? nullptr : r.dev + streamer->part_offset(l, pidx);
@@ -1940,7 +2059,7 @@ struct Engine::Impl {
         // already queued (RAM tier), CPU-lane experts already in the arena; the rest arrive from the SSD.
         std::vector<char> resident(n_used, 0), queued(n_used, 0);
         int ready_cpu[kMaxExpertUsed], n_ready_cpu = 0;
-        for (int k = 0; k < n_used; ++k) {
+        for (int k = 0; k < nu; ++k) {
             const ExpertRef& r = streamer->ref(k);
             if (r.cpu) {
                 if (r.host_ready) ready_cpu[n_ready_cpu++] = k;
@@ -1968,11 +2087,11 @@ struct Engine::Impl {
                 gh[np].slot[0] = k;
                 gpos[k] = np++;
             };
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (resident[k]) put(k);
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (queued[k]) put(k);
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (!streamer->ref(k).cpu && !resident[k] && !queued[k]) put(k);
             if (np)
                 ck(cudaMemcpyAsync(grp_d + (size_t)l * n_used, gh, (size_t)np * sizeof(moe::ExpertGroup),
@@ -2109,10 +2228,10 @@ struct Engine::Impl {
         }
         const auto t_done = Clock::now();
         if (lanes) {   // the CPU lane's outputs into their slots of yd, one copy per run of slots
-            for (int k = 0; k < n_used;) {
+            for (int k = 0; k < nu;) {
                 if (!streamer->ref(k).cpu) { ++k; continue; }
                 int e = k;
-                while (e < n_used && streamer->ref(e).cpu) ++e;
+                while (e < nu && streamer->ref(e).cpu) ++e;
                 ck(cudaMemcpyAsync(yd + (size_t)k * H, h_y + (size_t)k * H, (size_t)(e - k) * H * sizeof(float),
                                    cudaMemcpyHostToDevice, s), "CPU lane H2D");
                 k = e;
@@ -2127,11 +2246,11 @@ struct Engine::Impl {
 
         if (trace) {
             fprintf(trace, "%d\t%d\t", n_past, l);
-            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%d", k ? "," : "", h_ids[k]);
+            for (int k = 0; k < nu; ++k) fprintf(trace, "%s%d", k ? "," : "", h_ids[k]);
             fprintf(trace, "\t");
-            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%.6g", k ? "," : "", h_w[k]);
+            for (int k = 0; k < nu; ++k) fprintf(trace, "%s%.6g", k ? "," : "", h_w[k]);
             fprintf(trace, "\t");
-            for (int k = 0; k < n_used; ++k) {
+            for (int k = 0; k < nu; ++k) {
                 const ExpertSource src = streamer->ref(k).source;
                 fputc(src == ExpertSource::Vram ? 'V' : src == ExpertSource::Ram ? 'R' : 'N', trace);
             }
@@ -2240,6 +2359,11 @@ struct Engine::Impl {
         }
         ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
            "PLE rows H2D");
+        if (prior_res_h) {   // Q4X_ROUTE_PRIOR: VRAM residency at the step's start (the last step synced)
+            const std::vector<uint8_t> res = streamer->vram_resident();
+            std::memcpy(prior_res_h, res.data(), res.size());
+            ck(cudaMemcpyAsync(prior_res_d, prior_res_h, res.size(), cudaMemcpyHostToDevice, s), "residency H2D");
+        }
 
         // The mixer's residual combine, the FFN's hc_mix and the router: the end of a dense segment.
         auto ffn_head = [&](int l) {
@@ -2485,6 +2609,7 @@ void Engine::mark_stats() {
     I.st.cpu_lane_bytes = 0;
     I.st.swap_seconds = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
+    I.st.tail_skipped = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
     I.pf_base = I.pf.stats();
@@ -2540,9 +2665,17 @@ std::string Engine::stats_line() const {
                  e.pf_miss_ids ? (double)e.pf_miss_hits / (double)e.pf_miss_ids : 0.0,
                  (unsigned long long)e.pf_miss_ids, (unsigned long long)e.pf_issued, (unsigned long long)e.pf_skipped,
                  (unsigned long long)e.pf_dropped, (unsigned long long)e.pf_demand_waits);
-    char buf[2944];
+    // A1: the approximate modes in force (none: exact).
+    std::string apx = approximate_modes(impl_->opt);
+    if (!apx.empty()) {
+        char b[160];
+        snprintf(b, sizeof b, " (tail-skipped %.2f experts/token, %zu hc projections Q8_0)",
+                 (double)e.tail_skipped / nt, e.hc_q8_tensors);
+        apx = "approximate: " + apx + b + " | ";
+    }
+    char buf[3200];
     snprintf(buf, sizeof(buf),
-             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s%s"
+             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s%s%s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
              "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
              "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
@@ -2550,7 +2683,7 @@ std::string Engine::stats_line() const {
              "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
              (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
              e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
-             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, lanes, pfs, pct(e.vram_hits), pct(e.ram_hits),
+             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, apx.c_str(), lanes, pfs, pct(e.vram_hits), pct(e.ram_hits),
              pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
              e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
              e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,

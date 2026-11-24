@@ -8,6 +8,7 @@
 #include "q4x_gemv.cuh"
 #include "q4x_iq.cuh"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -122,14 +123,19 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
               float* __restrict__ weights, float* __restrict__ probs_out, RouterMailbox mail) {
     Q4X_NO_CONTRACT
     __shared__ float  s_p[kRouterMaxExperts];
+    __shared__ float  s_s[kRouterMaxExperts];   // Q4X_ROUTE_PRIOR: the selection scores
     __shared__ double s_red[kWarps];
     __shared__ float  s_redf[kWarps];
     __shared__ float  s_selw[kMaxExpertUsed];
     __shared__ int    s_seli[kMaxExpertUsed];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = p.n_expert;
+    const bool prior = p.prior_res && p.prior > 0.0f && !p.input_is_probs;
 
-    for (int e = tid; e < n; e += kThreads) s_p[e] = in[e];
+    for (int e = tid; e < n; e += kThreads) {
+        s_p[e] = in[e];
+        if (prior) s_s[e] = p.prior_res[e] ? in[e] + p.prior : in[e];
+    }
     __syncthreads();
 
     if (!p.input_is_probs) {
@@ -171,15 +177,16 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     uint32_t taken = 0;
     int sel_i = -1;      // lane k < n_used: round k's winner
     float sel_w = 0.0f;
+    const float* score = prior ? s_s : s_p;
     for (int k = 0; k < p.n_used; ++k) {
         Cand c{-INFINITY, kNoIndex};
         for (int j = 0, e = lane; e < n; ++j, e += 32) {
-            const float pe = s_p[e];
+            const float pe = score[e];
             if (!((taken >> j) & 1u) && better(pe, e, c)) { c.v = pe; c.i = e; }
         }
         c = warp_best(c);
         if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
-        if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = c.v; }   // only NaN left: -1 / 0
+        if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = prior ? s_p[c.i] : c.v; }   // only NaN left: -1 / 0
     }
     if (lane < p.n_used) { s_seli[lane] = sel_i; s_selw[lane] = sel_w; }
     __syncwarp();
@@ -291,6 +298,20 @@ __global__ void k_weighted_sum(const float* __restrict__ w, const float* __restr
     for (int k = 1; k < n_used; ++k)
         acc = gemv::add_rn(acc, gemv::mul_rn(w[k], yd[(size_t)k * hidden + i]));
     out[i] = acc;
+}
+
+// Q4X_ROUTE_TAIL_SKIP: thread 0 moves weight keep.idx[i] to slot i (idx increasing, idx[i] >= i,
+// so the forward copy never reads a slot it already wrote) and zeroes slots [n_keep, n_used); the
+// grid zeroes yd's rows [n_keep, n_used).
+__global__ void k_route_tail_compact(float* __restrict__ w, float* __restrict__ yd, RouteKeep keep,
+                                     int n_used, int hidden) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) {
+        for (int k = 0; k < keep.n; ++k) w[k] = w[keep.idx[k]];
+        for (int k = keep.n; k < n_used; ++k) w[k] = 0.0f;
+    }
+    const size_t tail = (size_t)(n_used - keep.n) * hidden;
+    if (i < tail) yd[(size_t)keep.n * hidden + i] = 0.0f;
 }
 
 __global__ void k_shared_gate_add(const float* moe, const float* __restrict__ sh,
@@ -500,6 +521,18 @@ void launch_expert_weighted_sum(const float* weights, const float* yd, int n_use
     if (hidden <= 0) return;
     k_weighted_sum<<<(hidden + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
         weights, yd, n_used, hidden, out);
+}
+
+void launch_route_tail_compact(float* weights, float* yd, const RouteKeep& keep, int n_used, int hidden,
+                               cudaStream_t stream) {
+    require(n_used >= 1 && n_used <= kMaxExpertUsed && keep.n >= 1 && keep.n <= n_used && hidden > 0,
+            "route tail compact: n_keep in [1, n_used <= 16]");
+    for (int k = 0; k < keep.n; ++k)
+        require(keep.idx[k] >= k && keep.idx[k] < n_used && (k == 0 || keep.idx[k] > keep.idx[k - 1]),
+                "route tail compact: kept slots increasing in [0, n_used)");
+    const size_t n = std::max<size_t>(1, (size_t)(n_used - keep.n) * hidden);
+    k_route_tail_compact<<<(unsigned)((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(weights, yd, keep,
+                                                                                            n_used, hidden);
 }
 
 void launch_shared_gate_add(const float* moe, const float* sh, const float* gate_logit,

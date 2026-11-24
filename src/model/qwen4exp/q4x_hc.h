@@ -27,6 +27,8 @@ struct HcMixWeights {
     const uint8_t* down_inject = nullptr;  // rows = low_rank + hc (down rows first)
     const uint8_t* up          = nullptr;  // rows = hc * n_embd, cols = low_rank
     GGMLType       type        = GGMLType::Q8_0;
+    // Q4X_HC_Q8: down/up quantized to Q8_0 at load (type Q8_0), the separate inject rows kept BF16.
+    bool           inject_bf16 = false;
 };
 
 struct HcDims {

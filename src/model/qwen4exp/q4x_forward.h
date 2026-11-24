@@ -75,6 +75,21 @@
 //                    dump's value replaces ours, so each tensor checks one op on the
 //                    reference's inputs (DESIGN 5.3); not with Q4X_DUMP_GEN
 //   Q4X_TRACE=<file> routing trace: one line per (token, layer)
+//
+// Approximate modes (task A1, Strata's definitions, docs/DETAILS.md:1143-1172 and :1203 of v0.2.19).
+// Default off; any of them on changes the output and is named after "approximate:" in --plan, the
+// stats line and the bench JSON. Each is still repeatable (it depends only on VRAM residency).
+//   Q4X_ROUTE_TAIL_SKIP=R  rank 1-9 (0 off): a routed expert outside VRAM at top-k rank >= R
+//                    (0-based, the router's order) is neither read nor computed; its weight
+//                    is dropped without renormalising the others. Off when the VRAM tier holds
+//                    90 % or more of the experts.
+//   Q4X_ROUTE_PRIOR=L    bias (0 off): the top-k is picked on logit + L for the experts in VRAM
+//                    at the step's start; the weights stay the router's softmax over the
+//                    unbiased logits, renormalised over the picked ones
+//   Q4X_HC_Q8=1      the BF16 hyper-connection down/up projections of every layer are quantized
+//                    to Q8_0 at load (ggml's reference rounding) and read with f32 activations;
+//                    inject rows and the head mixer stay as stored. A no-op on a file whose
+//                    projections are Q8_0 already (Unsloth Q8_0)
 
 #include "moe/planner.h"
 
@@ -148,6 +163,9 @@ struct EngineOptions {
     std::string trace_path;            // Q4X_TRACE
     std::string force_dir;             // Q4X_FORCE: oracle dump whose values replace ours after
                                        // each dumped tensor of the prompt pass (needs Q4X_DUMP)
+    int    route_tail_skip = 0;        // Q4X_ROUTE_TAIL_SKIP (approximate; 0 off)
+    float  route_prior = 0.0f;         // Q4X_ROUTE_PRIOR (approximate; 0 off)
+    bool   hc_q8 = false;              // Q4X_HC_Q8 (approximate)
     bool   verbose = true;
 
     // Fills the fields above from the environment variables listed at the top of this file (the
@@ -158,7 +176,11 @@ struct EngineOptions {
 // The planner's file-side inputs for this model at opt.ctx (MoeFootprint, DESIGN-v2b 3.1): dense
 // GPU bytes from the inventory, KV/state/scratch from the config, per layer the bytes of one expert
 // slot and its CPU type pair (-1: no CPU kernel).
-moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx);
+// hc_q8: Q4X_HC_Q8, which shrinks the BF16 hyper-connection projections to Q8_0 bytes.
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx, bool hc_q8 = false);
+
+// The approximate modes opt turns on ("route_tail_skip=7, hc_q8"), empty in exact mode.
+std::string approximate_modes(const EngineOptions& opt);
 
 // Plans the placement (moe::plan_moe) from the footprint, the hardware probe (cache; measured once
 // when absent and a hybrid share needs it) and the Q4X_* overrides; fills opt->plan and opt->hw.
@@ -200,6 +222,8 @@ struct EngineStats {
     size_t   pinned_bytes = 0;          // pinned host memory (expert RAM tier + staging)
     size_t   device_used_peak = 0;      // device total - free, peak seen (includes other processes)
     size_t   vram_tier_slots = 0, ram_tier_slots = 0;
+    uint64_t tail_skipped = 0;          // Q4X_ROUTE_TAIL_SKIP: routed entries dropped
+    size_t   hc_q8_tensors = 0;         // Q4X_HC_Q8: BF16 projections quantized at load
 };
 
 class Engine {

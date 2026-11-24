@@ -1315,6 +1315,11 @@ bool ExpertStore::in_vram(int layer, int expert) const {
     return impl_->cls[(size_t)impl_->cls_of_key(key)].vram_idx.find(key) != npos;
 }
 
+std::vector<uint8_t> ExpertStore::vram_resident() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->vram_resident();
+}
+
 bool ExpertStore::in_ram(int layer, int expert) const {
     std::lock_guard<std::mutex> lk(impl_->mu);
     const uint64_t key = impl_->key_of(layer, expert);
