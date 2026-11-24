@@ -1,0 +1,27 @@
+# mutant: k_moe_combine pairs rank k with router weight n_used-1-k (q4x_moe_prefill.cu), S1 IQ2_XS
+/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/q8a/mut1-s1-iq2-pf.logits.f32 0b5ffd7d41cffaf8
+/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/q8a/s1-iq2-tbt.logits.f32 bfb4a5624c201f6c
+positions a 15 b 15; comparing 15
+    0 prompt relL2 2.937e-01 maxabs 4.920e+00 argmax 220 20438 != margin_b 0.0427
+    1 prompt relL2 4.409e-01 maxabs 6.377e+00 argmax 54087 4087 != margin_b 0.5476
+    2 prompt relL2 5.444e-01 maxabs 8.151e+00 argmax 37550 37550 ==
+    3 prompt relL2 4.351e-01 maxabs 8.382e+00 argmax 33075 33075 ==
+    4 prompt relL2 4.653e-01 maxabs 5.554e+00 argmax 888 888 ==
+    5 prompt relL2 4.164e-01 maxabs 6.449e+00 argmax 279 279 ==
+    6 prompt relL2 5.768e-01 maxabs 8.428e+00 argmax 15217 15217 ==
+    7 prompt relL2 4.315e-01 maxabs 9.067e+00 argmax 5388 5388 ==
+    8 gen    relL2 2.159e-01 maxabs 3.383e+00 argmax 13 13 ==
+    9 gen    relL2 4.785e-01 maxabs 6.501e+00 argmax 248046 271 != margin_b 1.1185
+   10 gen    relL2 1.136e+00 maxabs 2.505e+01 argmax 198 2 != margin_b 0.1082
+   11 gen    relL2 1.156e+00 maxabs 3.386e+01 argmax 248045 220 != margin_b 1.8808
+   12 gen    relL2 1.056e+00 maxabs 2.240e+01 argmax 74455 16 != margin_b 0.5793
+   13 gen    relL2 8.859e-01 maxabs 1.670e+01 argmax 198 15 != margin_b 0.0198
+   14 gen    relL2 9.734e-01 maxabs 3.369e+01 argmax 248068 15 != margin_b 0.6880
+argmax agree 7/15, worst relL2 1.156e+00 (prompt positions 5.768e-01), non-finite no
+reference /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/s1-iq2xs-oracle-cpu-ub1/result_output.bin, 8 positions
+oracle-ub512                 relL2 mean 4.255e-02 max 5.809e-02 | KL mean 2.055e-03 max 1.009e-02 | argmax 7/8
+mutant                       relL2 mean 4.552e-01 max 5.955e-01 | KL mean 1.694e-01 max 6.649e-01 | argmax 7/8
+pf-v1                        relL2 mean 4.848e-02 max 6.727e-02 | KL mean 1.906e-03 max 6.681e-03 | argmax 8/8
+FAIL F1_prefill_vs_oracle: {'max_rel_l2': 0.5954766616969493, 'bound_rel_l2': 0.07261760631133518, 'mean_kl': 0.16940831347022856, 'bound_kl': 0.0025693178540494087}
+PASS F4_finite: {'values': 3724800}
+FAIL F2_repeatable: {'sha256': ['0b5ffd7d41cffaf8', '900a0c7bc818fb9c']}
