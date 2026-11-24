@@ -33,8 +33,11 @@ average 9-17, logged per run in `plan1.log` / `plan4.log` of the lane outputs). 
 | base-a | 4.32, 4.17 | 120.6 | 261.2 | - |
 | v1 share 1 -a | 2.38, 2.65 | **203.9** | 260.9 | 5,862 / 1.51 s |
 | v1 share 0 -a | 3.78, 3.74 | 136.0 | 261.2 | 0 |
-| v2 default -b | see below | | | |
-| base-b | see below | | | |
+| v2 default -b | 3.19, 2.67 | **176.0** | 260.9 | 5,862 / 1.91 s |
+| base-b | 3.58, 3.61 | 142.6 | 261.2 | - |
+
+Over both cycles: share 1 (v1 -a, v2 -b) median prompt 2.66 s = **192 tok/s**; base median 3.89 s = 131.6 tok/s,
+which makes share 1 **1.46x** (cycle a 1.69x, cycle b 1.23x).
 
 Share 1: SSD wait per chunk 1.0-1.4 s -> 0.01 s (the CPU experts stay in the RAM arena and no GPU upload evicts the
 VRAM set), router sync 1.7 s -> 0.35 s (the GPU no longer runs 47 % of the experts' dequants). Decode right after
@@ -48,9 +51,13 @@ config, 159.8 MTP config): 1.48x / 1.28x on this loaded box.
 | base-a | 512 / 0.41 GB / 1,298 slots (6.78 GB) | 11.33, 11.43 | - |
 | v1 share 0 -a | 76 / 0.14 GB / 1,354 slots (7.07 GB) | 11.26, 12.77 | 0 |
 | v1 share 1 -a | 76 / 0.14 GB / 1,354 slots (7.07 GB) | **10.79, 10.94** | 6,722 / 3.2-5.4 s |
+| base-b | 512 / 0.41 GB / 1,298 slots | 11.78, 13.11 | - |
+| v2 default -b | 76 / 0.14 GB / 1,354 slots | **11.83, 10.90** | 6,722 / 2.7-3.1 s |
 
-Q8_0 P76 is SSD-bound (SSD wait 10.1-11.6 s of 11.3-12.8 s). The prompt-sized chunk gives the tier 56 more slots, but
-the prompt time does not move measurably. The share takes 4-5 % off. Strata: 14.4 s.
+Q8_0 P76 is SSD-bound (SSD wait 10.1-11.9 s of 11.3-13.1 s). The prompt-sized chunk gives the tier 56 more slots, but
+the prompt time does not move measurably (share 0: 11.26, 12.77). Over both cycles share 1 has a median of **10.92 s**,
+the base 11.61 s (-6 %). Strata: 14.4 s (ours 0.76x the time). Decode right after the prompt (4 tokens) was 10.7-11.0
+tok/s with the share and 3.0-3.9 without: the share's experts do not evict the VRAM set.
 
 ## Correctness
 
@@ -62,9 +69,18 @@ the prompt time does not move measurably. The share takes 4-5 % off. Strata: 14.
 | share 1 repeatable, I7: IQ2_XS S1 with pinned RAM 5 GiB vs 2.5 GiB | byte-identical (`c61e26f7288e3116`) |
 | share 1 vs llama.cpp CPU oracle, Q8_0 S1 (bound 1.25 x oracle ub512 drift) | PASS: max rel-L2 9.59e-2 <= 9.81e-2, KL 1.62e-3 <= 1.90e-3 (share 0: 8.85e-2 / 1.64e-3) |
 | share 1 vs oracle, IQ2_XS S1 | max rel-L2 **7.33e-2 vs bound 7.26e-2 (1 % over)**; KL 1.76e-3 <= 2.57e-3 (share 0: 6.73e-2 / 1.91e-3); KL max 4.7e-3 (share 0 6.7e-3); argmax 8/8 |
-| mutant: CPU rows never uploaded into Y | see `mutant-no-h2d.txt` in the lane outputs |
+| default (v2) = share 1: IQ2_XS S1 | `c61e26f7288e3116`, the same bytes as v1 with the share given |
+| ctest `test_q4x\|test_moe\|test_quant` (HIP) | 19/19 pass |
+| mutant: CPU rows never uploaded into Y (scratch build) | caught: max rel-L2 0.790, KL 1.94 (bounds 0.073 / 0.0026), F2 sha differs |
 
 The CPU rows use the CPU lane's arithmetic (ggml-cpu's Q8_K / Q8_0 activations, bit-equal to the oracle per dot,
 S2). The GPU's rows use FP16 GEMMs. A mixed prompt is closer to the oracle in KL (mean and max) on both files. On
 IQ2_XS S1 (8 tokens: every non-VRAM expert goes to the CPU) its worst position's rel-L2 is 1 % above the 1.25x
 free-running bound. `Q4X_PREFILL_CPU_SHARE=0` gives the all-GPU bits back.
+
+Limit of the I7 check: in both S1 runs the prompt is the first request, so every expert of the prompt came from the
+SSD (the arena was still empty). The RAM size changed the decode tiers (RAM hit 19.0 vs 18.2 %) but not the source of
+the prompt's CPU experts. The lane rule itself reads only `in_vram` and the routing counts (`q4x_prefill.h`).
+
+Runs, scripts and logs: the q8b lane outputs (`plan1.log`, `plan4.log`, `scripts/`, `e2e-*.json`,
+`oracle-*.txt`, `mutant-no-h2d.txt`, `ctest-hip.out`); dumps under `qwen38-engine/dumps/q8b` (< 1 GB).
