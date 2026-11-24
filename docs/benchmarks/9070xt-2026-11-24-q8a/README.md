@@ -66,7 +66,7 @@ are interleaved A/B numbers; the gates against Strata are Q11's on an idle box.
 | file, prompt | ours, token by token (`Q4X_PREFILL=0`) | ours batched v2 | ours batched v3 | Strata |
 |---|---|---|---|---|
 | IQ2_XS P512 | 16.70 s (30.7 tok/s) | 4.03 / 3.91 s (129.1 tok/s), between the two v3 runs | **3.51 / 3.56 s (144.9 tok/s); again after v2: 3.52 / 3.54 s (145.0)** | 137.6 tok/s (no-MTP), 159.8 (MTP config) |
-| Q8_0 P1chat76 | 23.02 s | **11.02 / 11.38 s** | see report | 14.4 s |
+| Q8_0 P1chat76 | 23.02 s | **11.02 / 11.38 s** | 12.76 / 12.83 s (SSD wait 11.5 s vs 10.2 s, load 14-16) | 14.4 s |
 | Q8_0 P512 | - | 17.65 / 20.46 s (27.0 tok/s) | - | 21.6 tok/s |
 | IQ2_XS PP4096 | - | 70.5 s (58.1 tok/s) | - | - |
 | Q8_0 PP4096 | - | 184.2 s (22.2 tok/s) | - | - |
