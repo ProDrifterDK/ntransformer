@@ -43,6 +43,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace nt::q4x;
@@ -558,6 +559,419 @@ void test_ple() {
     }
 }
 
+// ------------------------------------------------------------------ commit / forced reject (Q7b)
+//
+// A stack of one GDN layer, one full-attention layer with its QSA indexer and the PLE conv runs
+// a sequence twice: the reference decodes only the true tokens, one single step each; the other
+// run goes through verify windows whose rows past n_keep are forced-wrong drafts (junk inputs),
+// then commit(n_keep). After every commit the whole state of both runs must be bitwise equal
+// (GDN state and conv history, every KV cell, the QSA ring, every pooled row and n_tokens, the
+// PLE history), and the window's first n_keep rows must equal the reference's outputs.
+// Failure modes:
+//   - a rejected key left in the QSA ring or a rejected pool's pooled row left behind (it would
+//     reach a later pool or, once that pool completes, its score), n_tokens not rewound
+//   - the accepted keys not re-appended, or appended twice / one too many
+//   - rejected K/V cells left in the cache, or accepted cells restored to the old bytes
+//   - GDN replay over the wrong row count, or with the window's state already advanced
+//   - PLE history shifted by T instead of n_keep, off by one, or taken from the wrong rows
+//   - commit(0) changing anything; commit(T) losing anything
+//   - any of the above only across a pool boundary (kpool = 4) or the 2052 QSA threshold
+
+struct TokIn {
+    std::vector<float> qkv, beta, alpha, z, qf, kr, vr, ik, iq, X;
+    std::vector<uint8_t> rows;
+};
+
+// Inputs of the token at pos: variant 0 is the true token, any other a forced-wrong draft.
+TokIn make_tok(int pos, uint32_t variant, const PleDims& d) {
+    Rng r(0xC0FFEE00ull ^ ((uint64_t)pos << 20) ^ ((uint64_t)variant << 44));
+    const AttnShape as;
+    const QsaShape qs;
+    const int D = kAttnHeadDim;
+    TokIn t;
+    t.qkv = rand_vec(C, r, 1.0f);
+    t.beta = rand_vec(H, r, 2.0f);
+    t.alpha = rand_vec(H, r, 3.0f);
+    t.z = rand_vec(V, r, 2.0f);
+    t.qf = rand_vec((size_t)as.n_head * 2 * D, r, 2.0f);
+    t.kr = rand_vec((size_t)as.n_head_kv * D, r, 2.0f);
+    t.vr = rand_vec((size_t)as.n_head_kv * D, r, 1.0f);
+    t.ik = rand_vec(qs.head_dim, r, 1.0f);
+    t.iq = rand_vec((size_t)qs.n_head * qs.head_dim, r, 1.0f);
+    t.X = rand_vec(d.hc_dim(), r, 1.0f);
+    t.rows = make_q8(d.n_heads, d.head_dim, r, 8.0f);
+    return t;
+}
+
+struct StackW {
+    // GDN
+    DevBuf conv_w, dt, A, nw;
+    // attention + indexer
+    DevBuf qn, kn, ikn, iqn;
+    // PLE
+    std::vector<uint8_t> qk_h, qv_h;
+    DevBuf qk, qv, nk, nq, nc, cw;
+    PleWeights pw;
+    StackW(const PleDims& d, Rng& r)
+        : conv_w((size_t)C * 4 * 4), dt(H * 4), A(H * 4), nw(kGdnHeadDim * 4), qn(kAttnHeadDim * 4),
+          kn(kAttnHeadDim * 4), ikn(128 * 4), iqn(128 * 4), qk_h(make_q8(d.hc_dim(), d.emb_dim(), r, 4.0f)),
+          qv_h(make_q8(d.n_embd, d.emb_dim(), r, 4.0f)), qk(qk_h.size()), qv(qv_h.size()), nk(d.hc_dim() * 4),
+          nq(d.hc_dim() * 4), nc(d.hc_dim() * 4), cw((size_t)d.hc_dim() * d.kernel * 4) {
+        upload(conv_w.p, rand_vec((size_t)C * 4, r, 0.6f));
+        upload(dt.p, rand_vec(H, r, 1.0f));
+        upload(A.p, rand_vec(H, r, 0.5f, -1.0f));
+        upload(nw.p, rand_vec(kGdnHeadDim, r, 0.3f, 1.0f));
+        upload(qn.p, rand_vec(kAttnHeadDim, r, 0.3f, 1.0f));
+        upload(kn.p, rand_vec(kAttnHeadDim, r, 0.3f, 1.0f));
+        upload(ikn.p, rand_vec(128, r, 0.3f, 1.0f));
+        upload(iqn.p, rand_vec(128, r, 0.3f, 1.0f));
+        upload(qk.p, qk_h);
+        upload(qv.p, qv_h);
+        upload(nk.p, rand_vec(d.hc_dim(), r, 0.3f, 1.0f));
+        upload(nq.p, rand_vec(d.hc_dim(), r, 0.3f, 1.0f));
+        upload(nc.p, rand_vec(d.hc_dim(), r, 0.3f, 1.0f));
+        upload(cw.p, rand_vec((size_t)d.hc_dim() * d.kernel, r, 0.6f));
+        pw.key = qk.u8();
+        pw.value = qv.u8();
+        pw.norm_key = nk.f();
+        pw.norm_query = nq.f();
+        pw.norm_conv = nc.f();
+        pw.conv1d = cw.f();
+    }
+};
+
+// One copy of the stack's persistent state.
+struct StackState {
+    DevBuf st, cs, ple;
+    AttnSide attn;
+    StackState(const AttnShape& as, const PleDims& d)
+        : st(kGdnStateFloats * 4), cs(kGdnConvStateFloats * 4), ple(ple_conv_state_floats(d) * 4), attn(as) {}
+};
+
+// Window-sized device rows (inputs and outputs) for up to Tm tokens.
+struct StackRows {
+    int Tm;
+    DevBuf qkv, beta, alpha, z, qf, kr, vr, ik, iq, X, rows;
+    DevBuf conv, gout, q, g, k, ao, sc, cl, ns, pos4, ple_scr, c_conv, c_out, ple_saved, save;
+    StackRows(int T, const AttnShape& as, const QsaShape& qs, const PleDims& d)
+        : Tm(T), qkv((size_t)T * C * 4), beta((size_t)T * H * 4), alpha((size_t)T * H * 4), z((size_t)T * V * 4),
+          qf((size_t)T * as.n_head * 2 * kAttnHeadDim * 4), kr((size_t)T * as.n_head_kv * kAttnHeadDim * 4),
+          vr(kr.bytes), ik((size_t)T * qs.head_dim * 4), iq((size_t)T * qs.n_head * qs.head_dim * 4),
+          X((size_t)T * d.hc_dim() * 4), rows((size_t)T * d.n_heads * d.row_bytes()), conv((size_t)T * C * 4),
+          gout((size_t)T * V * 4), q((size_t)T * as.n_head * kAttnHeadDim * 4), g(q.bytes),
+          k((size_t)T * as.n_head_kv * kAttnHeadDim * 4), ao(q.bytes), sc((size_t)T * (kCap / qs.kpool) * 4),
+          cl((size_t)T * qsa_max_sel(qs) * 4), ns((size_t)T * 4), pos4((size_t)4 * T * 4),
+          ple_scr(ple_scratch_floats(d, T) * 4), c_conv((size_t)T * C * 4), c_out((size_t)T * V * 4),
+          ple_saved(ple_conv_state_floats(d) * 4), save(verify_attn_save_bytes(as, qs, T)) {}
+    void put(const std::vector<TokIn>& toks) {
+        auto cat = [&](DevBuf& b, auto field) {
+            using E = typename std::remove_reference_t<decltype(toks[0].*field)>::value_type;
+            std::vector<E> h;
+            for (const TokIn& t : toks) h.insert(h.end(), (t.*field).begin(), (t.*field).end());
+            upload(b.p, h);
+        };
+        cat(qkv, &TokIn::qkv);
+        cat(beta, &TokIn::beta);
+        cat(alpha, &TokIn::alpha);
+        cat(z, &TokIn::z);
+        cat(qf, &TokIn::qf);
+        cat(kr, &TokIn::kr);
+        cat(vr, &TokIn::vr);
+        cat(ik, &TokIn::ik);
+        cat(iq, &TokIn::iq);
+        cat(X, &TokIn::X);
+        cat(rows, &TokIn::rows);
+    }
+};
+
+struct StackOut {
+    std::vector<float> gdn, attn, ple;   // [T][6144], [T][n_head * D], [T][hc_dim]
+};
+
+GdnConvArgs stack_conv(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
+    GdnConvArgs ca;
+    ca.qkv = b.qkv.f();
+    ca.conv_w = w.conv_w.f();
+    ca.conv_state = s.cs.f();
+    ca.out = b.conv.f();
+    ca.T = T;
+    ca.write_state = write;
+    return ca;
+}
+GdnDeltaArgs stack_delta(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
+    GdnDeltaArgs da;
+    da.qkv_conv = b.conv.f();
+    da.beta_raw = b.beta.f();
+    da.alpha_raw = b.alpha.f();
+    da.dt_bias = w.dt.f();
+    da.ssm_a = w.A.f();
+    da.z = b.z.f();
+    da.norm_w = w.nw.f();
+    da.state = s.st.f();
+    da.out = b.gout.f();
+    da.T = T;
+    da.write_state = write;
+    return da;
+}
+
+// The reference: one single step of the token in row 0 of b at position pos, as decode runs it.
+StackOut stack_single(const StackW& w, StackState& s, StackRows& b, int pos, const PleDims& d) {
+    const AttnShape as;
+    const QsaShape qs;
+    const int D = kAttnHeadDim;
+    check(launch_gdn_conv(stack_conv(w, s, b, 1, true), nullptr), "conv 1");
+    check(launch_gdn_delta(stack_delta(w, s, b, 1, true), nullptr), "delta 1");
+    int32_t p4[4];
+    attn_text_positions(&pos, 1, p4);
+    upload(b.pos4.p, std::vector<int32_t>(p4, p4 + 4));
+    check(launch_attn_qk_norm_rope(as, b.qf.f(), b.kr.f(), w.qn.f(), w.kn.f(), b.pos4.i(), 1, b.q.f(), b.g.f(), b.k.f(),
+                                   nullptr),
+          "qk 1");
+    check(launch_attn_kv_append(as, b.k.f(), b.vr.f(), pos, 1, s.attn.cache(), nullptr), "kv 1");
+    launch_qsa_append_keys(qs, s.attn.qsa, b.ik.f(), 1, w.ikn.f(), nullptr);
+    int n_cells = pos + 1;
+    const int32_t* list = nullptr;
+    if (!qsa_is_dense(pos, qs)) {
+        launch_qsa_query(qs, b.iq.f(), pos, 1, w.iqn.f(), nullptr);
+        const int64_t stride = qsa_visible_pools(pos, qs.kpool);
+        launch_qsa_scores(qs, b.iq.f(), s.attn.qsa.pooled, pos, 1, stride, b.sc.f(), nullptr);
+        launch_qsa_select(qs, b.sc.f(), stride, pos, 1, b.cl.i(), qsa_max_sel(qs), b.ns.i(), nullptr);
+        n_cells = download<int32_t>(b.ns.p, 1)[0];
+        list = b.cl.i();
+    }
+    check(launch_attn_decode(as, b.q.f(), b.g.f(), s.attn.cache(), list, n_cells, b.ao.f(), nullptr), "decode 1");
+    if (!launch_ple_block(b.X.f(), b.rows.u8(), w.pw, d, 1, s.ple.f(), ple_scratch_from(b.ple_scr.f(), d, 1), nullptr))
+        throw std::runtime_error("PLE refused");
+    check(cudaDeviceSynchronize(), "single step");
+    return {download<float>(b.gout.p, V), download<float>(b.ao.p, (size_t)as.n_head * D),
+            download<float>(b.X.p, d.hc_dim())};
+}
+
+// A verify window of T rows at p0, then commit(n_keep). Returns the window's outputs (all T rows)
+// and, in replay, the GDN commit's replayed outputs (n_keep rows).
+StackOut stack_window(const StackW& w, StackState& s, StackRows& b, int p0, int T, int n_keep, const PleDims& d,
+                      std::vector<float>* replay) {
+    const AttnShape as;
+    const QsaShape qs;
+    const int D = kAttnHeadDim;
+    // GDN window: the persistent state is read, never written.
+    const GdnConvArgs ca = stack_conv(w, s, b, T, false);
+    const GdnDeltaArgs da = stack_delta(w, s, b, T, false);
+    check(launch_gdn_conv(ca, nullptr), "conv window");
+    check(launch_gdn_delta(da, nullptr), "delta window");
+    // Attention window, saved first.
+    std::vector<int32_t> pos(T), p4((size_t)4 * T);
+    for (int t = 0; t < T; ++t) pos[t] = p0 + t;
+    attn_text_positions(pos.data(), T, p4.data());
+    upload(b.pos4.p, p4);
+    VerifyAttnSave sv;
+    sv.base = b.save.p;
+    sv.T_max = b.Tm;
+    verify_attn_save(as, qs, s.attn.cache(), s.attn.qsa, p0, T, sv, nullptr);
+    VerifyAttnArgs a;
+    a.shape = as;
+    a.q_full = b.qf.f();
+    a.k_raw = b.kr.f();
+    a.v_raw = b.vr.f();
+    a.q_norm = w.qn.f();
+    a.k_norm = w.kn.f();
+    a.pos4 = b.pos4.i();
+    a.cache = s.attn.cache();
+    a.q_out = b.q.f();
+    a.gate_out = b.g.f();
+    a.k_out = b.k.f();
+    a.out = b.ao.f();
+    a.qshape = qs;
+    a.qsa = &s.attn.qsa;
+    a.idx_k_raw = b.ik.f();
+    a.idx_q = b.iq.f();
+    a.idx_k_norm = w.ikn.f();
+    a.idx_q_norm = w.iqn.f();
+    a.scores = b.sc.f();
+    a.score_cap = (int64_t)T * (kCap / qs.kpool);
+    a.cells = b.cl.i();
+    a.n_sel = b.ns.i();
+    a.p0 = p0;
+    a.T = T;
+    launch_verify_attn(a, nullptr);
+    // PLE window, its history saved first.
+    d2d(b.ple_saved.p, s.ple.p, s.ple.bytes);
+    const PleScratch ps = ple_scratch_from(b.ple_scr.f(), d, T);
+    if (!launch_ple_block(b.X.f(), b.rows.u8(), w.pw, d, T, s.ple.f(), ps, nullptr))
+        throw std::runtime_error("PLE refused");
+    check(cudaDeviceSynchronize(), "window");
+    StackOut o{download<float>(b.gout.p, (size_t)T * V), download<float>(b.ao.p, (size_t)T * as.n_head * D),
+               download<float>(b.X.p, (size_t)T * d.hc_dim())};
+    // commit(n_keep)
+    verify_gdn_commit(ca, da, n_keep, b.c_conv.f(), b.c_out.f(), nullptr);
+    verify_attn_commit(as, qs, s.attn.cache(), s.attn.qsa, sv, b.ik.f(), w.ikn.f(), n_keep, nullptr);
+    verify_ple_commit(d, s.ple.f(), b.ple_saved.f(), ps.normed, n_keep, nullptr);
+    check(cudaDeviceSynchronize(), "commit");
+    if (replay) *replay = download<float>(b.c_out.p, (size_t)n_keep * V);
+    return o;
+}
+
+// Every byte of the two states; names the parts that differ.
+std::string state_diff(const StackState& a, const StackState& b, const PleDims& d) {
+    const AttnShape as;
+    const QsaShape qs;
+    const size_t kvn = (size_t)as.n_head_kv * kCap * kAttnHeadDim;
+    std::string bad;
+    auto cmp = [&](const char* name, bool eq) {
+        if (!eq) bad += std::string(bad.empty() ? "" : ", ") + name;
+    };
+    cmp("gdn state", same(download<float>(a.st.p, kGdnStateFloats), download<float>(b.st.p, kGdnStateFloats)));
+    cmp("gdn conv", same(download<float>(a.cs.p, kGdnConvStateFloats), download<float>(b.cs.p, kGdnConvStateFloats)));
+    cmp("K cache", same(download<__half>(a.attn.k.p, kvn), download<__half>(b.attn.k.p, kvn)));
+    cmp("V cache", same(download<__half>(a.attn.v.p, kvn), download<__half>(b.attn.v.p, kvn)));
+    cmp("qsa n_tokens", a.attn.qsa.n_tokens == b.attn.qsa.n_tokens);
+    cmp("qsa ring", same(download<float>(a.attn.qsa.k_ring, (size_t)qs.kpool * qs.head_dim),
+                         download<float>(b.attn.qsa.k_ring, (size_t)qs.kpool * qs.head_dim)));
+    cmp("qsa pooled", same(download<float>(a.attn.qsa.pooled, (size_t)a.attn.qsa.max_pools * qs.head_dim),
+                           download<float>(b.attn.qsa.pooled, (size_t)b.attn.qsa.max_pools * qs.head_dim)));
+    cmp("ple history", same(download<float>(a.ple.p, ple_conv_state_floats(d)), download<float>(b.ple.p, ple_conv_state_floats(d))));
+    return bad;
+}
+
+void test_forced_reject(int p_start, uint64_t seed) {
+    const AttnShape as;
+    const QsaShape qs;
+    const PleDims d;
+    const int D = kAttnHeadDim, Tm = 5;
+    Rng rng(seed);
+    const StackW w(d, rng);
+    StackState ref(as, d), spec(as, d);
+    // The same mid-sequence state in both: random GDN state and history, caches full of junk
+    // (cells >= p_start included), p_start indexer keys, a random PLE history.
+    {
+        const auto st0 = rand_vec(kGdnStateFloats, rng, 0.2f), cs0 = rand_vec(kGdnConvStateFloats, rng, 1.0f);
+        const auto pl0 = rand_vec(ple_conv_state_floats(d), rng, 1.0f);
+        const size_t kvn = (size_t)as.n_head_kv * kCap * D;
+        const auto kj = rand_half(kvn, rng, 1.5f), vj = rand_half(kvn, rng, 1.0f);
+        DevBuf prefix((size_t)p_start * qs.head_dim * 4 + 4);
+        upload(prefix.p, rand_vec((size_t)p_start * qs.head_dim, rng, 1.0f));
+        for (StackState* s : {&ref, &spec}) {
+            upload(s->st.p, st0);
+            upload(s->cs.p, cs0);
+            upload(s->ple.p, pl0);
+            upload(s->attn.k.p, kj);
+            upload(s->attn.v.p, vj);
+            qsa_state_alloc(s->attn.qsa, qs, kCap);
+            launch_qsa_append_keys(qs, s->attn.qsa, prefix.f(), p_start, w.ikn.f(), nullptr);
+        }
+        check(cudaDeviceSynchronize(), "prefix");
+    }
+    StackRows b(Tm, as, qs, d);
+    // (T, n_keep): rows < n_keep are the true tokens, rows >= n_keep forced-wrong drafts.
+    const int sched[][2] = {{1, 1}, {4, 1}, {3, 3}, {2, 0}, {5, 2}, {4, 4}, {3, 1}, {5, 5}, {4, 2}, {2, 1},
+                            {5, 1}, {1, 0}, {3, 2}, {4, 3}, {5, 4}};
+    int p = p_start, junk = 0, bad_out = 0, bad_state = 0, bad_replay = 0, windows = 0, sparse_rows = 0;
+    for (const auto& e : sched) {
+        const int T = e[0], keep = e[1];
+        // reference: the n_keep true tokens, one single step each
+        StackOut ref_o;
+        for (int t = 0; t < keep; ++t) {
+            b.put({make_tok(p + t, 0, d)});
+            const StackOut o = stack_single(w, ref, b, p + t, d);
+            ref_o.gdn.insert(ref_o.gdn.end(), o.gdn.begin(), o.gdn.end());
+            ref_o.attn.insert(ref_o.attn.end(), o.attn.begin(), o.attn.end());
+            ref_o.ple.insert(ref_o.ple.end(), o.ple.begin(), o.ple.end());
+            sparse_rows += !qsa_is_dense(p + t, qs);
+        }
+        // the window: true rows, then forced-wrong drafts
+        std::vector<TokIn> rows;
+        for (int t = 0; t < T; ++t) rows.push_back(make_tok(p + t, t < keep ? 0u : (uint32_t)++junk, d));
+        b.put(rows);
+        std::vector<float> replay;
+        const StackOut win = stack_window(w, spec, b, p, T, keep, d, &replay);
+        const bool out_ok = same_rows(win.gdn, 0, ref_o.gdn, 0, (size_t)keep * V) &&
+                            same_rows(win.attn, 0, ref_o.attn, 0, (size_t)keep * as.n_head * D) &&
+                            same_rows(win.ple, 0, ref_o.ple, 0, (size_t)keep * d.hc_dim());
+        const bool rep_ok = same_rows(replay, 0, ref_o.gdn, 0, (size_t)keep * V);
+        const std::string diff = state_diff(ref, spec, d);
+        if (!out_ok) std::printf("  reject p=%d T=%d n_keep=%d: accepted rows != single steps\n", p, T, keep);
+        if (!rep_ok) std::printf("  reject p=%d T=%d n_keep=%d: GDN replay outputs != single steps\n", p, T, keep);
+        if (!diff.empty()) std::printf("  reject p=%d T=%d n_keep=%d: state differs: %s\n", p, T, keep, diff.c_str());
+        bad_out += !out_ok;
+        bad_replay += !rep_ok;
+        bad_state += !diff.empty();
+        ++windows;
+        p += keep;
+    }
+    EXPECT(bad_out == 0, "reject p0=%d: %d of %d windows' accepted rows != single steps", p_start, bad_out, windows);
+    EXPECT(bad_replay == 0, "reject p0=%d: %d of %d GDN replays != single steps", p_start, bad_replay, windows);
+    EXPECT(bad_state == 0, "reject p0=%d: %d of %d commits left a state != never seeing the rejected tokens", p_start,
+           bad_state, windows);
+    // Not vacuous: rejected rows existed and changed the window state before commit.
+    EXPECT(junk > 0, "reject p0=%d: no forced-wrong draft", p_start);
+    if (p_start >= 2040) EXPECT(sparse_rows > 0, "reject p0=%d: no sparse QSA row reached", p_start);
+    std::printf("[reject] p0=%d..%d: %d windows, %d forced-wrong drafts, %d sparse rows; state == never seen\n",
+                p_start, p, windows, junk, sparse_rows);
+}
+
+// The window must change the state it saves (or the commit test proves nothing): after a window
+// of junk with no commit, the attention, QSA and PLE states differ from before.
+void test_reject_not_vacuous() {
+    const AttnShape as;
+    const QsaShape qs;
+    const PleDims d;
+    Rng rng(0x7E57);
+    const StackW w(d, rng);
+    StackState a(as, d), s(as, d);
+    for (StackState* x : {&a, &s}) {
+        check(cudaMemset(x->st.p, 0, x->st.bytes), "memset");
+        check(cudaMemset(x->cs.p, 0, x->cs.bytes), "memset");
+        check(cudaMemset(x->ple.p, 0, x->ple.bytes), "memset");
+        check(cudaMemset(x->attn.k.p, 0, x->attn.k.bytes), "memset");
+        check(cudaMemset(x->attn.v.p, 0, x->attn.v.bytes), "memset");
+        qsa_state_alloc(x->attn.qsa, qs, kCap);
+    }
+    StackRows b(4, as, qs, d);
+    std::vector<TokIn> rows;
+    for (int t = 0; t < 4; ++t) rows.push_back(make_tok(t, 1000u + t, d));
+    b.put(rows);
+    // the window's launches without the commit
+    check(launch_gdn_conv(stack_conv(w, s, b, 4, false), nullptr), "conv");
+    check(launch_gdn_delta(stack_delta(w, s, b, 4, false), nullptr), "delta");
+    std::vector<int32_t> pos{0, 1, 2, 3}, p4(16);
+    attn_text_positions(pos.data(), 4, p4.data());
+    upload(b.pos4.p, p4);
+    VerifyAttnArgs va;
+    va.shape = as;
+    va.q_full = b.qf.f();
+    va.k_raw = b.kr.f();
+    va.v_raw = b.vr.f();
+    va.q_norm = w.qn.f();
+    va.k_norm = w.kn.f();
+    va.pos4 = b.pos4.i();
+    va.cache = s.attn.cache();
+    va.q_out = b.q.f();
+    va.gate_out = b.g.f();
+    va.k_out = b.k.f();
+    va.out = b.ao.f();
+    va.qshape = qs;
+    va.qsa = &s.attn.qsa;
+    va.idx_k_raw = b.ik.f();
+    va.idx_q = b.iq.f();
+    va.idx_k_norm = w.ikn.f();
+    va.idx_q_norm = w.iqn.f();
+    va.scores = b.sc.f();
+    va.score_cap = 4 * (kCap / qs.kpool);
+    va.cells = b.cl.i();
+    va.n_sel = b.ns.i();
+    va.p0 = 0;
+    va.T = 4;
+    launch_verify_attn(va, nullptr);
+    if (!launch_ple_block(b.X.f(), b.rows.u8(), w.pw, d, 4, s.ple.f(), ple_scratch_from(b.ple_scr.f(), d, 4), nullptr))
+        throw std::runtime_error("PLE refused");
+    check(cudaDeviceSynchronize(), "window");
+    const std::string diff = state_diff(a, s, d);
+    for (const char* part : {"K cache", "V cache", "qsa n_tokens", "qsa ring", "qsa pooled", "ple history"})
+        EXPECT(diff.find(part) != std::string::npos, "a junk window did not change the %s", part);
+    EXPECT(diff.find("gdn") == std::string::npos, "the GDN window wrote its state: %s", diff.c_str());
+    std::printf("[reject] an uncommitted junk window changes: %s\n", diff.c_str());
+}
+
 bool have_gpu() {
     int count = 0;
     return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
@@ -580,6 +994,10 @@ int main() {
             for (int T = 1; T <= 5; ++T) test_attn_window(p0, T, ++seed);
         test_attn_window(3001, 8, ++seed);
         test_ple();
+        // Q7b: commit / forced reject; dense, then across pool 512 and the 2052 threshold
+        test_reject_not_vacuous();
+        test_forced_reject(37, 0x5EC0001);
+        test_forced_reject(2041, 0x5EC0002);
     } catch (const std::exception& e) {
         std::printf("FAIL: exception: %s\n", e.what());
         return 1;

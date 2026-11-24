@@ -28,6 +28,7 @@
 // Exit 0 = all pass, 1 = a check failed, 77 = no GPU (the host hash checks still run).
 
 #include "model/qwen4exp/q4x_hc.h"
+#include "model/qwen4exp/q4x_moe.h"
 #include "model/qwen4exp/q4x_ple.h"
 
 #include <algorithm>
@@ -415,6 +416,79 @@ void test_hc() {
     bool exact_one = true;
     for (int i = 0; i < n; ++i) exact_one &= Xc[(size_t)1 * n + i] == X[(size_t)1 * n + i] + bout[i];
     EXPECT(exact_one, "combine with inject 0 is not exactly X + b");
+
+    // launch_hc_combine_mix (one token): the combine folded into K9, optionally with the shared
+    // expert's gated add, must give the separate launches' bits in X, xn, mixed and inject.
+    // Failure modes: K9 summing the pre-combine X, the combine written with another rounding
+    // (fma vs mul + add), the stream's inject read at i, the gated add missing or its sigmoid
+    // different, X not written back, the merged-weights and head forms differing.
+    {
+        constexpr int kUsed = 10;
+        std::vector<float> sh(n), gl(1, 0.37f), yd((size_t)kUsed * n), ew(kUsed);
+        for (float& v : sh) v = rng.uniform();
+        for (float& v : yd) v = 4.0f * rng.uniform() - 2.0f;
+        for (float& v : ew) v = 0.2f * rng.uniform();
+        DevBuf dsh(sh.size() * 4), dgl(4), dffn((size_t)n * 4), dyd(yd.size() * 4), dew(ew.size() * 4),
+            dmoe((size_t)n * 4);
+        upload(dsh, sh); upload(dgl, gl); upload(dyd, yd); upload(dew, ew);
+        struct Case { const char* name; const nt::q4x::HcMixWeights* w; bool inj_out; bool moe; };
+        const Case cases[] = {{"mixer output, separate weights", &w, true, false},
+                              {"MoE sum + gated add, merged", &wm, true, true},
+                              {"MoE sum + gated add, head", &wh, false, true}};
+        for (const Case& c : cases) {
+            upload(dX, X);
+            const float* b = dbout.f();
+            if (c.moe) {   // the reference chain: K6, the gated add, then the combine
+                nt::q4x::launch_expert_weighted_sum(dew.f(), dyd.f(), kUsed, n, dmoe.f(), nullptr);
+                nt::q4x::launch_shared_gate_add(dmoe.f(), dsh.f(), dgl.f(), dffn.f(), n, nullptr);
+                b = dffn.f();
+            }
+            nt::q4x::launch_hc_combine(dX.f(), b, dinj2.f(), n, hc, 1, nullptr);
+            EXPECT(nt::q4x::launch_hc_mix(dX.f(), *c.w, d, 1, scr, dmixed.f(), c.inj_out ? dinject.f() : nullptr, nullptr),
+                   "launch_hc_mix (combine reference) refused");
+            check(cudaDeviceSynchronize(), "combine + mix");
+            const auto X1 = download<float>(dX.p, (size_t)hd);
+            const auto xn1 = download<float>(scr.xn, (size_t)hd);
+            const auto m1 = download<float>(dmixed.p, (size_t)n);
+            const auto i1 = download<float>(dinject.p, (size_t)hc);
+            upload(dX, X);
+            check(cudaMemset(dmixed.p, 0xFF, (size_t)n * 4), "memset mixed");
+            check(cudaMemset(dinject.p, 0xFF, (size_t)hc * 4), "memset inject");
+            nt::q4x::HcCombineIn in;
+            in.inject = dinj2.f();
+            in.b = dbout.f();
+            if (c.moe) {   // the engine's MoE tail: K6 alone, then the gated add folded in
+                nt::q4x::launch_expert_weighted_sum(dew.f(), dyd.f(), kUsed, n, dmoe.f(), nullptr);
+                in.b = dmoe.f();
+                in.sh = dsh.f();
+                in.sh_gate = dgl.f();
+            }
+            EXPECT(nt::q4x::launch_hc_combine_mix(dX.f(), in, *c.w, d, scr, dmixed.f(), c.inj_out ? dinject.f() : nullptr,
+                                                  nullptr),
+                   "launch_hc_combine_mix refused");
+            check(cudaDeviceSynchronize(), "combine_mix");
+            const auto X2 = download<float>(dX.p, (size_t)hd);
+            const auto xn2 = download<float>(scr.xn, (size_t)hd);
+            const auto m2 = download<float>(dmixed.p, (size_t)n);
+            const auto i2 = download<float>(dinject.p, (size_t)hc);
+            const bool same = std::memcmp(X1.data(), X2.data(), X1.size() * 4) == 0 &&
+                              std::memcmp(xn1.data(), xn2.data(), xn1.size() * 4) == 0 &&
+                              std::memcmp(m1.data(), m2.data(), m1.size() * 4) == 0 &&
+                              (!c.inj_out || std::memcmp(i1.data(), i2.data(), i1.size() * 4) == 0);
+            std::printf("  hc_combine_mix %-28s bitwise equal to combine + hc_mix: %s\n", c.name, same ? "yes" : "NO");
+            EXPECT(same, "launch_hc_combine_mix differs from launch_hc_combine + launch_hc_mix");
+        }
+        nt::q4x::HcCombineIn bad;
+        bad.b = dbout.f();
+        bad.inject = dinj2.f();
+        bad.sh = dsh.f();   // no gate
+        EXPECT(!nt::q4x::launch_hc_combine_mix(dX.f(), bad, w, d, scr, dmixed.f(), dinject.f(), nullptr),
+               "combine_mix with sh but no gate accepted");
+        bad.sh = nullptr;
+        bad.b = nullptr;   // no block output
+        EXPECT(!nt::q4x::launch_hc_combine_mix(dX.f(), bad, w, d, scr, dmixed.f(), dinject.f(), nullptr),
+               "combine_mix without a block output accepted");
+    }
 
     // HC init
     nt::q4x::launch_hc_init(dX.f(), dbout.f(), n, hc, T, nullptr);

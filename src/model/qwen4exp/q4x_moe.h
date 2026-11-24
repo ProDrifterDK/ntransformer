@@ -118,14 +118,38 @@ void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int co
 // at least 10/512.
 // Outputs: ids[n_used] (int32), weights[n_used], probs[n_expert] (optional).
 // ---------------------------------------------------------------------------
+// Q4X_ROUTE_PRIOR (approximate, task A1; Strata's route_prior.cu): with prior_res set and
+// prior > 0 the top-n_used is picked on logit + prior for the experts with prior_res[e] != 0
+// (ties to the lower index); the weights are the picked experts' unbiased p, normalised as above.
+// Logits input only (ignored with input_is_probs).
 struct RouterParams {
     int   n_expert       = 512;
     int   n_used         = 10;
     float w_scale        = 0.0f;
     bool  input_is_probs = false;
+    const uint8_t* prior_res = nullptr;   // device [n_expert]
+    float prior          = 0.0f;
 };
+// Optional host mailbox (the decode step's readback without a stream sync): after the outputs,
+// the kernel writes host[k] = tag << kRouterMailIdBits | (ids[k] + 1) for k < n_used, with
+// tag = (++(*counter)) & kRouterMailTagMask, the launch's sequence number. host is host-mapped
+// (device-accessible, coherent) memory; counter is a device int only this kernel advances, so the
+// host knows the n-th launch's tag and takes a word only once it carries it (router_mail_id).
+constexpr int kRouterMailIdBits = 11;   // id + 1 in [0, 1024]: -1 (only NaN left) is 0
+constexpr uint32_t kRouterMailTagMask = (1u << (32 - kRouterMailIdBits)) - 1u;
+struct RouterMailbox {
+    int32_t* counter = nullptr;
+    int32_t* host = nullptr;   // [n_used]
+};
+// The id of mailbox word w if it carries launch seq's tag, else -2.
+inline int router_mail_id(int32_t w, uint64_t seq) {
+    const uint32_t u = (uint32_t)w;
+    if ((u >> kRouterMailIdBits) != ((uint32_t)seq & kRouterMailTagMask)) return -2;
+    return (int)(u & ((1u << kRouterMailIdBits) - 1u)) - 1;
+}
 void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids,
-                        float* weights, float* probs, cudaStream_t stream);
+                        float* weights, float* probs, cudaStream_t stream,
+                        const RouterMailbox* mail = nullptr);
 
 // ---------------------------------------------------------------------------
 // K4-K6: routed experts. `tab` is a device array of 3 * n_used pointers,
@@ -157,6 +181,16 @@ void launch_expert_down(const uint8_t* const* tab, int n_used, int first, int co
 // chain of build_moe_ffn). The order depends only on the slot index.
 void launch_expert_weighted_sum(const float* weights, const float* yd, int n_used,
                                 int hidden, float* out, cudaStream_t stream);
+// Q4X_ROUTE_TAIL_SKIP (approximate, task A1): the router's weights[keep.idx[i]] move to slot i
+// for i < keep.n (idx strictly increasing), weights and yd rows [keep.n, n_used) become 0, so
+// the weighted sum above adds exactly the kept experts in their router order (a skipped
+// expert's weight is dropped, not renormalised). Checks the indices on the host.
+struct RouteKeep {
+    int n = 0;
+    int8_t idx[kMaxExpertUsed] = {};
+};
+void launch_route_tail_compact(float* weights, float* yd, const RouteKeep& keep, int n_used, int hidden,
+                               cudaStream_t stream);
 
 // ---------------------------------------------------------------------------
 // K8: shared expert gate. out[i] = moe[i] + sh[i] * sigmoid(*gate_logit),

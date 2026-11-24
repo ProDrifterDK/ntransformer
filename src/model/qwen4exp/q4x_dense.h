@@ -65,6 +65,14 @@ void launch_dense_prepare(GGMLType t, const float* x, int n, const ActQ8Ctx* act
 void launch_dense_gemv_prepared(const DenseW& W, const float* x, const void* xq, const float* xf,
                                 float* y, int rows, int cols, const ActQ8Ctx* act,
                                 cudaStream_t stream);
+// True when launch_dense_prepare writes the same activation form for weight types a and b in
+// act's mode (the same type; or two S3 formats, whose default form is q8_1 and whose parity form
+// is their common vec_dot_type), so one prepare can feed both GEMVs, with the same bits.
+bool dense_prepare_shared(GGMLType a, GGMLType b, const ActQ8Ctx* act);
+// y1 = W1 . x and y2 = W2 . x with the bits of two launch_dense_gemv calls: the activation is
+// prepared once when the forms are shared, and two small BF16 matrices run as one launch.
+void launch_dense_gemv2(const DenseW& W1, float* y1, int rows1, const DenseW& W2, float* y2, int rows2,
+                        const float* x, int cols, const ActQ8Ctx* act, cudaStream_t stream);
 
 // Types with a row dequant here: Q8_0 and the S3 formats.
 bool dense_dequant_supported(GGMLType t);

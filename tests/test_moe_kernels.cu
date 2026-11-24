@@ -20,6 +20,10 @@
 //   E9  precision regresses beyond GEMV noise against the CPU lane (S5's CpuExperts on S2's exact tier, the
 //       parity reference): per (token, expert) output rel-L2 <= 5e-2 and cos >= 0.999 (DESIGN-v2b 7.2,
 //       default-mode GEMV column), on real expert rows of the IQ2_XS file and of the MTP pack
+//   E11 the f32-h down (expert_down_f32h: h quantized to q8_1 in LDS inside down) differs from
+//       quantize_q8_1 + expert_down: wrong block / column in LDS, a partial group's invalid column stored,
+//       a barrier missing (a warp reading blocks another warp has not written): bitwise at max_nc 8/1/3,
+//       one-token windows, and the out-of-range slot skipped
 //   E10 too slow (--bench, not in CTest): expert bytes per second at the real shapes (10 routed experts
 //       per token, gate/up [2560 -> 640], down Q2_0 [640 -> 2560]), decode and verify windows, weights
 //       rotated over > 512 MB; the gate is 60 % of 640 GB/s for the decode step
@@ -257,8 +261,9 @@ struct Stats { double worst_l2 = 0, worst_cos = 1; };
 
 // Window chain: q8_1 x -> gate_up -> q8_1 h -> down. n_slots = T * kUsed + 1 (one spare slot); h and yd
 // hold kGuard more slots past n_slots.
+// f32h: down quantizes h itself (expert_down_f32h) instead of quantize_q8_1 + expert_down.
 void run_q8_1_window(const m::ExpertKernels& k, const Experts& ex, const Window& w, int T, const uint8_t* xq,
-                     float* h, uint8_t* hq, float* yd, int max_nc, bool reverse) {
+                     float* h, uint8_t* hq, float* yd, int max_nc, bool reverse, bool f32h = false) {
     const int n_slots = T * kUsed + 1;
     int ng = 0;
     Dev<m::ExpertGroup>* groups = build_groups(ex, w, max_nc, reverse, ng);
@@ -267,10 +272,14 @@ void run_q8_1_window(const m::ExpertKernels& k, const Experts& ex, const Window&
     m::ExpertActs ax;
     ax.q8_1 = xq;
     m::expert_gate_up(k, groups->p, ng, max_nc, ax, T, h, n_slots, {kHidden, kFf}, nullptr);
-    q::quantize_q8_1(h, hq, kFf, T * kUsed, nullptr);
-    m::ExpertActs ah;
-    ah.q8_1 = hq;
-    m::expert_down(k, groups->p, ng, max_nc, ah, n_slots, yd, {kHidden, kFf}, nullptr);
+    if (f32h) {
+        m::expert_down_f32h(k, groups->p, ng, max_nc, h, n_slots, yd, {kHidden, kFf}, nullptr);
+    } else {
+        q::quantize_q8_1(h, hq, kFf, T * kUsed, nullptr);
+        m::ExpertActs ah;
+        ah.q8_1 = hq;
+        m::expert_down(k, groups->p, ng, max_nc, ah, n_slots, yd, {kHidden, kFf}, nullptr);
+    }
     CK(cudaDeviceSynchronize());
     delete groups;
 }
@@ -351,6 +360,23 @@ bool case_q8_1(const std::string& name, const Gguf* g, const std::string& gate, 
         same_bits(one, yd8, (size_t)T * kUsed * kHidden, name + " tokens one at a time vs window");
     }
 
+    // E11: down quantizing h in LDS (expert_down_f32h) gives the two-launch bits, for every group shape
+    // (max_nc 8 / 1 reversed / 3 reversed: LDS columns, invalid columns of partial groups), writes only
+    // the window's slots, and the decode step's single-token windows too.
+    if (m::expert_down_f32h_supported(k, {kHidden, kFf})) {
+        for (int mnc : {8, 1, 3}) {
+            run_q8_1_window(k, ex, w, T, dxq.p, dh.p, dhq.p, dyd.p, mnc, mnc != 8, true);
+            const std::vector<float> v = d2h(dyd.p, dyd.n);
+            same_bits(v, yd8, (size_t)T * kUsed * kHidden, name + " f32-h down max_nc " + std::to_string(mnc));
+            check_slots(v, T * kUsed, n_slots + kGuard, kHidden, name + " f32-h down yd");
+        }
+        const Window w0 = make_window(std::vector<int32_t>(in.ids.begin(), in.ids.begin() + kUsed), 1);
+        run_q8_1_window(k, ex, w0, 1, dxq.p, dh.p, dhq.p, dyd.p, 1, false, true);
+        same_bits(d2h(dyd.p, (size_t)kUsed * kHidden), yd8, (size_t)kUsed * kHidden, name + " f32-h down one token");
+    } else {
+        fail(name + ": f32-h down not supported at the model shape");
+    }
+
     // E9: against the CPU lane.
     nt::moe::CpuExperts lane(pool, kHidden, kFf);
     m::ExpertTypes types;
@@ -418,6 +444,10 @@ bool case_q8_1(const std::string& name, const Gguf* g, const std::string& gate, 
         CK(cudaDeviceSynchronize());
         check_slots(d2h(dh.p, dh.n), 1, n_slots + kGuard, kFf, name + " bad indices h");
         check_slots(d2h(dyd.p, dyd.n), 2, n_slots + kGuard, kHidden, name + " bad indices yd");
+        fill_canary(dyd.p, dyd.n);   // E11 + E6: the f32-h down skips the out-of-range slot too
+        m::expert_down_f32h(k, dg.p, 1, 4, dh.p, n_slots, dyd.p, {kHidden, kFf}, nullptr);
+        CK(cudaDeviceSynchronize());
+        check_slots(d2h(dyd.p, dyd.n), 2, n_slots + kGuard, kHidden, name + " bad indices yd (f32-h down)");
     }
     CK(cudaFree(ex.dev));
     return true;

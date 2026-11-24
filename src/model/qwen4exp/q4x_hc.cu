@@ -9,6 +9,7 @@
 #include "q4x_dense.h"
 #include "q4x_moe.h"
 
+#include "q4x_gemv.cuh"
 #include "model/ds41/ds41_q8.cuh"
 
 namespace nt::q4x {
@@ -31,6 +32,12 @@ __device__ float block_sum(float v, float* sh) {
 
 __device__ __forceinline__ float sigmoidf_ref(float x) { return 1.0f / (1.0f + expf(-x)); }
 
+// k_shared_gate_add's gate (q4x_moe.cu), under the same contraction setting.
+__device__ __forceinline__ float shared_gate_sigmoid(const float* gate_logit) {
+    Q4X_NO_CONTRACT
+    return 1.0f / (1.0f + expf(-gate_logit[0]));   // ggml_vec_sigmoid_f32
+}
+
 // K9: grid (hc, T). One block normalizes one stream of one token.
 __global__ void k_hc_rmsnorm(const float* __restrict__ X, const float* __restrict__ norm,
                              float* __restrict__ xn, int n_embd, int hc, float eps) {
@@ -42,6 +49,38 @@ __global__ void k_hc_rmsnorm(const float* __restrict__ X, const float* __restric
     ss = block_sum(ss, sh);
     const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
     const float* g = norm + (size_t)s * n_embd;
+    for (int i = threadIdx.x; i < n_embd; i += kThreads) xn[base + i] = X[base + i] * scale * g[i];
+}
+
+// The block output of HcCombineIn at i: b, plus k_shared_gate_add's term with its rounding helpers.
+__device__ __forceinline__ float combine_block_out(const HcCombineIn& in, float sig, int i) {
+    float v = in.b[i];
+    if (in.sh) v = gemv::add_rn(v, gemv::mul_rn(in.sh[i], sig));
+    return v;
+}
+
+// K11 then K9 for one token, grid (hc): block s first writes X[s][i] with k_hc_combine's expression
+// on the block output, then normalizes its stream exactly as k_hc_rmsnorm: the same per-thread sums
+// over i = tid + k * 256.
+__global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, const float* __restrict__ norm,
+                                     float* __restrict__ xn, int n_embd, float eps) {
+    __shared__ float shr[kThreads / 32];
+    const int s = blockIdx.x;
+    const size_t base = (size_t)s * n_embd;
+    const float pv = 2.0f * sigmoidf_ref(in.inject[s]);
+    float sig = 0.0f;
+    if (in.sh) sig = shared_gate_sigmoid(in.sh_gate);
+    float ss = 0.0f;
+    for (int i = threadIdx.x; i < n_embd; i += kThreads) {
+        const float bi = combine_block_out(in, sig, i);
+        float sum = bi * pv;
+        sum += X[base + i];
+        X[base + i] = sum;
+        ss += X[base + i] * X[base + i];
+    }
+    ss = block_sum(ss, shr);
+    const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
+    const float* g = norm + base;
     for (int i = threadIdx.x; i < n_embd; i += kThreads) xn[base + i] = X[base + i] * scale * g[i];
 }
 
@@ -163,35 +202,65 @@ void launch_hc_init(float* X, const float* emb, int n_embd, int hc, int n_tokens
         X, emb, n_embd, hc, n_tokens);
 }
 
-bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens,
-                   const HcMixScratch& scratch, float* mixed, float* inject_out,
-                   cudaStream_t stream, const ActQ8Ctx* act) {
+static bool hc_mix_ok(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens, const HcMixScratch& scratch,
+               const float* mixed, const float* inject_out, const ActQ8Ctx* act) {
     const int hd = d.hc * d.n_embd, lr = d.low_rank, hc = d.hc;
     // Exactly one of the down layouts; an inject output needs inject rows.
     if (!w.norm || !w.up || (w.down == nullptr) == (w.down_inject == nullptr)) return false;
     if (inject_out && !w.down_inject && !w.inject) return false;
     if (w.type != GGMLType::Q8_0 && (!dense_gemv_supported(w.type) || (w.type != GGMLType::BF16 && !act)))
         return false;
+    if (w.inject_bf16 && (w.type != GGMLType::Q8_0 || w.down_inject)) return false;
     if (n_tokens <= 0 || hc <= 0 || hd % 32 != 0 || lr <= 0 || lr % 32 != 0) return false;
-    if (!X || !mixed || !scratch.xn || !scratch.li || !scratch.lo || !scratch.gate) return false;
+    return X && mixed && scratch.xn && scratch.li && scratch.lo && scratch.gate;
+}
 
-    launch_hc_rmsnorm(X, w.norm, scratch.xn, d.n_embd, hc, n_tokens, d.eps, stream);
+// hc_mix after K9 (xn in scratch).
+static void hc_mix_from_xn(const HcMixWeights& w, const HcDims& d, int n_tokens, const HcMixScratch& scratch, float* mixed,
+                    float* inject_out, cudaStream_t stream, const ActQ8Ctx* act);
+
+bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens,
+                   const HcMixScratch& scratch, float* mixed, float* inject_out,
+                   cudaStream_t stream, const ActQ8Ctx* act) {
+    if (!hc_mix_ok(X, w, d, n_tokens, scratch, mixed, inject_out, act)) return false;
+    launch_hc_rmsnorm(X, w.norm, scratch.xn, d.n_embd, d.hc, n_tokens, d.eps, stream);
+    hc_mix_from_xn(w, d, n_tokens, scratch, mixed, inject_out, stream, act);
+    return true;
+}
+
+bool launch_hc_combine_mix(float* X, const HcCombineIn& in, const HcMixWeights& w, const HcDims& d,
+                           const HcMixScratch& scratch, float* mixed, float* inject_out, cudaStream_t stream,
+                           const ActQ8Ctx* act) {
+    if (!hc_mix_ok(X, w, d, 1, scratch, mixed, inject_out, act) || !in.b || !in.inject || (in.sh && !in.sh_gate))
+        return false;
+    k_hc_combine_rmsnorm<<<d.hc, kThreads, 0, stream>>>(X, in, w.norm, scratch.xn, d.n_embd, d.eps);
+    hc_mix_from_xn(w, d, 1, scratch, mixed, inject_out, stream, act);
+    return true;
+}
+
+static void hc_mix_from_xn(const HcMixWeights& w, const HcDims& d, int n_tokens, const HcMixScratch& scratch, float* mixed,
+                    float* inject_out, cudaStream_t stream, const ActQ8Ctx* act) {
+    const int hd = d.hc * d.n_embd, lr = d.low_rank, hc = d.hc;
     const int li_stride = lr + hc;
     for (int t = 0; t < n_tokens; ++t) {
         const float* xn = scratch.xn + (size_t)t * hd;
         float* li = scratch.li + (size_t)t * li_stride;
         if (w.down_inject) {
             q8_gemv(w.down_inject, w.type, xn, li, inject_out ? lr + hc : lr, hd, stream, act);
+        } else if (inject_out && w.type != GGMLType::Q8_0) {
+            // down and inject read the same xn: one prepare, and a BF16 pair as one launch
+            launch_dense_gemv2(DenseW{w.down, w.type}, li, lr, DenseW{w.inject, w.type}, li + lr, hc, xn, hd, act,
+                               stream);
         } else {
             q8_gemv(w.down, w.type, xn, li, lr, hd, stream, act);
-            if (inject_out) q8_gemv(w.inject, w.type, xn, li + lr, hc, hd, stream, act);
+            if (inject_out)
+                q8_gemv(w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type, xn, li + lr, hc, hd, stream, act);
         }
     }
     launch_hc_split(scratch.li, scratch.lo, inject_out, lr, hc, n_tokens, stream);
     for (int t = 0; t < n_tokens; ++t)
         q8_gemv(w.up, w.type, scratch.lo + (size_t)t * lr, scratch.gate + (size_t)t * hd, hd, lr, stream, act);
     launch_hc_gated_mean(scratch.xn, scratch.gate, mixed, d.n_embd, hc, n_tokens, stream);
-    return true;
 }
 
 } // namespace nt::q4x

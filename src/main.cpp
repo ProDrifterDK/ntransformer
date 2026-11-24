@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     bool self_speculative = false;
     bool inspect_mode = false;
     bool q4x_plan = false;
-    std::string q4x_bench, q4x_bench_json;
+    std::string q4x_bench, q4x_bench_json, q4x_mtp_head;
     int q4x_bench_reps = 6;
     std::vector<int> ds41_token_ids;
     std::string ds41_dump_logits;
@@ -146,6 +146,12 @@ int main(int argc, char** argv) {
             inspect_mode = true;
         } else if (arg == "--plan") {
             q4x_plan = true;
+        } else if (arg == "--mtp-head") {
+            if (++i >= argc) {
+                fprintf(stderr, "Missing value for %s\n", arg.c_str());
+                return 1;
+            }
+            q4x_mtp_head = argv[i];
         } else if (arg == "--bench" || arg == "--bench-json" || arg == "--bench-reps") {
             if (++i >= argc) {
                 fprintf(stderr, "Missing value for %s\n", arg.c_str());
@@ -228,6 +234,7 @@ int main(int argc, char** argv) {
         qopt.bench_prompts  = q4x_bench;
         qopt.bench_json     = q4x_bench_json;
         qopt.bench_reps     = q4x_bench_reps;
+        qopt.mtp_head       = q4x_mtp_head;
         int rc = nt::q4x::run_cli(model_path, qopt);
         if (rc >= 0) {
             return rc;

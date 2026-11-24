@@ -1,0 +1,394 @@
+{
+ "configs": {
+  "A": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 33.506,
+    "decode_tok_s_all": [
+     33.492,
+     33.556,
+     33.52,
+     33.161
+    ],
+    "work_ms": 23.31,
+    "ssd_wait_ms": 6.1,
+    "vram_hit": 0.917,
+    "file_mb_per_token": 14.52,
+    "h2d_mb_per_token": 60.81,
+    "swap_ms_per_token": 0.124,
+    "swaps": 352.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 22.893
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 24.154,
+    "decode_tok_s_all": [
+     22.929,
+     23.358,
+     26.024,
+     24.951
+    ],
+    "work_ms": 28.23,
+    "ssd_wait_ms": 11.69,
+    "vram_hit": 0.846,
+    "file_mb_per_token": 27.55,
+    "h2d_mb_per_token": 112.17,
+    "swap_ms_per_token": 0.17,
+    "swaps": 471.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 0.569
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 15.333,
+    "decode_tok_s_all": [
+     15.867,
+     14.799,
+     17.998,
+     12.339
+    ],
+    "work_ms": 32.87,
+    "ssd_wait_ms": 31.4,
+    "vram_hit": 0.773,
+    "file_mb_per_token": 61.89,
+    "h2d_mb_per_token": 163.52,
+    "swap_ms_per_token": 0.205,
+    "swaps": 616.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 1.127
+   }
+  },
+  "A-cold": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 27.077,
+    "decode_tok_s_all": [
+     22.188,
+     21.813,
+     33.107,
+     31.966
+    ],
+    "work_ms": 29.475,
+    "ssd_wait_ms": 7.385,
+    "vram_hit": 0.917,
+    "file_mb_per_token": 14.54,
+    "h2d_mb_per_token": 60.66,
+    "swap_ms_per_token": 0.133,
+    "swaps": 359.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 21.517
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 19.453,
+    "decode_tok_s_all": [
+     21.9,
+     21.155,
+     17.751,
+     10.344
+    ],
+    "work_ms": 30.095,
+    "ssd_wait_ms": 21.52,
+    "vram_hit": 0.829,
+    "file_mb_per_token": 43.87,
+    "h2d_mb_per_token": 118.61,
+    "swap_ms_per_token": 0.054,
+    "swaps": 39.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 1.151
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 16.683,
+    "decode_tok_s_all": [
+     17.395,
+     17.271,
+     16.094,
+     15.895
+    ],
+    "work_ms": 32.575,
+    "ssd_wait_ms": 26.69,
+    "vram_hit": 0.773,
+    "file_mb_per_token": 62.19,
+    "h2d_mb_per_token": 163.34,
+    "swap_ms_per_token": 0.208,
+    "swaps": 579.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 1.233
+   }
+  },
+  "L": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 28.175,
+    "decode_tok_s_all": [
+     31.786,
+     17.778,
+     33.521,
+     24.563
+    ],
+    "work_ms": 25.54,
+    "ssd_wait_ms": 10.045,
+    "vram_hit": 0.917,
+    "file_mb_per_token": 14.52,
+    "h2d_mb_per_token": 60.81,
+    "swap_ms_per_token": 0.128,
+    "swaps": 352.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 23.049
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 21.927,
+    "decode_tok_s_all": [
+     24.756,
+     16.996,
+     26.049,
+     19.098
+    ],
+    "work_ms": 30.065,
+    "ssd_wait_ms": 12.38,
+    "vram_hit": 0.846,
+    "file_mb_per_token": 27.55,
+    "h2d_mb_per_token": 112.17,
+    "swap_ms_per_token": 0.166,
+    "swaps": 471.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 0.525
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 14.617,
+    "decode_tok_s_all": [
+     12.012,
+     14.023,
+     18.047,
+     15.212
+    ],
+    "work_ms": 36.365,
+    "ssd_wait_ms": 31.36,
+    "vram_hit": 0.773,
+    "file_mb_per_token": 61.89,
+    "h2d_mb_per_token": 163.52,
+    "swap_ms_per_token": 0.207,
+    "swaps": 616.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 1.179
+   }
+  },
+  "L-cold": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 32.203,
+    "decode_tok_s_all": [
+     32.844,
+     18.647,
+     33.098,
+     31.562
+    ],
+    "work_ms": 24.615,
+    "ssd_wait_ms": 5.95,
+    "vram_hit": 0.917,
+    "file_mb_per_token": 14.54,
+    "h2d_mb_per_token": 60.66,
+    "swap_ms_per_token": 0.128,
+    "swaps": 359.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 23.249
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 18.318,
+    "decode_tok_s_all": [
+     20.675,
+     10.21,
+     20.476,
+     16.16
+    ],
+    "work_ms": 29.84,
+    "ssd_wait_ms": 22.09,
+    "vram_hit": 0.829,
+    "file_mb_per_token": 49.0,
+    "h2d_mb_per_token": 118.61,
+    "swap_ms_per_token": 0.052,
+    "swaps": 39.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 0.878
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 14.175,
+    "decode_tok_s_all": [
+     14.329,
+     6.766,
+     14.054,
+     14.296
+    ],
+    "work_ms": 35.85,
+    "ssd_wait_ms": 34.425,
+    "vram_hit": 0.773,
+    "file_mb_per_token": 61.48,
+    "h2d_mb_per_token": 163.34,
+    "swap_ms_per_token": 0.206,
+    "swaps": 579.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 8.0,
+    "prompt_s": 1.128
+   }
+  },
+  "S": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 34.092,
+    "decode_tok_s_all": [
+     34.257,
+     32.56,
+     34.171,
+     34.013
+    ],
+    "work_ms": 23.1,
+    "ssd_wait_ms": 6.105,
+    "vram_hit": 0.918,
+    "file_mb_per_token": 14.535,
+    "h2d_mb_per_token": 55.97,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 20.323
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 26.051,
+    "decode_tok_s_all": [
+     21.091,
+     26.426,
+     26.671,
+     25.676
+    ],
+    "work_ms": 26.805,
+    "ssd_wait_ms": 11.465,
+    "vram_hit": 0.846,
+    "file_mb_per_token": 27.445,
+    "h2d_mb_per_token": 106.545,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 0.528
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 17.314,
+    "decode_tok_s_all": [
+     14.857,
+     17.779,
+     17.072,
+     17.556
+    ],
+    "work_ms": 32.08,
+    "ssd_wait_ms": 25.505,
+    "vram_hit": 0.774,
+    "file_mb_per_token": 61.72,
+    "h2d_mb_per_token": 156.09,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 1.139
+   }
+  },
+  "S-cold": {
+   "P512": {
+    "n": 4,
+    "decode_tok_s": 33.432,
+    "decode_tok_s_all": [
+     31.37,
+     33.763,
+     34.048,
+     33.102
+    ],
+    "work_ms": 23.765,
+    "ssd_wait_ms": 6.01,
+    "vram_hit": 0.918,
+    "file_mb_per_token": 14.55,
+    "h2d_mb_per_token": 55.97,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 24.749
+   },
+   "S1": {
+    "n": 4,
+    "decode_tok_s": 17.038,
+    "decode_tok_s_all": [
+     21.78,
+     17.137,
+     13.127,
+     16.939
+    ],
+    "work_ms": 31.04,
+    "ssd_wait_ms": 26.98,
+    "vram_hit": 0.829,
+    "file_mb_per_token": 43.87,
+    "h2d_mb_per_token": 118.1,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 1.263
+   },
+   "S2": {
+    "n": 4,
+    "decode_tok_s": 15.216,
+    "decode_tok_s_all": [
+     15.196,
+     17.602,
+     15.236,
+     13.111
+    ],
+    "work_ms": 32.865,
+    "ssd_wait_ms": 32.69,
+    "vram_hit": 0.774,
+    "file_mb_per_token": 62.145,
+    "h2d_mb_per_token": 156.145,
+    "swap_ms_per_token": 0.0,
+    "swaps": 0.0,
+    "swap_reads": 0.0,
+    "swap_rounds": 0.0,
+    "prompt_s": 1.245
+   }
+  }
+ },
+ "checks": {
+  "C2 ab-c1-A.json cadence": true,
+  "C2 ab-c1-L.json cadence": true,
+  "C2 ab-c1-S.json cadence": true,
+  "C2 ab-c2-A.json cadence": true,
+  "C2 ab-c2-L.json cadence": true,
+  "C2 ab-c2-S.json cadence": true,
+  "C2 ab-c3-A.json cadence": true,
+  "C2 ab-c3-L.json cadence": true,
+  "C2 ab-c3-S.json cadence": true,
+  "C2 ab-c4-A.json cadence": true,
+  "C2 ab-c4-L.json cadence": true,
+  "C2 ab-c4-S.json cadence": true,
+  "C1 S1 identical ids across configs (gpu split only)": true,
+  "C1 S2 identical ids across configs (gpu split only)": true,
+  "C1 P512 identical ids across configs (gpu split only)": true,
+  "C3 A == L ids at equal tier size": "18/18 equal, 6 skipped (tier sizes differ)"
+ }
+}

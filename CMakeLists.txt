@@ -179,6 +179,7 @@ set(Q4X_PRECISE_SOURCES
     src/model/qwen4exp/q4x_dense.cu
     src/model/qwen4exp/q4x_moe_prefill.cu
     src/model/qwen4exp/q4x_verify.cu
+    src/model/qwen4exp/q4x_mtp.cu
     # Shared GPU quant and expert kernels (DESIGN-v2b 2.3), parity-checked like the q4x kernels
     src/quant/gpu/gemv.cu
     src/quant/gpu/dequant.cu

@@ -13,6 +13,7 @@
 #include "q4x_config.h"
 #include "q4x_forward.h"
 #include "q4x_model.h"
+#include "q4x_mtp.h"
 #include "inference/tokenizer.h"
 #include "model/loader.h"
 
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -167,6 +169,80 @@ uint64_t fnv1a(const std::vector<int>& ids) {
     return h;
 }
 
+// Greedy decode through verify windows (Engine::window / commit): Q7b's forced-draft hook
+// (Q4X_VERIFY_TEST) and Q7c's MTP draft loop. Starts at gen[n] = eng.argmax() after the prompt (or a
+// step) and generates n_gen tokens in all, stopping after EOS unless ignore_eos. Window rows are
+// accepted while the draft equals the previous row's argmax (an accepted EOS ends generation, as
+// plain greedy stops there), so the ids are plain greedy's; on_row(r) runs for each accepted row of
+// the closed window (its logits are window_logits(r)), on_tok for each generated token.
+//   forced (vt_depth > 0): with the ids of a plain run, window w keeps its first w % (depth + 1)
+//     drafts right, makes the next one wrong and the rest right again; without them every draft is
+//     a guess.
+//   MTP (vt_depth == 0): eng.mtp_draft(); force_wrong (Q4X_MTP_TEST=wrong) replaces draft
+//     w % n of window w by another token, so a rejection is forced in every window.
+//   ref (MTP only, measurement): teacher forcing on a reference text, e.g. another engine's output:
+//     the committed tokens are ref's and a draft is accepted while it equals ref, so the acceptance
+//     is the block's on exactly that text (not greedy decoding: no exactness claim).
+struct WindowDecode {
+    int windows = 0, rows = 0, committed = 0;
+    long offered = 0, accepted = 0, forced = 0;   // MTP drafts offered / accepted; forced-wrong ones
+};
+WindowDecode window_decode(Engine& eng, int n_gen, int vt_depth, const std::vector<int>& vt_ref, bool force_wrong,
+                           int eos, bool ignore_eos, std::vector<int>& gen, const std::function<void(int)>& on_row,
+                           const std::function<void(int)>& on_tok, const std::vector<int>* ref = nullptr) {
+    WindowDecode wd;
+    const int V = eng.vocab();
+    const int depth = vt_depth > 0 ? vt_depth : std::min(eng.mtp_depth(), Engine::kMaxWindow - 1);
+    if (ref && (vt_depth > 0 || (int)ref->size() < n_gen)) throw std::runtime_error("qwen4exp: MTP reference shorter than n_gen");
+    int next = ref ? (*ref)[0] : eng.argmax();
+    for (int n = 0; n < n_gen;) {   // next is gen[n]
+        if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
+        gen.push_back(next);
+        on_tok(next);
+        if ((next == eos && !ignore_eos) || n + 1 == n_gen) break;
+        int32_t toks[Engine::kMaxWindow], ids[Engine::kMaxWindow];
+        toks[0] = next;
+        int T = std::min(depth + 1, n_gen - 1 - n);
+        if (vt_depth > 0) {
+            const int good = wd.windows % (vt_depth + 1);
+            for (int i = 1; i < T; ++i) {
+                const int ref = n + i < (int)vt_ref.size() ? vt_ref[n + i] : -1;
+                toks[i] = ref >= 0 && i != good + 1 ? ref : (int)(((ref >= 0 ? ref : toks[i - 1] * 31) + 7) % V);
+            }
+        } else {
+            const int nd = T > 1 ? eng.mtp_draft(next, T - 1, toks + 1, nullptr) : 0;
+            T = 1 + nd;
+            wd.offered += nd;
+            if (force_wrong && nd > 0) {
+                const int i = 1 + wd.windows % nd;
+                toks[i] = (toks[i] + 1 + wd.windows % 97) % V;
+                ++wd.forced;
+            }
+        }
+        eng.window(toks, T, ids);
+        int keep = 1;
+        while (keep < T && toks[keep] == (ref ? (*ref)[n + keep] : ids[keep - 1])) ++keep;
+        for (int r = 1; r < keep; ++r)   // an accepted EOS ends generation: plain greedy stops there
+            if (toks[r] == eos && !ignore_eos) {
+                keep = r;
+                break;
+            }
+        eng.commit(keep);
+        ++wd.windows;
+        wd.rows += T;
+        if (vt_depth == 0) wd.accepted += keep - 1;
+        for (int r = 0; r < keep; ++r) on_row(r);
+        wd.committed += keep;
+        for (int r = 1; r < keep; ++r) {
+            gen.push_back(toks[r]);
+            on_tok(toks[r]);
+        }
+        n += keep;
+        next = ref ? (*ref)[std::min(n, (int)ref->size() - 1)] : ids[keep - 1];
+    }
+    return wd;
+}
+
 // One request: reset, the prompt token by token, then n_gen greedy tokens (past EOS).
 struct BenchRun {
     std::string name;
@@ -176,9 +252,11 @@ struct BenchRun {
     std::vector<int> gen;
     EngineStats dec;   // decode-phase counters
     size_t nonfinite = 0;
+    WindowDecode wd;   // MTP runs: windows and drafts
 };
 
-BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, std::vector<float>& logits) {
+BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, std::vector<float>& logits,
+                       const std::vector<int>* ref) {
     BenchRun r;
     r.name = p.name;
     r.pass = pass;
@@ -188,6 +266,15 @@ BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, s
     r.prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     eng.mark_stats();
     const auto t1 = std::chrono::steady_clock::now();
+    if (eng.mtp_depth() > 0) {   // MTP (Q7c): the same ids through draft windows
+        r.wd = window_decode(eng, n_gen, 0, {}, false, -1, true, r.gen, [](int) {}, [](int) {}, ref);
+        r.decode_steps = r.wd.committed;
+        r.decode_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+        r.dec = eng.stats();
+        eng.window_logits(0, logits.data());   // the last window's first row: the last fed-back position
+        r.nonfinite = count_nonfinite(logits);
+        return r;
+    }
     for (int n = 0; n < n_gen; ++n) {
         const int next = eng.argmax();
         if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
@@ -220,11 +307,28 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
             return 1;
         }
     }
+    // Q4X_MTP_REF=<file> (MTP acceptance on given texts, Q7c): a prompts-format file whose entry
+    // "<prompt>#<pass>" holds the reference continuation that pass is teacher-forced on.
+    std::vector<BenchPrompt> refs;
+    const char* mref = std::getenv("Q4X_MTP_REF");
+    if (mref && *mref) {
+        if (eng.mtp_depth() == 0 || !read_bench_prompts(mref, &refs, &err)) {
+            fprintf(stderr, "qwen4exp: --bench: Q4X_MTP_REF needs an MTP head and a readable file (%s)\n", err.c_str());
+            return 1;
+        }
+    }
     std::vector<float> logits((size_t)eng.vocab());
     std::vector<BenchRun> runs;
     for (int pass = 0; pass <= opt.bench_reps; ++pass) {
         for (const BenchPrompt& p : prompts) {
-            runs.push_back(bench_request(eng, p, std::max(1, opt.max_tokens), pass, logits));
+            const std::vector<int>* ref = nullptr;
+            for (const BenchPrompt& r : refs)
+                if (r.name == p.name + "#" + std::to_string(pass)) ref = &r.ids;
+            if (!refs.empty() && !ref) {
+                fprintf(stderr, "qwen4exp: --bench: Q4X_MTP_REF has no %s#%d\n", p.name.c_str(), pass);
+                return 1;
+            }
+            runs.push_back(bench_request(eng, p, std::max(1, opt.max_tokens), pass, logits, ref));
             const BenchRun& r = runs.back();
             fprintf(stderr, "qwen4exp: bench %s pass %d: prompt %.2f s, decode %.2f tok/s (work %.1f ms, SSD wait %.1f ms)\n",
                     r.name.c_str(), pass, r.prompt_s, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
@@ -242,18 +346,29 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     j += b;
     j += "  \"split\": " + json_str(moe::split_name(pl.split)) + ", \"regime\": " + json_str(moe::regime_name(pl.regime)) + ",\n";
     const EngineStats es = eng.stats();
+    // The approximate modes in force (A1), as a list of "name=value" strings; [] in exact mode.
+    std::string approx;
+    for (std::string a = approximate_modes(eo); !a.empty();) {
+        const size_t c = a.find(", ");
+        approx += (approx.empty() ? "" : ", ") + json_str(a.substr(0, c));
+        a = c == std::string::npos ? std::string() : a.substr(c + 2);
+    }
     snprintf(b, sizeof b,
              "  \"plan_vram_cache_gb\": %.3f, \"plan_ram_arena_gib\": %.3f, \"vram_tier_slots\": %zu, "
              "\"ram_tier_slots\": %zu, \"engine_vram_gb\": %.3f, \"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, "
-             "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [],\n",
+             "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [%s], "
+             "\"tail_skipped\": %llu, \"hc_q8_tensors\": %zu, \"mtp_depth\": %d,\n",
              pl.vram_cache_bytes / 1e9, pl.ram_arena_bytes / 1073741824.0, es.vram_tier_slots, es.ram_tier_slots,
              es.engine_vram_bytes / 1e9, es.device_used_peak / 1e9, es.pinned_bytes / 1073741824.0, pl.ram_profile_pct,
-             pl.pool_workers, pl.repeatable ? "true" : "false");
+             pl.pool_workers, pl.repeatable ? "true" : "false", approx.c_str(), (unsigned long long)es.tail_skipped,
+             es.hc_q8_tensors, eng.mtp_depth());
     j += b;
     j += "  \"profile\": " + json_str(eo.profile) + ",\n";
     const char* env_keys[] = {"Q4X_VRAM_GB", "Q4X_RAM_GB", "Q4X_DEVICE_MAX_GB", "Q4X_DEVICE_RESERVE_GB", "Q4X_MISS_SPLIT",
                               "Q4X_MISS_SHARE", "Q4X_CPU_WORKERS", "Q4X_READERS", "Q4X_PROFILE", "Q4X_RAM_PROFILE_PCT",
-                              "Q4X_ACT_Q8", "Q4X_PIPELINE"};
+                              "Q4X_ACT_Q8", "Q4X_PIPELINE", "Q4X_SWAP_EVERY", "Q4X_SWAP_MAX", "Q4X_PROFILE_OUT",
+                              "Q4X_ROUTE_TAIL_SKIP", "Q4X_ROUTE_PRIOR", "Q4X_HC_Q8", "Q4X_MTP_HEAD", "Q4X_MTP_DEPTH",
+                              "Q4X_MTP_MIN_P", "Q4X_MTP_REF"};
     j += "  \"env\": {";
     bool first = true;
     for (const char* k : env_keys) {
@@ -268,8 +383,10 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     for (size_t pi = 0; pi < prompts.size(); ++pi) {
         std::vector<double> tps, work, wait, pr, vram, ramc, ramp, ssdc, ssdg, poolg, rd;
         std::vector<uint64_t> hashes;
+        std::vector<double> accept;
         for (const BenchRun& r : runs) {
             if (r.pass == 0 || r.name != prompts[pi].name) continue;
+            if (r.wd.offered) accept.push_back((double)r.wd.accepted / (double)r.wd.offered);
             const double nt = r.dec.tokens ? (double)r.dec.tokens : 1.0;
             const double all = (double)(r.dec.lane_vram + r.dec.lane_ram_cpu + r.dec.lane_ram_pcie + r.dec.lane_ssd_cpu +
                                         r.dec.lane_ssd_gpu);
@@ -298,9 +415,9 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
         snprintf(b, sizeof b,
                  "\"lane_share_median\": {\"vram\": %.4f, \"ram_cpu\": %.4f, \"ram_pcie\": %.4f, \"ssd_cpu\": %.4f, "
                  "\"ssd_gpu\": %.4f}, \"pool_gbps_median\": %.2f, \"file_mb_per_token_median\": %.2f, "
-                 "\"distinct_outputs\": %zu}%s\n",
+                 "\"mtp_acceptance_median\": %.4f, \"distinct_outputs\": %zu}%s\n",
                  median(vram), median(ramc), median(ramp), median(ssdc), median(ssdg), median(poolg), median(rd),
-                 hashes.size(), pi + 1 < prompts.size() ? "," : "");
+                 accept.empty() ? 0.0 : median(accept), hashes.size(), pi + 1 < prompts.size() ? "," : "");
         j += b;
     }
     j += "  ],\n  \"runs\": [\n";
@@ -313,11 +430,16 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
         snprintf(b, sizeof b,
                  "    {\"prompt\": %s, \"pass\": %d, \"warmup\": %s, \"prompt_s\": %.3f, \"decode_s\": %.3f, "
                  "\"decode_steps\": %d, \"decode_tok_s\": %.3f, \"work_ms\": %.2f, \"ssd_wait_ms\": %.2f, "
-                 "\"cpu_lane_ms\": %.2f, \"host_gap_ms\": %.2f, ",
+                 "\"cpu_lane_ms\": %.2f, \"host_gap_ms\": %.2f, \"swap_ms\": %.3f, \"swap_rounds\": %llu, "
+                 "\"swaps\": %llu, \"swap_reads\": %llu, \"vram_hit\": %.4f, ",
                  json_str(r.name).c_str(), r.pass, r.pass == 0 ? "true" : "false", r.prompt_s, r.decode_s,
                  r.decode_steps, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
                  (d.step_seconds - d.ssd_wait_seconds) / nt * 1e3, d.ssd_wait_seconds / nt * 1e3,
-                 d.cpu_lane_seconds / nt * 1e3, d.host_gap_seconds / nt * 1e3);
+                 d.cpu_lane_seconds / nt * 1e3, d.host_gap_seconds / nt * 1e3, d.swap_seconds / nt * 1e3,
+                 (unsigned long long)d.swap_rounds, (unsigned long long)d.swaps, (unsigned long long)d.swap_reads,
+                 d.vram_hits + d.ram_hits + d.nvme_misses
+                     ? (double)d.vram_hits / (double)(d.vram_hits + d.ram_hits + d.nvme_misses)
+                     : 0.0);
         j += b;
         snprintf(b, sizeof b,
                  "\"lanes_per_token\": {\"vram\": %.2f, \"ram_cpu\": %.2f, \"ram_pcie\": %.2f, \"ssd_cpu\": %.2f, "
@@ -328,6 +450,14 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
                  d.h2d_bytes / 1e6 / nt, d.device_used_peak / 1e9, d.pinned_bytes / 1073741824.0, r.nonfinite,
                  (unsigned long long)fnv1a(r.gen));
         j += b;
+        if (r.wd.windows) {
+            snprintf(b, sizeof b,
+                     "\"mtp_windows\": %d, \"mtp_rows\": %d, \"mtp_offered\": %ld, \"mtp_accepted\": %ld, "
+                     "\"mtp_acceptance\": %.4f, \"mtp_draft_ms_per_token\": %.3f, ",
+                     r.wd.windows, r.wd.rows, r.wd.offered, r.wd.accepted,
+                     r.wd.offered ? (double)r.wd.accepted / (double)r.wd.offered : 0.0, d.mtp_seconds / nt * 1e3);
+            j += b;
+        }
         j += "\"gen_ids\": [" + ids + "], \"gen_text\": " + json_str(tok.decode(r.gen)) + "}";
         j += i + 1 < runs.size() ? ",\n" : "\n";
     }
@@ -350,6 +480,16 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     return bad ? 2 : 0;
 }
 
+// On exit: the learned profile (Q4X_PROFILE_OUT, task Q9). A failed write is reported, not fatal.
+void save_learned_profile(const Engine& eng, const EngineOptions& eo) {
+    if (eo.profile_out.empty()) return;
+    std::string err;
+    if (eng.write_learned_profile(&err))
+        fprintf(stderr, "qwen4exp: learned expert profile written to %s\n", eo.profile_out.c_str());
+    else
+        fprintf(stderr, "qwen4exp: warning: learned expert profile not written: %s\n", err.c_str());
+}
+
 } // namespace
 
 int run_cli(const std::string& model_path, const GenOptions& opt) {
@@ -360,8 +500,21 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     if (ld.kv_string("general.architecture", "") != "qwen4exp") {
         return -1;
     }
+    std::string mtp_head = opt.mtp_head;
+    if (mtp_head.empty())
+        if (const char* p = std::getenv("Q4X_MTP_HEAD"); p && *p) mtp_head = p;
     if (opt.inspect) {
-        return inspect(model_path);
+        const int rc = inspect(model_path);
+        if (rc != 0 || mtp_head.empty()) return rc;
+        Config hcfg;
+        std::string herr;
+        GGUFLoader hl;
+        if (!load_config(ld, hcfg, herr) || !hl.load(mtp_head)) {
+            fprintf(stderr, "qwen4exp: cannot read the MTP head %s (%s)\n", mtp_head.c_str(), herr.c_str());
+            return 1;
+        }
+        mtp_head_print(hl, hcfg, stdout);
+        return mtp_head_check(hl, hcfg, opt.ctx, &herr) ? 0 : 1;
     }
 
     Config cfg;
@@ -384,6 +537,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     eo.ctx = opt.ctx;
     eo.verbose = opt.verbose;
     eo.from_env();
+    eo.mtp_head = mtp_head;
     {
         std::string plan_text;
         if (!plan_engine(ld, cfg, inv, &eo, &plan_text, &err)) {
@@ -399,7 +553,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     if (!opt.bench_prompts.empty()) {
         try {
             Engine eng(ld, cfg, inv, eo);
-            return run_bench(eng, tok, opt, eo, model_path);
+            const int rc = run_bench(eng, tok, opt, eo, model_path);
+            save_learned_profile(eng, eo);
+            return rc;
         } catch (const std::exception& e) {
             fprintf(stderr, "qwen4exp: error: %s\n", e.what());
             return 1;
@@ -474,7 +630,72 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         std::mt19937_64 rng(opt.seed);
         const auto t_gen = std::chrono::steady_clock::now();
         int gen_steps = 0;
-        for (int n = 0; n < n_gen; ++n) {
+        // Q4X_VERIFY_TEST=<depth>[:<ids file>] (Q7b test hook, greedy only): decode through verify
+        // windows of 1 + depth (1..4) tokens with forced drafts. With the ids of a plain run (the
+        // "generated ids" line), window w keeps its first w % (depth + 1) drafts right, makes the next
+        // one wrong and the rest right again (a rejection must drop them); without a file every draft
+        // is a guess. Rows are accepted while the draft equals the previous row's argmax, then
+        // commit(n_keep). The logits written per position and the ids must be plain greedy's, bitwise.
+        int vt_depth = 0;
+        std::vector<int> vt_ref;
+        if (const char* vt = std::getenv("Q4X_VERIFY_TEST"); vt && *vt) {
+            const std::string s(vt);
+            vt_depth = std::atoi(s.c_str());
+            if (vt_depth < 1 || vt_depth > Engine::kMaxWindow - 1 || !greedy)
+                throw std::runtime_error("qwen4exp: Q4X_VERIFY_TEST needs a depth 1..4 and greedy decoding");
+            if (const size_t c = s.find(':'); c != std::string::npos) {
+                std::FILE* f = std::fopen(s.substr(c + 1).c_str(), "r");
+                if (!f) throw std::runtime_error("qwen4exp: cannot read the Q4X_VERIFY_TEST ids file");
+                long v = 0;
+                bool in = false;
+                for (int ch; (ch = std::fgetc(f)) != EOF;) {
+                    if (ch >= '0' && ch <= '9') {
+                        v = (in ? v * 10 : 0) + (ch - '0');
+                        in = true;
+                    } else if (in) {
+                        vt_ref.push_back((int)v);
+                        in = false;
+                    }
+                }
+                if (in) vt_ref.push_back((int)v);
+                std::fclose(f);
+            }
+        }
+        // MTP (Q7c): greedy decode drafts with the head when the plan keeps it. Q4X_MTP_TEST=wrong
+        // forces one wrong draft per window (the ids and logits must stay plain greedy's).
+        const char* mt = std::getenv("Q4X_MTP_TEST");
+        const bool mtp_wrong = mt && std::string(mt) == "wrong";
+        const bool mtp_on = vt_depth == 0 && greedy && eng.mtp_depth() > 0;
+        if (mtp_wrong && !mtp_on) throw std::runtime_error("qwen4exp: Q4X_MTP_TEST=wrong needs a loaded MTP head and greedy decoding");
+        bool windowed = vt_depth > 0 || mtp_on;
+        if (windowed) {
+            const WindowDecode wd = window_decode(
+                eng, n_gen, vt_depth, vt_ref, mtp_wrong, cfg.eos_id, ignore_eos, gen,
+                [&](int r) {
+                    eng.window_logits(r, logits.data());
+                    nonfinite += count_nonfinite(logits);
+                    positions++;
+                    if (dl && fwrite(logits.data(), sizeof(float), logits.size(), dl) != logits.size())
+                        throw std::runtime_error("qwen4exp: short write to --dump-logits");
+                },
+                [&](int t) {
+                    fprintf(stdout, "%s", tok.decode_token(t).c_str());
+                    fflush(stdout);
+                });
+            gen_steps = wd.committed;
+            if (vt_depth > 0)
+                fprintf(stderr, "qwen4exp: verify test: %d windows, %d rows, %d committed (depth %d, %zu reference ids)\n",
+                        wd.windows, wd.rows, wd.committed, vt_depth, vt_ref.size());
+            else
+                fprintf(stderr,
+                        "qwen4exp: mtp: %d windows, %d rows, %d committed, drafts offered %ld, accepted %ld, acceptance "
+                        "%.4f (depth %d, min-p %.2f%s)\n",
+                        wd.windows, wd.rows, wd.committed, wd.offered, wd.accepted,
+                        wd.offered ? (double)wd.accepted / (double)wd.offered : 0.0, eng.mtp_depth(),
+                        (double)eo.mtp_min_p,
+                        mtp_wrong ? (", " + std::to_string(wd.forced) + " forced-wrong drafts").c_str() : "");
+        }
+        for (int n = 0; !windowed && n < n_gen; ++n) {
             const int next = greedy ? eng.argmax() : sample_host(logits, opt, history, rng);
             if (next < 0) throw std::runtime_error("qwen4exp: argmax found no finite logit");
             gen.push_back(next);
@@ -507,6 +728,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
                 prompt_s, prompt.empty() ? 0.0 : prompt_s / (double)prompt.size(), gen_s, gen_steps,
                 gen_steps ? gen_s / gen_steps : 0.0);
         fprintf(stderr, "qwen4exp: decode phase: %s\n", eng.stats_line().c_str());
+        save_learned_profile(eng, eo);
         return nonfinite ? 2 : 0;
     } catch (const std::exception& e) {
         fprintf(stderr, "qwen4exp: error: %s\n", e.what());

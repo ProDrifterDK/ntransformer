@@ -8,6 +8,7 @@
 #include "q4x_gemv.cuh"
 #include "q4x_iq.cuh"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -119,19 +120,22 @@ constexpr int kNoIndex = 0x7fffffff;
 
 __global__ void __launch_bounds__(kThreads)
 k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict__ ids,
-              float* __restrict__ weights, float* __restrict__ probs_out) {
+              float* __restrict__ weights, float* __restrict__ probs_out, RouterMailbox mail) {
     Q4X_NO_CONTRACT
     __shared__ float  s_p[kRouterMaxExperts];
-    __shared__ unsigned char s_taken[kRouterMaxExperts];
+    __shared__ float  s_s[kRouterMaxExperts];   // Q4X_ROUTE_PRIOR: the selection scores
     __shared__ double s_red[kWarps];
     __shared__ float  s_redf[kWarps];
-    __shared__ Cand   s_cand[kWarps];
     __shared__ float  s_selw[kMaxExpertUsed];
     __shared__ int    s_seli[kMaxExpertUsed];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = p.n_expert;
+    const bool prior = p.prior_res && p.prior > 0.0f && !p.input_is_probs;
 
-    for (int e = tid; e < n; e += kThreads) { s_p[e] = in[e]; s_taken[e] = 0; }
+    for (int e = tid; e < n; e += kThreads) {
+        s_p[e] = in[e];
+        if (prior) s_s[e] = p.prior_res[e] ? in[e] + p.prior : in[e];
+    }
     __syncthreads();
 
     if (!p.input_is_probs) {
@@ -164,29 +168,28 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     if (probs_out)
         for (int e = tid; e < n; e += kThreads) probs_out[e] = s_p[e];
 
-    // ggml_argsort_top_k (descending), k rounds of a block-wide argmax.
+    // ggml_argsort_top_k (descending): n_used rounds of an argmax over the entries not taken yet.
+    // `better` is a strict total order on the non-NaN entries (larger p, then lower index) and never
+    // prefers a NaN, so each round's winner is unique whatever the reduction tree: one warp scanning
+    // every entry from LDS (lane l: entries l + 32 j) gives the rounds of the block-wide version
+    // without its 2 n_used barriers. (A register copy float v[32] of the entries ran 50 us.)
+    if (warp != 0) return;   // no barrier below
+    uint32_t taken = 0;
+    int sel_i = -1;      // lane k < n_used: round k's winner
+    float sel_w = 0.0f;
+    const float* score = prior ? s_s : s_p;
     for (int k = 0; k < p.n_used; ++k) {
         Cand c{-INFINITY, kNoIndex};
-        for (int e = tid; e < n; e += kThreads)
-            if (!s_taken[e] && better(s_p[e], e, c)) { c.v = s_p[e]; c.i = e; }
-        c = warp_best(c);
-        if (lane == 0) s_cand[warp] = c;
-        __syncthreads();
-        if (tid == 0) {
-            Cand b = s_cand[0];
-            for (int w = 1; w < kWarps; ++w)
-                if (better(s_cand[w].v, s_cand[w].i, b)) b = s_cand[w];
-            if (b.i == kNoIndex) {             // only NaN left
-                s_seli[k] = -1;
-                s_selw[k] = 0.0f;
-            } else {
-                s_taken[b.i] = 1;
-                s_seli[k] = b.i;
-                s_selw[k] = s_p[b.i];
-            }
+        for (int j = 0, e = lane; e < n; ++j, e += 32) {
+            const float pe = score[e];
+            if (!((taken >> j) & 1u) && better(pe, e, c)) { c.v = pe; c.i = e; }
         }
-        __syncthreads();
+        c = warp_best(c);
+        if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
+        if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = prior ? s_p[c.i] : c.v; }   // only NaN left: -1 / 0
     }
+    if (lane < p.n_used) { s_seli[lane] = sel_i; s_selw[lane] = sel_w; }
+    __syncwarp();
 
     if (tid == 0) {
         // ggml_sum_rows (double accumulate, float result), ggml_clamp, ggml_div.
@@ -200,6 +203,14 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
             if (scaled) w = gemv::mul_rn(w, p.w_scale);
             ids[k] = s_seli[k];
             weights[k] = w;
+        }
+        if (mail.host) {
+            // Each word carries this launch's tag next to its id, so the host accepts a word only
+            // once it holds this launch's value and needs no ordering between the stores (no
+            // system-scope fence).
+            const uint32_t tag = (uint32_t)(atomicAdd(mail.counter, 1) + 1) & kRouterMailTagMask;
+            volatile int32_t* h = mail.host;
+            for (int k = 0; k < p.n_used; ++k) h[k] = (int32_t)(tag << kRouterMailIdBits | (uint32_t)(s_seli[k] + 1));
         }
     }
 }
@@ -287,6 +298,20 @@ __global__ void k_weighted_sum(const float* __restrict__ w, const float* __restr
     for (int k = 1; k < n_used; ++k)
         acc = gemv::add_rn(acc, gemv::mul_rn(w[k], yd[(size_t)k * hidden + i]));
     out[i] = acc;
+}
+
+// Q4X_ROUTE_TAIL_SKIP: thread 0 moves weight keep.idx[i] to slot i (idx increasing, idx[i] >= i,
+// so the forward copy never reads a slot it already wrote) and zeroes slots [n_keep, n_used); the
+// grid zeroes yd's rows [n_keep, n_used).
+__global__ void k_route_tail_compact(float* __restrict__ w, float* __restrict__ yd, RouteKeep keep,
+                                     int n_used, int hidden) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) {
+        for (int k = 0; k < keep.n; ++k) w[k] = w[keep.idx[k]];
+        for (int k = keep.n; k < n_used; ++k) w[k] = 0.0f;
+    }
+    const size_t tail = (size_t)(n_used - keep.n) * hidden;
+    if (i < tail) yd[(size_t)keep.n * hidden + i] = 0.0f;
 }
 
 __global__ void k_shared_gate_add(const float* moe, const float* __restrict__ sh,
@@ -458,11 +483,16 @@ void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int co
 }
 
 void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids,
-                        float* weights, float* probs, cudaStream_t stream) {
+                        float* weights, float* probs, cudaStream_t stream, const RouterMailbox* mail) {
     require(p.n_expert >= 1 && p.n_expert <= kRouterMaxExperts, "router: n_expert in [1, 1024]");
     require(p.n_used >= 1 && p.n_used <= kMaxExpertUsed && p.n_used <= p.n_expert,
             "router: n_used in [1, min(16, n_expert)]");
-    k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs);
+    RouterMailbox m;
+    if (mail && mail->host) {
+        require(mail->counter != nullptr, "router: mailbox needs its device counter");
+        m = *mail;
+    }
+    k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs, m);
 }
 
 void launch_expert_gate_up(const uint8_t* const* tab, int n_used, int first, int count,
@@ -491,6 +521,18 @@ void launch_expert_weighted_sum(const float* weights, const float* yd, int n_use
     if (hidden <= 0) return;
     k_weighted_sum<<<(hidden + kThreads - 1) / kThreads, kThreads, 0, stream>>>(
         weights, yd, n_used, hidden, out);
+}
+
+void launch_route_tail_compact(float* weights, float* yd, const RouteKeep& keep, int n_used, int hidden,
+                               cudaStream_t stream) {
+    require(n_used >= 1 && n_used <= kMaxExpertUsed && keep.n >= 1 && keep.n <= n_used && hidden > 0,
+            "route tail compact: n_keep in [1, n_used <= 16]");
+    for (int k = 0; k < keep.n; ++k)
+        require(keep.idx[k] >= k && keep.idx[k] < n_used && (k == 0 || keep.idx[k] > keep.idx[k - 1]),
+                "route tail compact: kept slots increasing in [0, n_used)");
+    const size_t n = std::max<size_t>(1, (size_t)(n_used - keep.n) * hidden);
+    k_route_tail_compact<<<(unsigned)((n + kThreads - 1) / kThreads), kThreads, 0, stream>>>(weights, yd, keep,
+                                                                                            n_used, hidden);
 }
 
 void launch_shared_gate_add(const float* moe, const float* sh, const float* gate_logit,

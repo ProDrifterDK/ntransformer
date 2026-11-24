@@ -62,10 +62,21 @@ __global__ void __launch_bounds__(kThreads) k_bf16_gemv(const uint16_t* __restri
 // the small stage keeps more CTAs per CU). Needs W and x 16-byte aligned and cols % 8 == 0.
 constexpr int kBf16StageElems = 2048;   // bf16 elements of W staged per chunk (4 KiB)
 
+// A second matrix on the same x (W2 / y2 / rows2) may ride in the same grid: CTAs from nb1 on take
+// its rows. Every row runs the same chain either way, so a pair launch gives two launches' bits.
 template<int RB>
 __global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged(const uint16_t* __restrict__ W,
                                                               const float* __restrict__ x,
-                                                              float* __restrict__ y, int rows, int cols) {
+                                                              float* __restrict__ y, int rows, int cols,
+                                                              const uint16_t* __restrict__ W2,
+                                                              float* __restrict__ y2, int rows2, int nb1) {
+    int bx = blockIdx.x;
+    if (bx >= nb1) {
+        W = W2;
+        y = y2;
+        rows = rows2;
+        bx -= nb1;
+    }
     constexpr int KC = kBf16StageElems / RB;   // columns per chunk
     constexpr int WP = RB * KC / 8;            // 16-byte W pieces per chunk
     constexpr int XP = KC / 4;                 // 16-byte x pieces per chunk
@@ -76,7 +87,7 @@ __global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged(const uint16_t* _
     __shared__ __align__(16) float sx[KC];
 
     const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
-    const int r0 = blockIdx.x * RB;
+    const int r0 = bx * RB;
     const int nr = min(RB, rows - r0);
     uint4 pw[NW] = {};
     float4 px[NX] = {};
@@ -128,16 +139,34 @@ __global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged(const uint16_t* _
     if (lane == 0) y[r0 + warp] = acc;
 }
 
+bool bf16_vec(const uint16_t* W, const float* x, int cols) {
+    return cols % 8 == 0 && (reinterpret_cast<uintptr_t>(W) & 15) == 0 && (reinterpret_cast<uintptr_t>(x) & 15) == 0;
+}
+
 void launch_bf16_gemv(const uint16_t* W, const float* x, float* y, int rows, int cols, cudaStream_t s) {
-    const bool vec = cols % 8 == 0 && (reinterpret_cast<uintptr_t>(W) & 15) == 0 &&
-                     (reinterpret_cast<uintptr_t>(x) & 15) == 0;
-    if (!vec) {
+    if (!bf16_vec(W, x, cols)) {
         k_bf16_gemv<<<blocks_for(rows, kWarps), kThreads, 0, s>>>(W, x, y, rows, cols);
     } else if (rows >= 2048) {
-        k_bf16_gemv_staged<4><<<blocks_for(rows, 4), kThreads, 0, s>>>(W, x, y, rows, cols);
+        const unsigned nb = blocks_for(rows, 4);
+        k_bf16_gemv_staged<4><<<nb, kThreads, 0, s>>>(W, x, y, rows, cols, W, y, rows, (int)nb);
     } else {
-        k_bf16_gemv_staged<2><<<blocks_for(rows, 2), kThreads, 0, s>>>(W, x, y, rows, cols);
+        const unsigned nb = blocks_for(rows, 2);
+        k_bf16_gemv_staged<2><<<nb, kThreads, 0, s>>>(W, x, y, rows, cols, W, y, rows, (int)nb);
     }
+}
+
+// Two BF16 matrices on one x as one launch when both take the RB = 2 staged kernel (the small
+// hc_mix down / inject pair: the 4-row inject GEMV alone is a latency-bound 2-CTA launch).
+// Otherwise two launch_bf16_gemv calls.
+void launch_bf16_gemv2(const uint16_t* W1, float* y1, int rows1, const uint16_t* W2, float* y2, int rows2,
+                       const float* x, int cols, cudaStream_t s) {
+    if (rows1 >= 2048 || rows2 >= 2048 || !bf16_vec(W1, x, cols) || !bf16_vec(W2, x, cols)) {
+        launch_bf16_gemv(W1, x, y1, rows1, cols, s);
+        launch_bf16_gemv(W2, x, y2, rows2, cols, s);
+        return;
+    }
+    const unsigned nb1 = blocks_for(rows1, 2), nb2 = blocks_for(rows2, 2);
+    k_bf16_gemv_staged<2><<<nb1 + nb2, kThreads, 0, s>>>(W1, x, y1, rows1, cols, W2, y2, rows2, (int)nb1);
 }
 
 // Parity path: f32 activations (already the oracle's quantized values) times the format's
@@ -347,10 +376,32 @@ void launch_dense_gemv_prepared(const DenseW& W, const float* x, const void* xq,
     require(ok, "unsupported weight type");
 }
 
+bool dense_prepare_shared(GGMLType a, GGMLType b, const ActQ8Ctx* act) {
+    if (a == b) return true;
+    if (!is_s3(a) || !is_s3(b)) return false;
+    return !parity(act) || q8_K_act(a) == q8_K_act(b);
+}
+
 void launch_dense_gemv(const DenseW& W, const float* x, float* y, int rows, int cols, const ActQ8Ctx* act,
                        cudaStream_t stream) {
     launch_dense_prepare(W.type, x, cols, act, act ? act->xq : nullptr, act ? act->xf : nullptr, stream);
     launch_dense_gemv_prepared(W, x, act ? act->xq : nullptr, act ? act->xf : nullptr, y, rows, cols, act, stream);
+}
+
+void launch_dense_gemv2(const DenseW& W1, float* y1, int rows1, const DenseW& W2, float* y2, int rows2,
+                        const float* x, int cols, const ActQ8Ctx* act, cudaStream_t stream) {
+    void* xq = act ? act->xq : nullptr;
+    float* xf = act ? act->xf : nullptr;
+    launch_dense_prepare(W1.type, x, cols, act, xq, xf, stream);
+    if (W1.type == GGMLType::BF16 && W2.type == GGMLType::BF16) {
+        require(W1.w && W2.w && rows1 > 0 && rows2 > 0 && cols > 0, "empty GEMV");
+        launch_bf16_gemv2(static_cast<const uint16_t*>(W1.w), y1, rows1, static_cast<const uint16_t*>(W2.w), y2, rows2,
+                          parity(act) ? xf : x, cols, stream);
+        return;
+    }
+    launch_dense_gemv_prepared(W1, x, xq, xf, y1, rows1, cols, act, stream);
+    if (!dense_prepare_shared(W1.type, W2.type, act)) launch_dense_prepare(W2.type, x, cols, act, xq, xf, stream);
+    launch_dense_gemv_prepared(W2, x, xq, xf, y2, rows2, cols, act, stream);
 }
 
 bool dense_dequant_supported(GGMLType t) { return t == GGMLType::Q8_0 || is_s3(t); }

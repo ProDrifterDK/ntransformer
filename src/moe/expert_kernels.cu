@@ -130,35 +130,71 @@ __global__ void __launch_bounds__(kThreads) k_gate_up_q8_1(const ExpertGroup* __
     }
 }
 
+// h blocks per column the fused-quantize down kernel holds in LDS (ff <= 1024).
+constexpr int kDownQhMaxBlocks = 32;
+
 // yd[slot][row] = down_row . h[slot], R rows per warp (a row past the end is computed on the last row and
-// not stored).
-template<class F, int NC, int U, int R>
+// not stored). QH: h is f32 (hf) and every CTA first quantizes its columns to q8_1 in LDS with
+// quant::quantize_q8_1's per-block arithmetic (the same expression, so the same bytes), instead of
+// reading blocks a separate quantize launch wrote (hq).
+template<class F, int NC, int U, int R, bool QH = false>
 __global__ void __launch_bounds__(kThreads) k_down_q8_1(const ExpertGroup* __restrict__ groups,
                                                         const BlockQ8_1* __restrict__ hq, float* __restrict__ yd,
-                                                        int hidden, int nbx, int nby, int n_slots) {
+                                                        int hidden, int nbx, int nby, int n_slots,
+                                                        const float* __restrict__ hf = nullptr) {
     NT_QUANT_NO_CONTRACT
     constexpr int tpb   = F::qi / F::vdr;
     constexpr int bstep = 32 / tpb;
     static_assert(32 % tpb == 0, "lanes per block must divide the warp");
     const ExpertGroup* g = groups + blockIdx.y;
     const int lane = threadIdx.x & 31;
-    const int row0 = (blockIdx.x * kWarps + (threadIdx.x >> 5)) * R;
-    if (row0 >= hidden) return;
     const int nc = min(max(g->nc, 0), NC);
-    const size_t rb = (size_t)nbx * F::bs;
-    const uint8_t* wr[R];
-#pragma unroll
-    for (int r = 0; r < R; ++r) wr[r] = g->down + (size_t)min(row0 + r, hidden - 1) * rb;
     int slot[NC];
-    const BlockQ8_1* xc[NC];
 #pragma unroll
     for (int j = 0; j < NC; ++j) {
         // down reads column slot only, so a slot in range is valid here whatever the token
         int s = j < nc ? g->slot[j] : -1;
         if (s < 0 || s >= n_slots) s = -1;
         slot[j] = s;
-        xc[j] = hq + (size_t)(s < 0 ? 0 : s) * nby;
     }
+    const BlockQ8_1* xc[NC];
+    if constexpr (QH) {
+        // raw storage: __half has constructors, which nvcc refuses on a __shared__ array
+        __shared__ __align__(4) unsigned char sq_raw[NC * kDownQhMaxBlocks * sizeof(BlockQ8_1)];
+        BlockQ8_1 (*sq)[kDownQhMaxBlocks] = reinterpret_cast<BlockQ8_1 (*)[kDownQhMaxBlocks]>(sq_raw);
+        const int ff = nby * 32;
+        // warp w quantizes blocks w, w + kWarps, ... of every valid column (k_quantize_q8_1's body)
+        for (int i = threadIdx.x >> 5; i < NC * nby; i += kWarps) {
+            const int j = i / nby, b = i % nby;
+            if (slot[j] < 0) continue;   // warp-uniform
+            const float xi = hf[(size_t)slot[j] * ff + b * 32 + lane];
+            float amax = fabsf(xi);
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+            const float d = amax / 127.0f;
+            const int q = amax == 0.0f ? 0 : (int)roundf(xi / d);
+            int sum = q;
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+            sq[j][b].qs[lane] = (int8_t)q;
+            if (lane == 0) {
+                sq[j][b].d = __float2half_rn(d);
+                sq[j][b].s = __float2half_rn(quant::mul_rn(d, (float)sum));
+            }
+        }
+        __syncthreads();   // before any warp leaves: every warp reads every column's blocks
+#pragma unroll
+        for (int j = 0; j < NC; ++j) xc[j] = sq[j];   // an invalid column is computed and not stored
+    } else {
+#pragma unroll
+        for (int j = 0; j < NC; ++j) xc[j] = hq + (size_t)(slot[j] < 0 ? 0 : slot[j]) * nby;
+    }
+    const int row0 = (blockIdx.x * kWarps + (threadIdx.x >> 5)) * R;
+    if (row0 >= hidden) return;
+    const size_t rb = (size_t)nbx * F::bs;
+    const uint8_t* wr[R];
+#pragma unroll
+    for (int r = 0; r < R; ++r) wr[r] = g->down + (size_t)min(row0 + r, hidden - 1) * rb;
     const int kqs = F::vdr * (lane % tpb);
     float acc[R][NC];
 #pragma unroll
@@ -320,6 +356,17 @@ void down_q8_1(const ExpertGroup* g, int ng, int max_nc, const void* hq, float* 
 #undef NT_DN
 }
 
+template<class F, int U, int R>
+void down_q8_1_qh(const ExpertGroup* g, int ng, int max_nc, const float* h, float* yd, ExpertDims dims, int n_slots,
+                  cudaStream_t s) {
+    const int nbx = dims.ff / F::qk, nby = dims.ff / 32;
+    const dim3 grid((unsigned)((dims.hidden + kWarps * R - 1) / (kWarps * R)), (unsigned)ng);
+#define NT_DNQ(NC, ...) \
+    k_down_q8_1<F, NC, U, R, true><<<grid, kThreads, 0, s>>>(g, nullptr, yd, dims.hidden, nbx, nby, n_slots, h)
+    NT_EXPERT_NC_SWITCH(max_nc, NT_DNQ, 0)
+#undef NT_DNQ
+}
+
 template<int MODE>
 void gate_up_q8_0(const ExpertGroup* g, int ng, int max_nc, const ExpertActs& a, float* h, ExpertDims dims, int n_tok,
                   int n_slots, cudaStream_t s) {
@@ -447,6 +494,22 @@ void expert_down(const ExpertKernels& k, const ExpertGroup* groups, int n_groups
         case kQ8Avx2:    down_q8_0<kModeAvx2>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         default:         down_q8_0<kModeGeneric>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
     }
+}
+
+bool expert_down_f32h_supported(const ExpertKernels& k, ExpertDims dims) {
+    return k.ok() && k.act == ExpertAct::Q8_1 && dims.ff > 0 && dims.ff % 32 == 0 && dims.ff / 32 <= kDownQhMaxBlocks;
+}
+
+void expert_down_f32h(const ExpertKernels& k, const ExpertGroup* groups, int n_groups, int max_nc, const float* h,
+                      int n_slots, float* yd, ExpertDims dims, cudaStream_t stream) {
+    require(expert_down_f32h_supported(k, dims), "f32-h down needs a q8_1 pair and ff / 32 <= 32");
+    require(h != nullptr, "f32 h required");
+    ExpertActs a;
+    a.q8_1 = h;   // only for check_launch's form check; the kernel reads h as f32
+    check_launch(k, n_groups, max_nc, a, dims, n_slots, n_slots, false);
+    require(n_groups <= 65535, "n_groups must be <= 65535");
+    if (n_groups == 0) return;
+    down_q8_1_qh<quant::FmtQ2_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream);
 }
 
 } // namespace nt::moe

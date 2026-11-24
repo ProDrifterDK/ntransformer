@@ -18,9 +18,12 @@
 #include "q4x_hc.h"
 #include "q4x_model.h"
 #include "q4x_moe.h"
+#include "q4x_mtp.h"
 #include "q4x_ple.h"
 #include "q4x_ple_store.h"
+#include "q4x_prefetch.h"
 #include "q4x_qsa.h"
+#include "q4x_verify.h"
 #include "model/loader.h"
 #include "core/cpu_pool.h"
 #include "io/direct_reader.h"
@@ -415,13 +418,14 @@ void EngineOptions::from_env() {
     if (const char* p = std::getenv("Q4X_PROFILE"); p && *p) profile = p;
     swap_every = env_int("Q4X_SWAP_EVERY", swap_every, 0, 1 << 20);
     swap_max = env_int("Q4X_SWAP_MAX", swap_max, 0, 1 << 20);
+    if (const char* p = std::getenv("Q4X_PROFILE_OUT"); p && *p) profile_out = p;
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
     read_chunk_kb = env_int("Q4X_READ_CHUNK_KB", read_chunk_kb, 0, 1 << 20);
-    if (read_chunk_kb % 4) {
+    if (read_chunk_kb > 0 && read_chunk_kb % 4) {
         fprintf(stderr, "qwen4exp: ignoring Q4X_READ_CHUNK_KB=%d (not a multiple of 4)\n", read_chunk_kb);
-        read_chunk_kb = 0;
+        read_chunk_kb = -1;
     }
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
@@ -432,6 +436,26 @@ void EngineOptions::from_env() {
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
+    route_tail_skip = env_int("Q4X_ROUTE_TAIL_SKIP", route_tail_skip, 0, 9);
+    route_prior = (float)env_double("Q4X_ROUTE_PRIOR", route_prior);
+    hc_q8 = env_int("Q4X_HC_Q8", hc_q8 ? 1 : 0, 0, 1) != 0;
+    if (const char* p = std::getenv("Q4X_MTP_HEAD"); p && *p) mtp_head = p;
+    mtp_min_p = (float)std::min(1.0, std::max(0.0, env_double("Q4X_MTP_MIN_P", mtp_min_p)));
+}
+
+std::string approximate_modes(const EngineOptions& opt) {
+    std::string s;
+    char b[64];
+    if (opt.route_tail_skip > 0) {
+        std::snprintf(b, sizeof b, "route_tail_skip=%d", opt.route_tail_skip);
+        s += b;
+    }
+    if (opt.route_prior > 0.0f) {
+        std::snprintf(b, sizeof b, "%sroute_prior=%g", s.empty() ? "" : ", ", (double)opt.route_prior);
+        s += b;
+    }
+    if (opt.hc_q8) s += s.empty() ? "hc_q8" : ", hc_q8";
+    return s;
 }
 
 namespace {
@@ -439,6 +463,15 @@ namespace {
 // Decode scratch, the router/shared-gate F32 widening and runtime allocations on top of the KV,
 // QSA and GDN states (the engine prints the planned and the allocated sizes at load).
 constexpr uint64_t kScratchBytes = 256ull << 20;
+// Q4X_READ_CHUNK_KB=0 (adaptive, Q10): smallest piece a demand read is split into.
+constexpr size_t kAdaptiveChunkMin = size_t(128) << 10;
+
+// Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
+// row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
+bool prefetch_enabled(const moe::Plan& p) {
+    const char* v = std::getenv("Q4X_PREFETCH");
+    return p.prefetch && p.ssd_bytes > 0 && v && std::strcmp(v, "1") == 0;
+}
 
 // Appends a reason to a plan (the planner's fixed array; dropped when full).
 void plan_reason(moe::Plan* p, const std::string& s) {
@@ -454,7 +487,7 @@ std::string default_profile_path(const GGUFLoader& ld) {
 
 } // namespace
 
-moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx) {
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx, bool hc_q8) {
     moe::MoeFootprint fp;
     fp.n_layers = cfg.n_layers;
     fp.n_expert = cfg.n_expert;
@@ -462,6 +495,12 @@ moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int 
     using TC = TensorClass;
     fp.dense_gpu = inv.class_bytes[(int)TC::DenseOther] + inv.class_bytes[(int)TC::SharedExpert] +
                    (inv.output ? inv.class_bytes[(int)TC::Output] : inv.class_bytes[(int)TC::TokenEmbd]);
+    // Q4X_HC_Q8: each BF16 hyper-connection down/up projection is uploaded as Q8_0 (34 B per 32
+    // values instead of 64), the bytes Engine::Impl::hc_q8_weight allocates.
+    for (int l = 0; hc_q8 && l < cfg.n_layers && l < (int)inv.layers.size(); ++l)
+        for (const char* suf : {"hc_attn_down.weight", "hc_attn_up.weight", "hc_ffn_down.weight", "hc_ffn_up.weight"})
+            if (const GGUFTensorInfo* ti = inv.layers[l].get(suf); ti && ti->ggml_type == GGMLType::BF16)
+                fp.dense_gpu -= ti->nbytes - ti->nbytes / 64 * 34;
     fp.ple_table = inv.class_bytes[(int)TC::PleTable];
     uint64_t state = kScratchBytes;
     const uint64_t pools = (uint64_t)ctx / (uint64_t)std::max(1, cfg.indexer_kpool) + 1;
@@ -495,7 +534,22 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
         *err = "more layers than the planner holds";
         return false;
     }
-    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx);
+    moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx, opt->hc_q8);
+    // Q4X_MTP_HEAD (Q7c): the head is checked against the model here and its device bytes are the
+    // planner's MTP reservation; a refused head is an error, not a silent MTP off.
+    if (!opt->mtp_head.empty()) {
+        GGUFLoader hl;
+        if (!hl.load(opt->mtp_head)) {
+            *err = "cannot read the MTP head " + opt->mtp_head;
+            return false;
+        }
+        std::string herr;
+        fp.mtp_head = mtp_head_check(hl, cfg, opt->ctx, &herr);
+        if (!fp.mtp_head) {
+            *err = "MTP head " + opt->mtp_head + " refused: " + herr;
+            return false;
+        }
+    }
     for (int l = 0; l < fp.n_layers; ++l) {
         if (fp.pair[l] < 0) {
             *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
@@ -537,10 +591,21 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     }
     plan_reason(&p, opt->profile.empty() ? std::string("no expert profile: the arena fills from reads")
                                          : "expert profile " + opt->profile);
-    std::snprintf(b, sizeof b, "swaps every %d committed tokens, at most %d (S8b; the cadence is Q9's)", opt->swap_every,
-                  opt->swap_max);
+    std::snprintf(b, sizeof b, "swaps every %d committed tokens (one per forward step), at most %d per round",
+                  opt->swap_every, opt->swap_max);
     plan_reason(&p, b);
-    if (p.prefetch) plan_reason(&p, "next-layer prefetch is planned but not wired yet (Q10)");
+    if (opt->profile_out == "none") opt->profile_out.clear();
+    else if (opt->profile_out.empty()) opt->profile_out = default_profile_path(ld);
+    plan_reason(&p, opt->profile_out.empty() ? std::string("learned profile not written (Q4X_PROFILE_OUT=none)")
+                                             : "learned profile written on exit to " + opt->profile_out);
+    // Q10 measured prefetch below its 5 % bar: the planner's SSD-tier default stays, the engine runs
+    // it only with Q4X_PREFETCH=1 (prefetch_enabled).
+    if (p.ssd_bytes > 0)
+        plan_reason(&p, prefetch_enabled(p) ? "next-layer prefetch on (Q4X_PREFETCH=1)"
+                                            : "next-layer prefetch off (Q4X_PREFETCH=1 turns it on; Q10 measured it below 5 %)");
+    const std::string approx = approximate_modes(*opt);
+    plan_reason(&p, approx.empty() ? std::string("exact: no approximate mode")
+                                   : "approximate: " + approx + " (the output differs from exact mode)");
     opt->device_reserve_gb = reserve;
     opt->plan = p;
     opt->hw = hp;
@@ -659,6 +724,28 @@ struct Engine::Impl {
     float* h_emb = nullptr;
     int32_t* h_pos4 = nullptr;
     int32_t* h_small = nullptr;
+    // Router readback without a stream sync (k_router_topk's mailbox, q4x_moe.h): host-mapped
+    // words the kernel fills with the ids, each tagged with the launch's sequence number.
+    // router_seq counts the router launches the host expects.
+    RouterMailbox mail;                   // device addresses, as the kernel takes them
+    volatile int32_t* mail_h = nullptr;   // host address of mail.host
+    uint64_t router_seq = 0;
+    // Next-layer prefetch (Q10, q4x_prefetch.h): layer l+1's router on layer l's m2, launched
+    // right after layer l's router (scores, no softmax), its ids in their own mailbox.
+    bool prefetch_on = false;
+    RouterParams rp_pred;
+    float* rlog_p = nullptr;
+    int32_t* eids_p = nullptr;
+    float* ew_p = nullptr;
+    RouterMailbox pmail;
+    volatile int32_t* pmail_h = nullptr;
+    NextLayerPrefetch pf;
+    PrefetchStats pf_base;
+    // Approximate modes (A1): the tail-skip rank in force (0 off), and Q4X_ROUTE_PRIOR's residency
+    // table [n_layers][n_expert] (1 = in VRAM at the step's start), host copy and device copy.
+    int tail_skip = 0;
+    uint8_t* prior_res_h = nullptr;
+    uint8_t* prior_res_d = nullptr;
 
     int n_past = 0;
     int n_used = 10;
@@ -705,6 +792,46 @@ struct Engine::Impl {
     std::vector<moe::ExpertKernels> xk;     // !ok(): Q8_0 (K4/K5) or parity mode (q4x_dense per slot)
     moe::ExpertGroup* grp_h = nullptr;      // pinned [n_layers][n_used]
     moe::ExpertGroup* grp_d = nullptr;      // device [n_layers][n_used]
+
+    moe::RankedExperts profile_prior;   // the Q4X_PROFILE ranking loaded at start (empty: none)
+    double swap_s = 0;                  // per step: host time in commit_tokens (the swap boundary)
+
+    // ---- verify window (Q7b, DESIGN-v2 5; Engine::window / commit) ----
+    // Row t of a window is decode step t (token-major), with two changes: a GDN layer keeps the
+    // window's qkv / beta / alpha / z rows and runs the window kernels over rows 0..t from the
+    // persistent state without writing it (row t = t + 1 single steps, Q7a), and the tail of
+    // step() does not commit the token to the store. Buffers are allocated at the first window.
+    struct Window {
+        bool alloc = false;
+        int T = 0;    // > 0: a window is open (until commit)
+        int t = -1;   // >= 0: running row t
+        int p0 = 0;
+        int32_t tokens[Engine::kMaxWindow] = {};
+        std::vector<float*> qkv, beta, alpha, z;   // per GDN layer, [kMaxWindow] rows each
+        float *conv = nullptr, *out = nullptr;     // [kMaxWindow][10240], [kMaxWindow][6144]
+        std::vector<VerifyAttnSave> save;          // per attention layer
+        std::vector<float*> keys;                  // per attention layer: raw indexer keys [kMaxWindow][head_dim]
+        float *ple_saved = nullptr, *ple_normed = nullptr;   // PLE history before the window, normed rows
+        float* logits = nullptr;                   // [kMaxWindow][vocab]
+        std::optional<PleHasher> hasher;           // the n-gram hasher before the window
+    } win;
+
+    // ---- MTP draft block (Q7c, q4x_mtp.h) ------------------------------------------------------
+    // mtp_rows[r]: the final residual X of the last plain step (r = 0) or of window row r. The
+    // block's cell c pairs R_c with the token at c + 1, so cell c is caught up once that token is
+    // known: at the next step(), or at commit() for the accepted rows. mtp_cells = cells with real
+    // K/V (later cells may hold a draft chain's, overwritten before any read). mtp_last_row: the
+    // row of mtp_rows holding R at n_past - 1, -1 when it is gone (n_keep 0, or a window opened
+    // without a draft before it).
+    std::unique_ptr<GGUFLoader> mtp_ld;
+    std::unique_ptr<MtpBlock> mtp;
+    MtpEnv menv;
+    float* mtp_rows = nullptr;
+    int mtp_cells = 0, mtp_last_row = -1, mtp_slot = 0;
+    static constexpr int kMtpEmbSlots = 8;   // embeddings staged between two syncs (<= kMaxWindow + 1)
+    float *h_memb = nullptr, *memb_d = nullptr;
+    uint8_t *h_mrow = nullptr, *mrow_d = nullptr;
+    int32_t* h_mout = nullptr;   // pinned: the draft's id and its probability's bits
 
     // stats
     EngineStats st;
@@ -754,6 +881,28 @@ struct Engine::Impl {
         host_allocs.push_back(p);
         pinned_bytes += bytes;
         std::memset(p, 0, bytes);
+        return static_cast<T*>(p);
+    }
+    // Host memory the device writes directly (coherent on amdgpu, so a device store with a
+    // system-scope fence reaches the host without a copy). Returns the host pointer; *dev gets the
+    // device's address of it.
+    template <typename T>
+    T* halloc_mapped(size_t n, T** dev) {
+        void* p = nullptr;
+        void* d = nullptr;
+        const size_t bytes = std::max<size_t>(n * sizeof(T), 64);
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+        ck(hipHostMalloc(&p, bytes, hipHostMallocMapped | hipHostMallocCoherent), "hipHostMalloc (mapped)");
+        host_allocs.push_back(p);
+        ck(hipHostGetDevicePointer(&d, p, 0), "hipHostGetDevicePointer");
+#else
+        ck(cudaHostAlloc(&p, bytes, cudaHostAllocMapped), "cudaHostAlloc (mapped)");
+        host_allocs.push_back(p);
+        ck(cudaHostGetDevicePointer(&d, p, 0), "cudaHostGetDevicePointer");
+#endif
+        pinned_bytes += bytes;
+        std::memset(p, 0, bytes);
+        *dev = static_cast<T*>(d);
         return static_cast<T*>(p);
     }
 
@@ -835,6 +984,42 @@ struct Engine::Impl {
         if (dense_row_bytes(ti->ggml_type, cols) * (size_t)rows != ti->nbytes)
             throw std::runtime_error("qwen4exp: " + what + " size does not match its type and shape");
         return DenseW{upload_raw(ti), ti->ggml_type};
+    }
+
+    // Q4X_HC_Q8: a BF16 matrix uploaded as Q8_0 blocks with ggml's reference rounding
+    // (quantize_row_q8_0_ref, as Strata's q8_0_of_bf16): d = amax / 127 stored as fp16 (round to
+    // nearest even), q = roundf(x * (1 / d)) with the f32 d.
+    DenseW hc_q8_weight(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
+        need(ti, what);
+        if (ti->ggml_type != GGMLType::BF16 || ti->shape.size() < 2 || ti->shape[0] != cols || ti->shape[1] != rows ||
+            cols % 32 != 0 || (size_t)cols * (size_t)rows * 2 != ti->nbytes)
+            throw std::runtime_error("qwen4exp: Q4X_HC_Q8: " + what + " is not a BF16 [" + std::to_string(cols) +
+                                     ", " + std::to_string(rows) + "] matrix");
+        const size_t n = (size_t)cols * (size_t)rows;
+        std::vector<uint8_t> q(n / 32 * 34);
+        const uint64_t off = abs_offset(ti);
+        for (size_t pos = 0; pos < ti->nbytes; pos += kLoadChunk) {   // kLoadChunk: whole 32-value blocks
+            const size_t len = std::min(kLoadChunk, ti->nbytes - pos);
+            const size_t in_off = read_range(ti->shard, off + pos, len);
+            const uint16_t* h = reinterpret_cast<const uint16_t*>(staging + in_off);
+            for (size_t b = 0; b < len / 64; ++b) {
+                float v[32], amax = 0.0f;
+                for (int j = 0; j < 32; ++j) {
+                    v[j] = bf16_to_fp32_host(h[b * 32 + j]);
+                    amax = std::max(amax, std::fabs(v[j]));
+                }
+                const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+                uint8_t* o = q.data() + (pos / 64 + b) * 34;
+                const __half dh = __float2half_rn(d);
+                std::memcpy(o, &dh, 2);
+                for (int j = 0; j < 32; ++j) o[2 + j] = (uint8_t)(int8_t)std::lround(v[j] * id);
+            }
+        }
+        uint8_t* dev = dalloc<uint8_t>(q.size(), false);
+        ck(cudaMemcpy(dev, q.data(), q.size(), cudaMemcpyHostToDevice), "upload H2D");
+        resident_bytes += q.size();
+        st.hc_q8_tensors++;
+        return DenseW{dev, GGMLType::Q8_0};
     }
 
     // F32 tensor; BF16 and F16 are converted to F32 on the host (exact).
@@ -959,18 +1144,29 @@ struct Engine::Impl {
                 const std::string sd = side;
                 hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
                 std::vector<DenseW> ws;
+                bool q8 = false;
                 if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
                     ws.push_back(dense(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult));
                     hw.down_inject = static_cast<const uint8_t*>(ws.back().w);
                 } else {
-                    ws.push_back(dense(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
-                                       cfg.hc_low_rank));
+                    // Q4X_HC_Q8 (approximate): BF16 down/up as Q8_0, the inject rows as stored (Strata).
+                    const GGUFTensorInfo* dn = T(("hc_" + sd + "_down.weight").c_str());
+                    const GGUFTensorInfo* upi = T(("hc_" + sd + "_up.weight").c_str());
+                    q8 = opt.hc_q8 && dn && upi && dn->ggml_type == GGMLType::BF16 && upi->ggml_type == GGMLType::BF16;
+                    ws.push_back(q8 ? hc_q8_weight(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank)
+                                    : dense(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank));
                     hw.down = static_cast<const uint8_t*>(ws.back().w);
-                    ws.push_back(dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
-                                       cfg.hc_mult));
-                    hw.inject = static_cast<const uint8_t*>(ws.back().w);
+                    const DenseW ij = dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
+                                            cfg.hc_mult);
+                    hw.inject = static_cast<const uint8_t*>(ij.w);
+                    if (!q8) ws.push_back(ij);
+                    else if (ij.type != GGMLType::BF16)
+                        throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_inject is not BF16 (Q4X_HC_Q8)");
+                    hw.inject_bf16 = q8;
                 }
-                ws.push_back(dense(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
+                const GGUFTensorInfo* upt = T(("hc_" + sd + "_up.weight").c_str());
+                ws.push_back(q8 ? hc_q8_weight(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD)
+                                : dense(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
                 hw.up = static_cast<const uint8_t*>(ws.back().w);
                 hw.type = ws[0].type;
                 for (const DenseW& d : ws)
@@ -1175,6 +1371,58 @@ struct Engine::Impl {
         h_pos4 = halloc<int32_t>(4);
         h_small = halloc<int32_t>(4);
         h_probs.resize(cfg.n_expert);
+        {
+            int32_t* dev = nullptr;
+            mail_h = halloc_mapped<int32_t>(kMaxExpertUsed, &dev);
+            mail.host = dev;
+            mail.counter = dalloc<int32_t>(1);
+        }
+        if (opt.route_prior > 0.0f) {   // Q4X_ROUTE_PRIOR: VRAM residency per (layer, expert), step start
+            prior_res_h = halloc<uint8_t>((size_t)NL * cfg.n_expert);
+            prior_res_d = dalloc<uint8_t>((size_t)NL * cfg.n_expert);
+        }
+        prefetch_on = prefetch_enabled(opt.plan) && NL > 1;
+        if (prefetch_on) {
+            rp_pred = rp;
+            rp_pred.input_is_probs = true;   // ranking only: the scores order the experts as p does
+            rlog_p = dalloc<float>(cfg.n_expert);
+            eids_p = dalloc<int32_t>(n_used);
+            ew_p = dalloc<float>(n_used);
+            int32_t* dev = nullptr;
+            pmail_h = halloc_mapped<int32_t>(kMaxExpertUsed, &dev);
+            pmail.host = dev;
+            pmail.counter = dalloc<int32_t>(1);
+            pf.init(pmail_h, n_used, cfg.n_expert);
+        }
+
+        // ---- MTP head (Q7c): loaded only when the plan keeps MTP ----
+        if (!opt.mtp_head.empty() && opt.plan.mtp_depth > 0) {
+            mtp_ld = std::make_unique<GGUFLoader>();
+            if (!mtp_ld->load(opt.mtp_head)) throw std::runtime_error("qwen4exp: cannot read the MTP head " + opt.mtp_head);
+            mtp = std::make_unique<MtpBlock>(*mtp_ld, cfg, opt.ctx);
+            dev_bytes += mtp->device_bytes();
+            menv.s = s;
+            menv.act = &actx;
+            menv.hd = hd;
+            menv.hcs = hcs;
+            menv.ashape = ashape;
+            menv.rp = rp;
+            menv.w_out = w_out;
+            menv.vocab = cfg.vocab_size;
+            mtp_rows = dalloc<float>((size_t)Engine::kMaxWindow * HD, false);
+            h_memb = halloc<float>((size_t)kMtpEmbSlots * H);
+            memb_d = dalloc<float>((size_t)kMtpEmbSlots * H, false);
+            if (tok_type != GGMLType::Q8_0) {
+                h_mrow = halloc<uint8_t>((size_t)kMtpEmbSlots * tok_row_bytes);
+                mrow_d = dalloc<uint8_t>((size_t)kMtpEmbSlots * tok_row_bytes, false);
+            }
+            h_mout = halloc<int32_t>(2);
+            if (opt.verbose)
+                fprintf(stderr, "qwen4exp: MTP head %s: %.3f GB in VRAM, depth %d, min-p %.2f\n", opt.mtp_head.c_str(),
+                        mtp->device_bytes() / 1e9, opt.plan.mtp_depth, (double)opt.mtp_min_p);
+        } else if (!opt.mtp_head.empty() && opt.verbose) {
+            fprintf(stderr, "qwen4exp: MTP head given, MTP off by the plan (Q4X_MTP_DEPTH forces it)\n");
+        }
 
         // ---- PLE store and hash ----
         {
@@ -1290,7 +1538,8 @@ struct Engine::Impl {
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
-            sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
+            sc.read_chunk = opt.read_chunk_kb > 0 ? round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align) : 0;
+            sc.chunk_min = opt.read_chunk_kb == 0 ? round_up(kAdaptiveChunkMin, sc.io_align) : 0;   // Q10 adaptive
             sc.part_h2d = opt.part_h2d;
             sc.swaps.every = opt.swap_every;
             sc.swaps.max = opt.swap_max;
@@ -1300,17 +1549,26 @@ struct Engine::Impl {
             pinned_bytes += streamer->pinned_bytes();
             st.vram_tier_slots = vram_total;
             st.ram_tier_slots = ram_total;
+            // Q4X_ROUTE_TAIL_SKIP is off when the VRAM tier holds 90 % or more of the experts (Strata).
+            tail_skip = opt.route_tail_skip;
+            if (tail_skip > 0 && (double)vram_total >= 0.9 * NL * cfg.n_expert) {
+                tail_skip = 0;
+                fprintf(stderr, "qwen4exp: Q4X_ROUTE_TAIL_SKIP=%d not applied: the VRAM tier holds %zu of %d experts\n",
+                        opt.route_tail_skip, vram_total, NL * cfg.n_expert);
+            }
             if (opt.verbose) {
-                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx);
+                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx, opt.hc_q8);
                 fprintf(stderr,
                         "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
                         "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
                         "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
-                        "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
+                        "%d readers, read chunk %zu KiB (0 = whole matrix), adaptive chunks >= %zu KiB (0 = off), "
+                        "next-layer prefetch %s\n",
                         moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
                         sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
                         pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
-                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024);
+                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024,
+                        sc.chunk_min / 1024, prefetch_on ? "on" : "off");
             }
             // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
             if (!opt.profile.empty()) {
@@ -1321,6 +1579,7 @@ struct Engine::Impl {
                 if (!moe::read_expert_profile(opt.profile, NL, cfg.n_expert, ranked, slots, err))
                     throw std::runtime_error("qwen4exp: Q4X_PROFILE " + opt.profile + ": " + err);
                 streamer->load_profile(ranked, pl.ram_profile_pct);
+                profile_prior = ranked;   // the learned profile's tie-break (write_learned_profile)
                 const StoreStats ps = streamer->stats();
                 if (opt.verbose)
                     fprintf(stderr,
@@ -1370,7 +1629,7 @@ struct Engine::Impl {
             fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
                               "read_bytes\th2d_bytes\thit_groups\tmiss_groups\tssd_wait_s\tcpu_lane_s\thost_gap_s\t"
                               "cpu_experts\tgpu_misses\tlane_vram\tlane_ram_cpu\tlane_ram_pcie\tlane_ssd_cpu\t"
-                              "lane_ssd_gpu\tdense_issue_s\tgraphs\n");
+                              "lane_ssd_gpu\tdense_issue_s\tgraphs\tswap_s\tswaps\tswap_reads\n");
         }
         n_seg = 2 * cfg.n_layers + 1;
         gexec.assign((size_t)kGraphMaxT * n_seg, nullptr);
@@ -1458,6 +1717,32 @@ struct Engine::Impl {
     void gemv(const DenseW& W, const float* x, float* out, int rows, int cols) {
         launch_dense_gemv(W, x, out, rows, cols, &actx, s);
     }
+    // GEMVs of one x (cols floats). The activation form is prepared once per run of matrices whose
+    // forms are equal (dense_prepare_shared), so each reads the bits its own gemv() would prepare,
+    // with one quantize launch instead of one per matrix. `ready` (optional): x is already prepared
+    // for that type in rq / rf.
+    struct GemvTo {
+        const DenseW& W;
+        float* y;
+        int rows;
+    };
+    void gemv_same_x(const float* x, int cols, std::initializer_list<GemvTo> outs, const GGMLType* ready = nullptr,
+                     void* rq = nullptr, float* rf = nullptr) {
+        bool have = ready != nullptr;
+        GGMLType cur = have ? *ready : GGMLType::Q8_0;
+        void* xq = have ? rq : actx.xq;
+        float* xf = have ? rf : actx.xf;
+        for (const GemvTo& o : outs) {
+            if (!have || !dense_prepare_shared(cur, o.W.type, &actx)) {
+                xq = actx.xq;
+                xf = actx.xf;
+                launch_dense_prepare(o.W.type, x, cols, &actx, xq, xf, s);
+                cur = o.W.type;
+                have = true;
+            }
+            launch_dense_gemv_prepared(o.W, x, xq, xf, o.y, o.rows, cols, &actx, s);
+        }
+    }
 
     // ---- dense-segment graphs (Q3b, DESIGN-v2b 4.2) -----------------------------------------
     // A dense segment is the run of launches between two MoE sections (and before the first, after
@@ -1472,7 +1757,8 @@ struct Engine::Impl {
     // seg_begin returns false when it launched the segment's graph instead.
     bool seg_begin(int id, int T) {
         seg_t0 = Clock::now();
-        if (!opt.graphs || dumping || T < 1 || T > kGraphMaxT) return true;
+        // Window rows run uncaptured: their GDN launches differ from a decode step's (Q7b).
+        if (!opt.graphs || dumping || win.t >= 0 || T < 1 || T > kGraphMaxT) return true;
         const size_t i = (size_t)(T - 1) * n_seg + id;
         if (gexec[i]) {
             ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
@@ -1522,10 +1808,42 @@ struct Engine::Impl {
     void gdn_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        gemv(w.qkv, m, qkv, kGdnConvDim, H);
-        gemv(w.zgate, m, z, kGdnValueDim, H);
-        gemv(w.beta, m, beta, kGdnVHeads, H);
-        gemv(w.alpha, m, alpha, kGdnVHeads, H);
+        // Verify window row t (Q7b): the projections land in the window's row t of this layer, and
+        // conv + delta run over rows 0..t from the persistent state without writing it.
+        const int wt = win.t;
+        float* qkv_ = wt >= 0 ? win.qkv[l] + (size_t)wt * kGdnConvDim : qkv;
+        float* z_ = wt >= 0 ? win.z[l] + (size_t)wt * kGdnValueDim : z;
+        float* beta_ = wt >= 0 ? win.beta[l] + (size_t)wt * kGdnVHeads : beta;
+        float* alpha_ = wt >= 0 ? win.alpha[l] + (size_t)wt * kGdnVHeads : alpha;
+        gemv_same_x(m, H, {{w.qkv, qkv_, kGdnConvDim}, {w.zgate, z_, kGdnValueDim}, {w.beta, beta_, kGdnVHeads},
+                           {w.alpha, alpha_, kGdnVHeads}});
+        if (wt >= 0) {
+            GdnConvArgs ca;
+            ca.qkv = win.qkv[l];
+            ca.conv_w = w.conv1d;
+            ca.conv_state = gdn_conv[l];
+            ca.out = win.conv;
+            ca.T = wt + 1;
+            ca.eps = cfg.norm_eps;
+            ca.write_state = false;
+            ck(launch_gdn_conv(ca, s), "launch_gdn_conv (window)");
+            GdnDeltaArgs da;
+            da.qkv_conv = win.conv;
+            da.beta_raw = win.beta[l];
+            da.alpha_raw = win.alpha[l];
+            da.dt_bias = w.dt_bias;
+            da.ssm_a = w.ssm_a;
+            da.z = win.z[l];
+            da.norm_w = w.ssm_norm;
+            da.state = gdn_state[l];
+            da.out = win.out;
+            da.T = wt + 1;
+            da.eps = cfg.norm_eps;
+            da.write_state = false;
+            ck(launch_gdn_delta(da, s), "launch_gdn_delta (window)");
+            gemv(w.ssm_out, win.out + (size_t)wt * kGdnValueDim, y, H, kGdnValueDim);
+            return;
+        }
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
             DF("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
@@ -1586,9 +1904,7 @@ struct Engine::Impl {
         const LayerW& w = L[l];
         const int H = cfg.hidden, D_ = cfg.head_dim_k;
         const int nq = cfg.n_head * D_, nkv = cfg.n_head_kv * D_;
-        gemv(w.wq, m, qf, 2 * nq, H);
-        gemv(w.wk, m, kr, nkv, H);
-        gemv(w.wv, m, vr, nkv, H);
+        gemv_same_x(m, H, {{w.wq, qf, 2 * nq}, {w.wk, kr, nkv}, {w.wv, vr, nkv}});
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
             DF("Qcur_full", l, 0, {2 * nq, 1, 1, 1}, 1, qf);   // raw Wq output: q | gate per head
@@ -1624,6 +1940,10 @@ struct Engine::Impl {
         const int pos = n_past;
         ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
         launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
+        if (win.t >= 0)   // the window's raw keys, re-appended at commit for the accepted rows (Q7b)
+            ck(cudaMemcpyAsync(win.keys[l] + (size_t)win.t * cfg.indexer_head_dim, kidx,
+                               (size_t)cfg.indexer_head_dim * sizeof(float), cudaMemcpyDeviceToDevice, s),
+               "window keys");
         launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
         if (dumping) DF("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
         const bool dense = qsa_is_dense(pos, qshape);
@@ -1669,23 +1989,100 @@ struct Engine::Impl {
         if (act.enabled && (w.router_bf16 || w.sh_gate_inp_bf16)) launch_round_bf16(m2, m_bf16, H, s);
         if (act.enabled && w.router_bf16) m2r = m_bf16;
         launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
-        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
+        RouterParams rl = rp;
+        if (prior_res_d) {   // Q4X_ROUTE_PRIOR: this layer's step-start residency (fixed address: captured)
+            rl.prior_res = prior_res_d + (size_t)l * cfg.n_expert;
+            rl.prior = opt.route_prior;
+        }
+        launch_router_topk(rlog, rl, eids, ew, dumping ? probs : nullptr, s, &mail);
+        if (prefetch_on && l + 1 < cfg.n_layers) {   // Q10: the next layer's router on this m2
+            launch_f32_gemv(L[l + 1].router, m2r, rlog_p, cfg.n_expert, H, s);
+            launch_router_topk(rlog_p, rp_pred, eids_p, ew_p, nullptr, s, &pmail);
+        }
+    }
+
+    // Shared expert with its sigmoid gate. It needs only m2 and takes no per-step host value, so
+    // it closes the dense segment right after the router: the GPU runs it while the host reads
+    // the routing back and sets the experts up. Its scratch (actx's xq / qs / d) is reused by the
+    // routed experts' h only after it in stream order, as before. The routed experts' x is prepared
+    // here too (fixed arguments); when its form equals the shared gate's / up's, they read it.
+    void moe_shared(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden, ffs = cfg.n_ff_shexp;
+        const GGMLType gu = w.gu_type;
+        if (gu == GGMLType::Q8_0) {
+            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
+            gemv_same_x(m2, H, {{w.sh_gate, sg, ffs}, {w.sh_up, su, ffs}});
+        } else {
+            launch_dense_prepare(gu, m2, H, &actx, xqx, xfx, s);
+            gemv_same_x(m2, H, {{w.sh_gate, sg, ffs}, {w.sh_up, su, ffs}}, &gu, xqx, xfx);
+        }
+        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
+        gemv(w.sh_down, sh_h, sh, H, ffs);
+        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
+    }
+
+    // Reads router launch router_seq's ids from the mailbox into h_ids: spins until every word
+    // carries the launch's tag, and after 5 ms falls back to a stream sync (all earlier work done),
+    // after which every word must carry it or the launch count and the host count disagree.
+    void read_router_mail() {
+        const auto t0 = Clock::now();
+        for (int i = 0;; ++i) {
+            int k = 0;
+            for (; k < n_used; ++k) {
+                const int id = router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq);
+                if (id == -2) break;
+                h_ids[k] = id;
+            }
+            if (k == n_used) return;
+            if (prefetch_on) pf.poll(*streamer);   // Q10: a prediction still pending from the last layer
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+            if ((i & 1023) == 1023 && secs_since(t0) > 5e-3) {
+                ck(cudaStreamSynchronize(s), "router sync (mailbox fallback)");
+                for (k = 0; k < n_used; ++k) {
+                    h_ids[k] = router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq);
+                    if (h_ids[k] == -2)
+                        throw std::runtime_error("qwen4exp: router mailbox word " + std::to_string(k) +
+                                                 " out of step with the host's launch count");
+                }
+                return;
+            }
+        }
     }
 
     // The MoE section after moe_router: readback, lanes, experts, ordered sum (direct launches).
     void moe_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
-        if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
-        if (trace || dumping)
-            ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
-        if (dumping)
-            ck(cudaMemcpyAsync(h_probs.data(), probs, cfg.n_expert * sizeof(float), cudaMemcpyDeviceToHost, s),
-               "probs D2H");
+        ++router_seq;   // this layer's router launch (direct or inside a replayed segment)
+        // Readback: the router's mailbox (ids) without a stream sync, so the shared expert queued
+        // behind the router keeps the GPU busy meanwhile. The CPU lane (m2 on the host), dumps and
+        // the trace (weights / probs) copy and sync as before.
+        const bool slow = trace || dumping || lanes;
+        // Q10: this layer's prediction, when the previous layer ended before it was in, is taken here
+        // or while the host waits for this layer's router (read_router_mail).
+        if (prefetch_on) pf.poll(*streamer);
+        if (slow) {
+            ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+            if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
+            if (trace || dumping)
+                ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
+            if (dumping)
+                ck(cudaMemcpyAsync(h_probs.data(), probs, cfg.n_expert * sizeof(float), cudaMemcpyDeviceToHost, s),
+                   "probs D2H");
+        }
         const auto t_io = Clock::now();
-        ck(cudaStreamSynchronize(s), "router sync");
+        if (slow) {
+            ck(cudaStreamSynchronize(s), "router sync");
+            for (int k = 0; k < n_used; ++k)   // the mailbox must agree with the copy
+                if (router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq) != h_ids[k])
+                    throw std::runtime_error("qwen4exp: router mailbox disagrees with the ids copy");
+        } else {
+            read_router_mail();
+        }
         const auto t_route = Clock::now();
         router_sync_s += secs_since(t_io);
         for (int k = 0; k < n_used; ++k) {
@@ -1695,6 +2092,34 @@ struct Engine::Impl {
             for (int j = 0; j < k; ++j)
                 if (h_ids[j] == h_ids[k])   // the pipeline launches each slot once (top-k is distinct)
                     throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(h_ids[k]));
+        }
+        // Q10: score the prediction made during layer l - 1; layer l + 1's is the next launch.
+        const bool predict = prefetch_on && l + 1 < cfg.n_layers;
+        if (prefetch_on) pf.score(l, h_ids);
+        if (predict) pf.expect(l + 1);
+
+        // Q4X_ROUTE_TAIL_SKIP (approximate, Strata's rule for a one-token window): an expert at rank
+        // >= tail_skip that is not in VRAM is neither read nor computed and its weight is dropped.
+        // The kept experts move to slots [0, nu) in router order (ids here, weights and the zeroed
+        // tail of yd on the device), so the ordered sum adds exactly them, in the same order.
+        int nu = n_used;
+        if (tail_skip > 0) {
+            RouteKeep keep;
+            for (int k = 0; k < n_used; ++k)
+                if (k < tail_skip || streamer->in_vram(l, h_ids[k])) keep.idx[keep.n++] = (int8_t)k;
+            if (keep.n < n_used) {
+                launch_route_tail_compact(ew, yd, keep, n_used, H, s);
+                for (int i = 0; i < keep.n; ++i) {
+                    h_ids[i] = h_ids[keep.idx[i]];
+                    h_w[i] = h_w[keep.idx[i]];
+                }
+                for (int k = keep.n; k < n_used; ++k) {   // dumps and the trace show the dropped slots
+                    h_ids[k] = -1;
+                    h_w[k] = 0.0f;
+                }
+                st.tail_skipped += (uint64_t)(n_used - keep.n);
+                nu = keep.n;
+            }
         }
 
         // Lanes (DESIGN-v2b 4.2-4.4). VRAM hits run on the GPU. The misses (in the RAM arena or on the
@@ -1706,11 +2131,11 @@ struct Engine::Impl {
         if (lanes) {
             moe::MissExpert miss[kMaxExpertUsed];
             int nm = 0;
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (!streamer->in_vram(l, h_ids[k])) miss[nm++] = moe::MissExpert{h_ids[k], 1};
             const int np = moe::split_misses(miss, nm, share[l]);
             for (int i = np; i < nm; ++i)
-                for (int k = 0; k < n_used; ++k)
+                for (int k = 0; k < nu; ++k)
                     if (h_ids[k] == miss[i].id) on_cpu[k] = 1;
         }
 
@@ -1724,7 +2149,17 @@ struct Engine::Impl {
         // and the final sum runs in k order, so the result is bitwise the same whatever the arrival
         // order (I4).
         const auto t_wait = Clock::now();
-        streamer->begin_layer(l, h_ids, n_used, lanes ? on_cpu : nullptr);
+        streamer->begin_layer(l, h_ids, nu, lanes ? on_cpu : nullptr);
+        // Q10: layer l + 1's prediction (launched right after this layer's router). Its reads are issued
+        // while the SSD has no demand read of this layer: here when every expert of the batch is
+        // already usable, else once the last one has landed (a prefetch read in flight is never
+        // preempted, so issuing it earlier delays this layer's own misses).
+        bool batch_io = false;
+        for (int k = 0; k < nu; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            batch_io = batch_io || (r.cpu ? !r.host_ready : !r.uploaded);
+        }
+        if (predict && !batch_io) pf.poll(*streamer);
         double drain_s = 0;
         if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert usable before any compute
             const auto t0 = Clock::now();
@@ -1734,7 +2169,7 @@ struct Engine::Impl {
             ssd_wait_s += drain_s;
         }
         const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
-        for (int k = 0; k < n_used; ++k) {
+        for (int k = 0; k < nu; ++k) {
             const ExpertRef& r = streamer->ref(k);
             for (int pidx = 0; pidx < 3; ++pidx)
                 ht[pidx * n_used + k] = r.cpu ? nullptr : r.dev + streamer->part_offset(l, pidx);
@@ -1748,7 +2183,7 @@ struct Engine::Impl {
         // already queued (RAM tier), CPU-lane experts already in the arena; the rest arrive from the SSD.
         std::vector<char> resident(n_used, 0), queued(n_used, 0);
         int ready_cpu[kMaxExpertUsed], n_ready_cpu = 0;
-        for (int k = 0; k < n_used; ++k) {
+        for (int k = 0; k < nu; ++k) {
             const ExpertRef& r = streamer->ref(k);
             if (r.cpu) {
                 if (r.host_ready) ready_cpu[n_ready_cpu++] = k;
@@ -1776,11 +2211,11 @@ struct Engine::Impl {
                 gh[np].slot[0] = k;
                 gpos[k] = np++;
             };
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (resident[k]) put(k);
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (queued[k]) put(k);
-            for (int k = 0; k < n_used; ++k)
+            for (int k = 0; k < nu; ++k)
                 if (!streamer->ref(k).cpu && !resident[k] && !queued[k]) put(k);
             if (np)
                 ck(cudaMemcpyAsync(grp_d + (size_t)l * n_used, gh, (size_t)np * sizeof(moe::ExpertGroup),
@@ -1788,12 +2223,7 @@ struct Engine::Impl {
         } else {
             ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
         }
-        const Q8Act ax{aqx, adx};
-        if (q8x) {
-            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
-        } else {
-            launch_dense_prepare(w.gu_type, m2, H, &actx, xqx, xfx, s);
-        }
+        const Q8Act ax{aqx, adx};   // x for gate/up: prepared after the router (moe_shared)
         // Non-Q8_0 experts in parity mode (Q4X_ACT_Q8: q8_K / q8_0 activations, which S4's q8_1
         // kernels cannot take): per slot, gate and up on the prepared x, SiLU-GLU, then h prepared
         // for the down type at slot k's offset, so slots are independent and land in their own rows.
@@ -1822,6 +2252,10 @@ struct Engine::Impl {
             moe::ExpertActs xa;
             xa.q8_1 = xqx;
             moe::expert_gate_up(xkl, gd + g0, cnt, 1, xa, 1, eh, n_used, dims, s);
+            if (moe::expert_down_f32h_supported(xkl, dims)) {   // h quantized inside down: same bytes
+                moe::expert_down_f32h(xkl, gd + g0, cnt, 1, eh, n_used, yd, dims, s);
+                return;
+            }
             quant::quantize_q8_1(eh + (size_t)k_lo * ff, xqh + dense_xq_bytes((size_t)k_lo * ff), ff,
                                  k_hi - k_lo + 1, s);
             moe::ExpertActs ha;
@@ -1893,16 +2327,7 @@ struct Engine::Impl {
         };
         host_gap_s += secs_since(t_route) - drain_s;
         launch_runs(resident, hit_launches);
-
-        // Shared expert with its sigmoid gate: it needs only m2, so it runs while the RAM-tier
-        // H2Ds and the NVMe misses are in flight. Its Q8 activation scratch (aq/ad) is reused by
-        // the later experts' h only after it in stream order.
-        const int ffs = cfg.n_ff_shexp;
-        gemv(w.sh_gate, m2, sg, ffs, H);
-        gemv(w.sh_up, m2, su, ffs, H);
-        launch_expert_silu_glu(sg, su, sh_h, ffs, s);
-        gemv(w.sh_down, sh_h, sh, H, ffs);
-        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
+        // (The shared expert ran right after the router: moe_shared.)
 
         for (int k = 0; k < n_used; ++k)
             if (queued[k]) ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
@@ -1913,7 +2338,10 @@ struct Engine::Impl {
             const auto t0 = Clock::now();
             const int k = streamer->next_ready();
             ssd_wait_s += secs_since(t0);
-            if (k < 0) break;
+            if (k < 0) {
+                if (predict) pf.poll(*streamer);   // this layer's reads have all landed
+                break;
+            }
             if (streamer->ref(k).cpu) {
                 run_cpu(&k, 1);
                 continue;
@@ -1924,10 +2352,10 @@ struct Engine::Impl {
         }
         const auto t_done = Clock::now();
         if (lanes) {   // the CPU lane's outputs into their slots of yd, one copy per run of slots
-            for (int k = 0; k < n_used;) {
+            for (int k = 0; k < nu;) {
                 if (!streamer->ref(k).cpu) { ++k; continue; }
                 int e = k;
-                while (e < n_used && streamer->ref(e).cpu) ++e;
+                while (e < nu && streamer->ref(e).cpu) ++e;
                 ck(cudaMemcpyAsync(yd + (size_t)k * H, h_y + (size_t)k * H, (size_t)(e - k) * H * sizeof(float),
                                    cudaMemcpyHostToDevice, s), "CPU lane H2D");
                 k = e;
@@ -1935,17 +2363,18 @@ struct Engine::Impl {
         }
         expert_wait_s += secs_since(t_wait);
         st.io_wait_seconds += secs_since(t_io);
-        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
+        // The ordered sum (K6) runs at the start of moe_tail (no per-step host values: captured).
         host_gap_s += secs_since(t_done);
         streamer->end_layer(s);
+        if (predict) pf.poll(*streamer);
 
         if (trace) {
             fprintf(trace, "%d\t%d\t", n_past, l);
-            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%d", k ? "," : "", h_ids[k]);
+            for (int k = 0; k < nu; ++k) fprintf(trace, "%s%d", k ? "," : "", h_ids[k]);
             fprintf(trace, "\t");
-            for (int k = 0; k < n_used; ++k) fprintf(trace, "%s%.6g", k ? "," : "", h_w[k]);
+            for (int k = 0; k < nu; ++k) fprintf(trace, "%s%.6g", k ? "," : "", h_w[k]);
             fprintf(trace, "\t");
-            for (int k = 0; k < n_used; ++k) {
+            for (int k = 0; k < nu; ++k) {
                 const ExpertSource src = streamer->ref(k).source;
                 fputc(src == ExpertSource::Vram ? 'V' : src == ExpertSource::Ram ? 'R' : 'N', trace);
             }
@@ -1955,8 +2384,23 @@ struct Engine::Impl {
 
     // After the ordered sum: the shared expert's gated add and the layer's dumps, then the
     // residual combine. No per-step host values: the start of the next dense segment.
-    void moe_tail(int l) {
+    // next_mix (optional, not when dumping): the hc_mix that follows the combine (the next layer's
+    // attention mixer or the head's); then the gated add and the combine are folded into its K9
+    // (launch_hc_combine_mix, the same bits) and the mixer's outputs land in mix_out / inj_out;
+    // ffn_out is then not stored. The ordered sum (K6) runs here, in the dense segment.
+    void moe_tail(int l, const HcMixWeights* next_mix = nullptr, float* mix_out = nullptr, float* inj_out = nullptr) {
         const int H = cfg.hidden;
+        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
+        if (next_mix && !dumping) {
+            HcCombineIn in;
+            in.b = moe;
+            in.sh = sh;
+            in.sh_gate = gl;
+            in.inject = inj2;
+            ckb(launch_hc_combine_mix(X, in, *next_mix, hd, hcs, mix_out, inj_out, s, &actx),
+                "launch_hc_combine_mix (ffn)");
+            return;
+        }
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {
@@ -1984,6 +2428,7 @@ struct Engine::Impl {
         const auto t0 = Clock::now();
         if (n_past >= opt.ctx) throw std::runtime_error("qwen4exp: context full");
         if (token < 0 || token >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+        if (win.T > 0 && win.t < 0) throw std::logic_error("qwen4exp: step() while a verify window is open (commit first)");
         dumping = dump && dumper.on;
         const int H = cfg.hidden, HD = cfg.hc_mult * cfg.hidden;
         const int hc = cfg.hc_mult;
@@ -2029,6 +2474,12 @@ struct Engine::Impl {
                 for (int j = 0; j < 32; ++j) h_emb[b * 32 + j] = (float)q[j] * d;
             }
         }
+        // MTP: cell n_past - 1 pairs the last step's residual with this token (Q7c). Window rows
+        // never do this: their cells are caught up at commit().
+        if (mtp && win.t < 0 && n_past > 0 && mtp_last_row == 0 && mtp_cells == n_past - 1) {
+            mtp->front(n_past - 1, mtp_rows, mtp_embed(token), menv);
+            mtp_cells = n_past;
+        }
         int32_t pos = n_past;
         attn_text_positions(&pos, 1, h_pos4);
         ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
@@ -2039,16 +2490,29 @@ struct Engine::Impl {
         }
         ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
            "PLE rows H2D");
+        if (prior_res_h) {   // Q4X_ROUTE_PRIOR: VRAM residency at the step's start (the last step synced)
+            const std::vector<uint8_t> res = streamer->vram_resident();
+            std::memcpy(prior_res_h, res.data(), res.size());
+            ck(cudaMemcpyAsync(prior_res_d, prior_res_h, res.size(), cudaMemcpyHostToDevice, s), "residency H2D");
+        }
 
         // The mixer's residual combine, the FFN's hc_mix and the router: the end of a dense segment.
         auto ffn_head = [&](int l) {
-            DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
-            launch_hc_combine(X, y, inj, H, hc, 1, s);
-            DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
-            ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            if (dumping) {
+                DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
+                launch_hc_combine(X, y, inj, H, hc, 1, s);
+                DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
+                ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            } else {   // the combine folded into the mixer's K9: the same bits, one launch fewer
+                HcCombineIn in;
+                in.b = y;
+                in.inject = inj;
+                ckb(launch_hc_combine_mix(X, in, L[l].hc_ffn, hd, hcs, m2, inj2, s, &actx), "launch_hc_combine_mix");
+            }
             D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
             moe_router(l);
+            moe_shared(l);
         };
         // Dense segments (seg_begin): 2 l = the previous layer's MoE tail (layer 0: the embedding),
         // PLE, hc_mix and the mixer (GDN: all of it and the FFN head; attention: up to its
@@ -2061,11 +2525,17 @@ struct Engine::Impl {
                     if (tok_type != GGMLType::Q8_0) launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
                     launch_hc_init(X, emb, H, hc, 1, s);
                     D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
+                } else if (!w.ple && !dumping) {   // the tail's combine folded into this mixer's K9
+                    moe_tail(l - 1, &w.hc_attn, m, inj);
                 } else {
                     moe_tail(l - 1);
                 }
                 if (w.ple) {
                     ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
+                    if (win.t >= 0)   // the window's conv input rows, for the history at commit (Q7b)
+                        ck(cudaMemcpyAsync(win.ple_normed + (size_t)win.t * pd.hc_dim(), ples.normed,
+                                           (size_t)pd.hc_dim() * sizeof(float), cudaMemcpyDeviceToDevice, s),
+                           "window PLE rows");
                     if (dumping) {
                         D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
                         D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
@@ -2073,7 +2543,8 @@ struct Engine::Impl {
                         D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
                     }
                 }
-                ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
+                if (l == 0 || w.ple || dumping)
+                    ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
                 D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
                 DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
                 if (w.recr) {
@@ -2095,28 +2566,47 @@ struct Engine::Impl {
             moe_layer(l);
         }
         if (seg_begin(2 * cfg.n_layers, 1)) {
-            moe_tail(cfg.n_layers - 1);
-            ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            if (dumping) {
+                moe_tail(cfg.n_layers - 1);
+                ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            } else {
+                moe_tail(cfg.n_layers - 1, &head_mix, result_norm, nullptr);
+            }
             D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
             gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);
             D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
         }
         seg_end();
+        if (mtp) {   // this position's final residual, for the block's cell n_past (Q7c)
+            ck(cudaMemcpyAsync(mtp_rows + (size_t)std::max(win.t, 0) * HD, X, (size_t)HD * sizeof(float),
+                               cudaMemcpyDeviceToDevice, s),
+               "MTP residual row");
+            if (win.t < 0) mtp_last_row = 0;
+        }
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
+        // Window boundary (I7 rule 2, Q9's cadence): this step's token is committed; each multiple
+        // of Q4X_SWAP_EVERY committed tokens runs one swap round here, between two tokens. Its
+        // copies go on the store's copy stream and the next step's consumers wait on them.
+        // A window row is committed (or not) by commit(n_keep).
+        const auto tc = Clock::now();
+        if (win.t < 0) streamer->commit_tokens(1);
+        swap_s = secs_since(tc);
         const double step_s = secs_since(t0);
         if (step_log) {
             const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
             fprintf(step_log,
-                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d\n",
+                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d"
+                    "\t%.6f\t%llu\t%llu\n",
                     n_past, step_s, router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
                     (unsigned long long)(ss.ram_hits - ss0.ram_hits),
                     (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
                     (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
                     hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses, lane_n[0],
-                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches);
+                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches, swap_s,
+                    (unsigned long long)(ss.swaps - ss0.swaps), (unsigned long long)(ss.swap_reads - ss0.swap_reads));
         }
         // Q4X_MISS_SHARE=auto: Strata's PcieAuto after each decode window (one token); its single
         // share replaces every layer's.
@@ -2125,7 +2615,7 @@ struct Engine::Impl {
             if (opt.verbose) fprintf(stderr, "qwen4exp: miss share (auto) -> %.2f at position %d\n", f, n_past);
         }
         n_past++;
-        st.tokens++;
+        if (win.t < 0) st.tokens++;   // window rows count at commit, the accepted ones only
         st.step_seconds += step_s;
         st.ssd_wait_seconds += ssd_wait_s;
         st.cpu_lane_seconds += cpu_lane_s;
@@ -2140,10 +2630,161 @@ struct Engine::Impl {
         st.lane_ssd_cpu += (uint64_t)lane_n[3];
         st.lane_ssd_gpu += (uint64_t)lane_n[4];
         st.cpu_lane_bytes += (uint64_t)cpu_bytes;
+        st.swap_seconds += swap_s;
         poll_device();
     }
 
+    bool write_learned_profile(std::string* err) const {
+        if (opt.profile_out.empty()) return true;
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(opt.profile_out).parent_path();
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            *err = "cannot create " + dir.string() + ": " + ec.message();
+            return false;
+        }
+        return moe::write_expert_profile(opt.profile_out, cfg.n_layers, cfg.n_expert,
+                                         streamer->learned_profile(profile_prior), *err);
+    }
+
+    // ---- verify window and commit (Q7b) --------------------------------------------------------
+    // Not zeroed: every buffer is written before it is read. A zeroing cudaMemset runs on the legacy
+    // stream, which a non-blocking stream does not wait for, so it could land after the window's
+    // first saves on s (seen: the PLE history saved by the first window wiped).
+    void window_alloc() {
+        if (win.alloc) return;
+        const int NL = cfg.n_layers, W = Engine::kMaxWindow;
+        win.qkv.assign(NL, nullptr);
+        win.beta.assign(NL, nullptr);
+        win.alpha.assign(NL, nullptr);
+        win.z.assign(NL, nullptr);
+        win.save.assign(NL, VerifyAttnSave{});
+        win.keys.assign(NL, nullptr);
+        for (int l = 0; l < NL; ++l) {
+            if (L[l].recr) {
+                win.qkv[l] = dalloc<float>((size_t)W * kGdnConvDim, false);
+                win.beta[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
+                win.alpha[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
+                win.z[l] = dalloc<float>((size_t)W * kGdnValueDim, false);
+            } else {
+                win.save[l].base = dalloc<uint8_t>(verify_attn_save_bytes(ashape, qshape, W), false);
+                win.save[l].T_max = W;
+                win.keys[l] = dalloc<float>((size_t)W * cfg.indexer_head_dim, false);
+            }
+        }
+        win.conv = dalloc<float>((size_t)W * kGdnConvDim, false);
+        win.out = dalloc<float>((size_t)W * kGdnValueDim, false);
+        win.ple_saved = dalloc<float>(ple_conv_state_floats(pd), false);
+        win.ple_normed = dalloc<float>((size_t)W * pd.hc_dim(), false);
+        win.logits = dalloc<float>((size_t)W * cfg.vocab_size, false);
+        win.alloc = true;
+    }
+
+    int32_t argmax_of(const float* lg) {
+        launch_argmax(lg, cfg.vocab_size, amax_scratch, amax_idx, s);
+        ck(cudaMemcpyAsync(h_small, amax_idx, sizeof(int32_t), cudaMemcpyDeviceToHost, s), "argmax D2H");
+        ck(cudaStreamSynchronize(s), "argmax sync");
+        return h_small[0];
+    }
+
+    void window(const int32_t* tokens, int T, int32_t* ids) {
+        if (win.T > 0) throw std::logic_error("qwen4exp: window() while a verify window is open (commit first)");
+        if (T < 1 || T > Engine::kMaxWindow) throw std::invalid_argument("qwen4exp: verify window size outside 1..5");
+        if (n_past + T > opt.ctx) throw std::runtime_error("qwen4exp: context full");
+        if (dumper.on) throw std::logic_error("qwen4exp: verify windows do not run with Q4X_DUMP");
+        if (cfg.ple_layers.size() > 1) throw std::logic_error("qwen4exp: verify windows support one PLE layer");
+        for (int t = 0; t < T; ++t)
+            if (tokens[t] < 0 || tokens[t] >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
+        window_alloc();
+        win.p0 = n_past;
+        win.T = T;
+        std::copy(tokens, tokens + T, win.tokens);
+        win.hasher = *hasher;
+        ck(cudaMemcpyAsync(win.ple_saved, ple_conv, ple_conv_state_floats(pd) * sizeof(float), cudaMemcpyDeviceToDevice,
+                           s),
+           "window PLE save");
+        for (int l = 0; l < cfg.n_layers; ++l)
+            if (!L[l].recr) verify_attn_save(ashape, qshape, kv[l], qsa[l], n_past, T, win.save[l], s);
+        for (int t = 0; t < T; ++t) {
+            win.t = t;
+            try {
+                step(tokens[t], false);
+            } catch (...) {
+                win.t = -1;
+                throw;
+            }
+            ck(cudaMemcpyAsync(win.logits + (size_t)t * cfg.vocab_size, logits_d, (size_t)cfg.vocab_size * sizeof(float),
+                               cudaMemcpyDeviceToDevice, s),
+               "window logits");
+            if (ids) ids[t] = argmax_of(logits_d);
+        }
+        win.t = -1;
+    }
+
+    void commit(int n_keep) {
+        if (win.T == 0 || win.t >= 0) throw std::logic_error("qwen4exp: commit() without an open verify window");
+        if (n_keep < 0 || n_keep > win.T) throw std::invalid_argument("qwen4exp: commit n_keep outside 0..T");
+        const auto t0 = Clock::now();
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            const LayerW& w = L[l];
+            if (!w.recr) {
+                verify_attn_commit(ashape, qshape, kv[l], qsa[l], win.save[l], win.keys[l], w.idx_k_norm, n_keep, s);
+                continue;
+            }
+            // The window's arguments (gdn_layer), replayed over the first n_keep rows.
+            GdnConvArgs ca;
+            ca.qkv = win.qkv[l];
+            ca.conv_w = w.conv1d;
+            ca.conv_state = gdn_conv[l];
+            ca.out = win.conv;
+            ca.T = win.T;
+            ca.eps = cfg.norm_eps;
+            ca.write_state = false;
+            GdnDeltaArgs da;
+            da.qkv_conv = win.conv;
+            da.beta_raw = win.beta[l];
+            da.alpha_raw = win.alpha[l];
+            da.dt_bias = w.dt_bias;
+            da.ssm_a = w.ssm_a;
+            da.z = win.z[l];
+            da.norm_w = w.ssm_norm;
+            da.state = gdn_state[l];
+            da.out = win.out;
+            da.T = win.T;
+            da.eps = cfg.norm_eps;
+            da.write_state = false;
+            verify_gdn_commit(ca, da, n_keep, win.conv, win.out, s);
+        }
+        if (!cfg.ple_layers.empty()) verify_ple_commit(pd, ple_conv, win.ple_saved, win.ple_normed, n_keep, s);
+        if (mtp) {   // the accepted rows' cells whose next token is now known (Q7c)
+            if (n_keep >= 1 && mtp_cells == win.p0) {
+                for (int t = 0; t + 1 < n_keep; ++t)
+                    mtp->front(win.p0 + t, mtp_rows + (size_t)t * cfg.hc_mult * cfg.hidden, mtp_embed(win.tokens[t + 1]),
+                               menv);
+                mtp_cells = win.p0 + n_keep - 1;
+                mtp_last_row = n_keep - 1;
+            } else {
+                mtp_last_row = -1;   // R at the new n_past - 1 is not kept: no draft until reset()
+            }
+        }
+        *hasher = *win.hasher;
+        if (n_keep > 0) {
+            std::vector<int32_t> rows((size_t)n_keep * hasher->params().n_heads());
+            hasher->hash(win.tokens, n_keep, rows.data());
+        }
+        ck(cudaStreamSynchronize(s), "commit sync");
+        n_past = win.p0 + n_keep;
+        win.T = 0;
+        st.tokens += (uint64_t)n_keep;
+        const auto tc = Clock::now();
+        streamer->commit_tokens(n_keep);   // the swap cadence counts accepted tokens only
+        st.swap_seconds += secs_since(tc);
+        st.step_seconds += secs_since(t0);
+    }
+
     void reset() {
+        win.T = 0;
+        win.t = -1;
         ck(cudaStreamSynchronize(s), "reset sync");
         for (int l = 0; l < cfg.n_layers; ++l) {
             if (L[l].recr) {
@@ -2163,6 +2804,72 @@ struct Engine::Impl {
         ck(cudaStreamSynchronize(s), "reset sync");
         hasher->reset();
         n_past = 0;
+        mtp_cells = 0;
+        mtp_last_row = -1;
+    }
+
+    // ---- MTP (Q7c) -----------------------------------------------------------------------------
+    // The token's embedding row on the device (as step() makes it), in its own staging slot: the
+    // slots cycle, and fewer than kMtpEmbSlots are in flight between two syncs.
+    const float* mtp_embed(int32_t token) {
+        if (token < 0 || token >= cfg.vocab_size) throw std::runtime_error("qwen4exp: MTP token id out of range");
+        const int H = cfg.hidden, k = mtp_slot;
+        mtp_slot = (mtp_slot + 1) % kMtpEmbSlots;
+        float* dst = memb_d + (size_t)k * H;
+        const uint8_t* row = tok_embd_host + (size_t)token * tok_row_bytes;
+        if (tok_type != GGMLType::Q8_0) {
+            uint8_t* hr = h_mrow + (size_t)k * tok_row_bytes;
+            std::memcpy(hr, row, tok_row_bytes);
+            ck(cudaMemcpyAsync(mrow_d + (size_t)k * tok_row_bytes, hr, tok_row_bytes, cudaMemcpyHostToDevice, s),
+               "MTP embd row H2D");
+            launch_dequant_rows_f32(tok_type, mrow_d + (size_t)k * tok_row_bytes, H, 1.0f, dst, s);
+            return dst;
+        }
+        float* he = h_memb + (size_t)k * H;
+        for (int b = 0; b < H / 32; ++b) {
+            const uint8_t* blk = row + (size_t)b * 34;
+            uint16_t dbits;
+            std::memcpy(&dbits, blk, 2);
+            const float d = fp16_to_fp32_host(dbits);
+            const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
+            for (int j = 0; j < 32; ++j) he[b * 32 + j] = (float)q[j] * d;
+        }
+        ck(cudaMemcpyAsync(dst, he, (size_t)H * sizeof(float), cudaMemcpyHostToDevice, s), "MTP embd H2D");
+        return dst;
+    }
+
+    int mtp_draft(int32_t next, int max_n, int32_t* drafts, float* probs) {
+        if (!mtp) throw std::logic_error("qwen4exp: mtp_draft without a loaded MTP head");
+        if (win.T > 0) throw std::logic_error("qwen4exp: mtp_draft while a verify window is open");
+        if (n_past < 1 || mtp_last_row < 0 || mtp_cells != n_past - 1)
+            throw std::logic_error("qwen4exp: mtp_draft: the block is not caught up to n_past - 1");
+        const auto t0 = Clock::now();
+        const int HD = cfg.hc_mult * cfg.hidden;
+        int n = 0;
+        int32_t tok = next;
+        for (int j = 0; j < max_n && n_past - 1 + j < opt.ctx; ++j) {
+            const int cell = n_past - 1 + j;
+            mtp->front(cell, j == 0 ? mtp_rows + (size_t)mtp_last_row * HD : mtp->R(), mtp_embed(tok), menv);
+            mtp->rest(cell, menv);
+            ck(cudaMemcpyAsync(h_mout, mtp->out_id(), sizeof(int32_t), cudaMemcpyDeviceToHost, s), "MTP id D2H");
+            ck(cudaMemcpyAsync(h_mout + 1, mtp->out_prob(), sizeof(float), cudaMemcpyDeviceToHost, s), "MTP prob D2H");
+            ck(cudaStreamSynchronize(s), "MTP draft sync");
+            if (j == 0) mtp_cells = n_past;   // cell n_past - 1 is real; later cells are the chain's
+            const int32_t id = h_mout[0];
+            float p;
+            std::memcpy(&p, h_mout + 1, sizeof p);
+            // Strata's window rule (spec/window_rule.hpp choose_window): a draft is offered while its
+            // probability is >= min-p; the first one below ends the chain and is not offered.
+            if (id < 0 || id >= cfg.vocab_size || p < opt.mtp_min_p) break;
+            drafts[n] = id;
+            if (probs) probs[n] = p;
+            ++n;
+            tok = id;
+        }
+        st.mtp_rounds++;
+        st.mtp_steps += (uint64_t)n;
+        st.mtp_seconds += secs_since(t0);
+        return n;
     }
 };
 
@@ -2176,6 +2883,19 @@ Engine::~Engine() = default;
 void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
 int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
+void Engine::window(const int32_t* tokens, int T, int32_t* ids) { impl_->window(tokens, T, ids); }
+void Engine::commit(int n_keep) { impl_->commit(n_keep); }
+int Engine::mtp_depth() const { return impl_->mtp ? impl_->opt.plan.mtp_depth : 0; }
+int Engine::mtp_draft(int32_t next, int max_n, int32_t* drafts, float* probs) {
+    return impl_->mtp_draft(next, max_n, drafts, probs);
+}
+
+void Engine::window_logits(int t, float* host) const {
+    if (t < 0 || t >= kMaxWindow || !impl_->win.alloc) throw std::invalid_argument("qwen4exp: window row");
+    ck(cudaMemcpy(host, impl_->win.logits + (size_t)t * impl_->cfg.vocab_size,
+                  (size_t)impl_->cfg.vocab_size * sizeof(float), cudaMemcpyDeviceToHost),
+       "window logits D2H");
+}
 int Engine::vocab() const { return impl_->cfg.vocab_size; }
 
 void Engine::logits(float* host) const {
@@ -2190,6 +2910,8 @@ int32_t Engine::argmax() const {
     ck(cudaStreamSynchronize(I.s), "argmax sync");
     return I.h_small[0];
 }
+
+bool Engine::write_learned_profile(std::string* err) const { return impl_->write_learned_profile(err); }
 
 void Engine::dump_end_chunk() {
     if (impl_->dumper.on) impl_->dumper.end_chunk();
@@ -2213,6 +2935,20 @@ EngineStats Engine::stats() const {
     e.ram_hits = ss.ram_hits - I.st_base.ram_hits;
     e.nvme_misses = ss.nvme_misses - I.st_base.nvme_misses;
     e.h2d_bytes = ss.h2d_bytes - I.st_base.h2d_bytes;
+    e.swap_rounds = ss.swap_rounds - I.st_base.swap_rounds;
+    e.swaps = ss.swaps - I.st_base.swaps;
+    e.swap_reads = ss.swap_reads - I.st_base.swap_reads;
+    const PrefetchStats& ps = I.pf.stats();
+    e.pf_layers = ps.layers - I.pf_base.layers;
+    e.pf_taken = ps.taken - I.pf_base.taken;
+    e.pf_ids = ps.ids - I.pf_base.ids;
+    e.pf_hits = ps.hits - I.pf_base.hits;
+    e.pf_miss_ids = ps.miss_ids - I.pf_base.miss_ids;
+    e.pf_miss_hits = ps.miss_hits - I.pf_base.miss_hits;
+    e.pf_issued = ss.prefetch_issued - I.st_base.prefetch_issued;
+    e.pf_skipped = ss.prefetch_skipped - I.st_base.prefetch_skipped;
+    e.pf_dropped = ss.prefetch_dropped - I.st_base.prefetch_dropped;
+    e.pf_demand_waits = ss.demand_waits_on_prefetch - I.st_base.demand_waits_on_prefetch;
     e.read_bytes = rs.bytes - I.rd_base.bytes;
     e.reader_busy_seconds = rs.busy_seconds - I.rd_base.busy_seconds;
     e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
@@ -2229,9 +2965,14 @@ void Engine::mark_stats() {
     I.st.cpu_experts = I.st.gpu_misses = 0;
     I.st.lane_vram = I.st.lane_ram_cpu = I.st.lane_ram_pcie = I.st.lane_ssd_cpu = I.st.lane_ssd_gpu = 0;
     I.st.cpu_lane_bytes = 0;
+    I.st.swap_seconds = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
+    I.st.tail_skipped = 0;
+    I.st.mtp_rounds = I.st.mtp_steps = 0;
+    I.st.mtp_seconds = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
+    I.pf_base = I.pf.stats();
 }
 
 std::string Engine::stats_line() const {
@@ -2258,22 +2999,51 @@ std::string Engine::stats_line() const {
     }
     const double lane_all = (double)(e.lane_vram + e.lane_ram_cpu + e.lane_ram_pcie + e.lane_ssd_cpu + e.lane_ssd_gpu);
     auto lp = [&](uint64_t v) { return lane_all > 0 ? 100.0 * (double)v / lane_all : 0.0; };
-    char lanes[1024];
+    char lanes[1280];
     snprintf(lanes, sizeof(lanes),
              "lanes: split %s (PCIe share %s), work %.1f ms/token, SSD wait %.1f ms/token, routed experts VRAM %.1f%% | "
              "RAM-CPU %.1f%% | RAM-PCIe %.1f%% | SSD-CPU %.1f%% | SSD-GPU %.1f%%, CPU lane %.1f ms/token (%.1f "
              "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token), dense segments issued in "
-             "%.2f ms/token (%.1f graphs/token) | ",
+             "%.2f ms/token (%.1f graphs/token), swaps %llu in %llu rounds (%llu read from the file), swap boundary "
+             "%.2f ms/token | ",
              moe::split_name(impl_->split), shares.c_str(), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
              e.ssd_wait_seconds / nt * 1e3, lp(e.lane_vram), lp(e.lane_ram_cpu), lp(e.lane_ram_pcie), lp(e.lane_ssd_cpu),
              lp(e.lane_ssd_gpu), e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
              e.cpu_lane_seconds > 0 ? (double)e.cpu_lane_bytes / 1e9 / e.cpu_lane_seconds : 0.0,
              (double)e.gpu_misses / nt, e.host_gap_seconds / per_layer * 1e6,
              e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0, e.dense_issue_seconds / nt * 1e3,
-             (double)e.graph_launches / nt);
-    char buf[2304];
+             (double)e.graph_launches / nt, (unsigned long long)e.swaps, (unsigned long long)e.swap_rounds,
+             (unsigned long long)e.swap_reads, e.swap_seconds / nt * 1e3);
+    // Q10's precision: share of the predicted ids routed at the predicted layer (all / outside VRAM).
+    char pfs[512] = "";
+    if (impl_->prefetch_on)
+        snprintf(pfs, sizeof pfs,
+                 "prefetch: %llu of %llu predictions in time, precision %.3f (outside VRAM %.3f of %llu ids), "
+                 "reads issued %llu, skipped %llu, dropped %llu, demand waits on a prefetch %llu | ",
+                 (unsigned long long)e.pf_taken, (unsigned long long)e.pf_layers,
+                 e.pf_ids ? (double)e.pf_hits / (double)e.pf_ids : 0.0,
+                 e.pf_miss_ids ? (double)e.pf_miss_hits / (double)e.pf_miss_ids : 0.0,
+                 (unsigned long long)e.pf_miss_ids, (unsigned long long)e.pf_issued, (unsigned long long)e.pf_skipped,
+                 (unsigned long long)e.pf_dropped, (unsigned long long)e.pf_demand_waits);
+    // A1: the approximate modes in force (none: exact).
+    std::string apx = approximate_modes(impl_->opt);
+    if (!apx.empty()) {
+        char b[160];
+        snprintf(b, sizeof b, " (tail-skipped %.2f experts/token, %zu hc projections Q8_0)",
+                 (double)e.tail_skipped / nt, e.hc_q8_tensors);
+        apx = "approximate: " + apx + b + " | ";
+    }
+    // Q7c: the MTP draft chains (host time outside step_seconds).
+    char mts[256] = "";
+    if (impl_->mtp)
+        snprintf(mts, sizeof mts, "mtp: depth %d, %llu chains, %.2f drafts/chain, draft %.2f ms/chain | ",
+                 impl_->opt.plan.mtp_depth, (unsigned long long)e.mtp_rounds,
+                 e.mtp_rounds ? (double)e.mtp_steps / (double)e.mtp_rounds : 0.0,
+                 e.mtp_rounds ? e.mtp_seconds / (double)e.mtp_rounds * 1e3 : 0.0);
+    apx = mts + apx;
+    char buf[3400];
     snprintf(buf, sizeof(buf),
-             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"
+             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s%s%s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
              "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
              "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
@@ -2281,7 +3051,7 @@ std::string Engine::stats_line() const {
              "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
              (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
              e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
-             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, lanes, pct(e.vram_hits), pct(e.ram_hits),
+             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, apx.c_str(), lanes, pfs, pct(e.vram_hits), pct(e.ram_hits),
              pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
              e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
              e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,

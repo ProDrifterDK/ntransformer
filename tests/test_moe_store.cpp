@@ -17,6 +17,10 @@
 //   - I7: VRAM membership depending on reader timing, on prefetch, or on a consumer fence
 //     (Ordered policy); refs out of the caller's order (I4)
 //   - the store's full-state scans (check_invariants, on here) throwing on a legal sequence
+//   - adaptive chunking (Q10, chunk_min): a piece read to the wrong offset or destination, a
+//     part's request count wrong (an H2D before every piece landed, or a batch that never ends),
+//     chunking changing a VRAM decision (stress run A has it on, run B off), or chunking not
+//     happening when a miss finds idle readers (deterministic idle-store case: exact request count)
 //
 // Checks (each phase prints PASS/FAIL; any FAIL exits 1): every expert served is hashed
 // against the file (GPU lane: VRAM slot copied back; CPU lane: host[] in the arena), tier
@@ -285,7 +289,7 @@ struct Run {
     double seconds = 0;
 };
 
-Run stress(Env& env, int threads, int max_delay_us, uint64_t seed, int batches) {
+Run stress(Env& env, int threads, int max_delay_us, uint64_t seed, int batches, size_t chunk_min = 0) {
     Run out;
     std::atomic<uint64_t> dseed{seed};
     Reader rd(ReaderConfig{threads, false, [&, max_delay_us](const ReadRequest&) {
@@ -296,6 +300,7 @@ Run stress(Env& env, int threads, int max_delay_us, uint64_t seed, int batches) 
     ExpertStoreConfig cfg = env.config(f, 4, 6);
     cfg.vram_protected_percent = 50;
     cfg.ram_protected_percent = 25;
+    cfg.chunk_min = chunk_min;
     ExpertStore s(cfg, rd);
     std::vector<std::pair<int, int>> ranked;
     for (int e = 0; e < 6; ++e)
@@ -332,10 +337,10 @@ Run stress(Env& env, int threads, int max_delay_us, uint64_t seed, int batches) 
 }
 
 void test_i7_stress(Env& env, std::string& js) {
-    std::printf("[i7_stress] same sequence, different reader timing: identical VRAM decisions (I7), I4 hashes\n");
+    std::printf("[i7_stress] same sequence, different reader timing and chunking: identical VRAM decisions (I7), I4 hashes\n");
     const int before = g_fail;
     const int batches = 200;
-    const Run a = stress(env, 6, 1500, 1, batches);
+    const Run a = stress(env, 6, 1500, 1, batches, 64 << 10);   // adaptive chunking (Q10) on
     const Run b = stress(env, 2, 200, 999, batches);
     int first_diff = -1;
     for (int i = 0; i < batches && first_diff < 0; ++i) {
@@ -351,6 +356,23 @@ void test_i7_stress(Env& env, std::string& js) {
     check(a.hashes == b.hashes, "I4: per-batch hashes in k order identical");
     check(a.st.vram_hits && a.st.ram_hits && a.st.nvme_misses && a.st.cpu_refs && a.st.demotions,
           "stress exercised every tier, both lanes and demotions");
+    std::printf("  requests: run A (chunking) %" PRIu64 " for %" PRIu64 " misses, run B %" PRIu64 " for %" PRIu64 "\n",
+                a.st.read_requests, a.st.nvme_misses, b.st.read_requests, b.st.nvme_misses);
+    {   // Deterministic: a miss submitted on an idle store is split over the 6 idle readers: 3 parts x 2
+        // pieces (layer 0) and 2 parts x 3 pieces (layer 2, fused gate_up), bytes verified by run_batch.
+        Reader rd(ReaderConfig{6, false, {}});
+        ExpertStoreConfig cfg = env.config(rd.open_file(env.sy.path), 4, 6);
+        cfg.chunk_min = 64 << 10;
+        ExpertStore s(cfg, rd);
+        run_batch(env, s, 0, {5}, {0}, "chunk");
+        const uint64_t r0 = s.stats().read_requests;
+        run_batch(env, s, 2, {7}, {1}, "chunk");   // CPU lane: host[] bytes checked
+        const StoreStats st = s.stats();
+        check(r0 == 6 && st.read_requests == 12 && st.nvme_misses == 2,
+              "adaptive chunking: idle-store misses split into 6 + 6 requests (got " + std::to_string(r0) + " + " +
+                  std::to_string(st.read_requests - r0) + ")");
+        check(exclusive(s), "exclusive after chunked reads");
+    }
     std::printf("  run A %.1f s, run B %.1f s; %s\n", a.seconds, b.seconds, stats_json(a.st).c_str());
     js += ",\"i7_stress\":{\"batches\":" + std::to_string(batches) + ",\"identical\":" +
           (first_diff < 0 && a.st.vram_digest == b.st.vram_digest ? "true" : "false") + ",\"run_a\":" +

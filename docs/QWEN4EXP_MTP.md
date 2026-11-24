@@ -254,6 +254,26 @@ Q8_0 fine-tune):
   window routes more distinct experts and the extra misses come from the NVMe). The planner keeps
   MTP off there; MTP is a Box B / RAM-resident lever (DESIGN-v2b 1.5, L5).
 
+## 7a. The engine side (Q7c)
+
+- `Q4X_MTP_HEAD=<gguf>` or `--mtp-head <gguf>`: `plan_engine` checks the head against section 4 with
+  shapes derived from the model's hparams (`mtp_head_check`, `q4x_mtp.cu`). A refused head is an
+  error naming the tensor or key. Its device bytes (0.898 GB at ctx 4096) become the planner's MTP
+  reservation. The planner keeps MTP on in R0/R1 and off in R2 (this box at 10 GiB RAM) unless
+  `Q4X_MTP_DEPTH` forces it. With MTP off, nothing is allocated.
+- The block (`MtpBlock`) reuses the engine's kernels: HC K9-K11, K18-K20 (dense attention over its own
+  f16 K/V), the router, S4's fused Q2_0 expert instance and the dense BF16 GEMVs. It adds two small kernels:
+  expert groups built from device ids, and the softmax probability of the argmax. Norms are loaded as `1 + w`.
+  `pre_fc_norm_hidden` is one RMS over the 4 x 2560 streams (Strata's default). Drafts use the
+  model's full LM head (Strata uses a vocabulary subset and Q8_0 projections).
+- Draft loop: after each `step()` or `commit()`, the block's K/V is caught up to `n_past - 1`. Then
+  `Engine::mtp_draft(next, depth)` runs the chain. Strata's window rule applies: a draft is offered while
+  its probability is >= `Q4X_MTP_MIN_P` (0.5), and the first weak draft ends the chain without being offered.
+  The window then verifies the drafts (Q7b), and `commit` replays or restores the state.
+- Test hooks: `Q4X_MTP_TEST=wrong` (CLI) forces one wrong draft per window. `Q4X_MTP_REF=<file>`
+  (bench) teacher-forces a reference text, for example Strata's own outputs, so that acceptance is compared
+  on identical tokens. Measured results: `docs/benchmarks/9070xt-2026-11-24-q7c/README.md`.
+
 ## 8. Where the Box A artifacts live (read-only, outside the repo)
 
 `~/.hermes/workspaces/strata-data/mtp/`: `mtp-inventory.{json,md}`, `mtp-manifest.json`,

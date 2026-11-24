@@ -27,6 +27,8 @@ struct HcMixWeights {
     const uint8_t* down_inject = nullptr;  // rows = low_rank + hc (down rows first)
     const uint8_t* up          = nullptr;  // rows = hc * n_embd, cols = low_rank
     GGMLType       type        = GGMLType::Q8_0;
+    // Q4X_HC_Q8: down/up quantized to Q8_0 at load (type Q8_0), the separate inject rows kept BF16.
+    bool           inject_bf16 = false;
 };
 
 struct HcDims {
@@ -58,6 +60,25 @@ struct ActQ8Ctx;  // q4x_moe.h
 bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n_tokens,
                    const HcMixScratch& scratch, float* mixed, float* inject_out,
                    cudaStream_t stream, const ActQ8Ctx* act = nullptr);
+
+// The block output a combine adds (one token), and the inject weights it uses:
+//   out[i] = b[i], plus sh[i] * sigmoid(sh_gate[0]) when sh is set (launch_shared_gate_add's
+//   expression: the MoE section's output from the ordered sum b and the shared expert sh).
+// out[i] has the separate launches' bits and is not stored. (Folding the K6 sum in as well was
+// slower: 4 CTAs re-read the 10 expert rows that K6 spreads over 10.)
+struct HcCombineIn {
+    const float* b = nullptr;
+    const float* sh = nullptr;
+    const float* sh_gate = nullptr;
+    const float* inject = nullptr;   // [hc]
+};
+
+// One token: K11 combine of the block output into X, then launch_hc_mix on the new X, with the
+// combine (and the block output's own small launches) folded into K9: the same bits as
+// launch_hc_combine + launch_hc_mix, fewer launches.
+bool launch_hc_combine_mix(float* X, const HcCombineIn& in, const HcMixWeights& w, const HcDims& d,
+                           const HcMixScratch& scratch, float* mixed, float* inject_out, cudaStream_t stream,
+                           const ActQ8Ctx* act = nullptr);
 
 // K9: xn[t][s*n + i] = rms(X[t][s][:])[i] * norm[s*n + i].
 void launch_hc_rmsnorm(const float* X, const float* norm, float* xn, int n_embd, int hc,
