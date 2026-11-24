@@ -207,6 +207,7 @@ set(Q4X_TEST_SOURCES
     tests/test_q4x_moe.cu
     tests/test_q4x_streamer.cpp
     tests/test_q4x_ple_store.cpp
+    tests/test_q4x_lanes.cpp
 )
 
 # ============================================================
