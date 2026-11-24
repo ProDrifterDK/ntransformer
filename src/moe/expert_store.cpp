@@ -173,7 +173,7 @@ struct VramSlot {
     uint64_t key = UINT64_MAX;
     uint64_t batch = 0;            // last batch that reserved this slot
     cudaEvent_t copy_done = nullptr;
-    cudaEvent_t fence = nullptr;   // consumer done (end_layer)
+    cudaEvent_t fence = nullptr;   // consumer done (end_layer): one of Impl::fence_ring, not owned
     cudaEvent_t demote_done = nullptr;   // D2H of the previous occupant (exclusive tiers)
     uint64_t fence_seq = 0;
     bool copy_set = false, fence_set = false, demote_set = false;
@@ -219,6 +219,12 @@ struct ExpertStore::Impl {
     int active_layer = -1;
     uint64_t batch_id = 0;
     uint64_t fence_seq = 0;
+    // end_layer records one event per batch (each record on the consumer stream costs the GPU about
+    // 4 us, so one per slot stalled it ~45 us per layer) and every GPU-lane slot of the batch points
+    // at it. A ring entry recorded again later marks a later point of the same stream, so a wait or
+    // query on a slot's fence can only become later (more conservative), never earlier.
+    static constexpr size_t kFenceRing = 16;
+    std::vector<cudaEvent_t> fence_ring;
     std::vector<Item> items;
     std::vector<int> pending;   // primary items not usable yet
     StoreStats st;
@@ -239,10 +245,7 @@ struct ExpertStore::Impl {
         if (d2h_stream) (void)cudaStreamSynchronize(d2h_stream);
         for (auto& c : cls) {
             for (auto& v : c.vram) {
-                if (v.fence) {
-                    if (v.fence_set) (void)cudaEventSynchronize(v.fence);
-                    (void)cudaEventDestroy(v.fence);
-                }
+                if (v.fence && v.fence_set) (void)cudaEventSynchronize(v.fence);
                 if (v.copy_done) (void)cudaEventDestroy(v.copy_done);
                 if (v.demote_done) (void)cudaEventDestroy(v.demote_done);
             }
@@ -250,6 +253,7 @@ struct ExpertStore::Impl {
             if (c.vram_arena) (void)cudaFree(c.vram_arena);
             for (auto* a : c.ram_arenas) (void)cudaFreeHost(a);
         }
+        for (cudaEvent_t e : fence_ring) (void)cudaEventDestroy(e);
         if (copy_stream) (void)cudaStreamDestroy(copy_stream);
         if (d2h_stream) (void)cudaStreamDestroy(d2h_stream);
     }
@@ -326,6 +330,8 @@ struct ExpertStore::Impl {
 
         cuda_check(cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking), "cudaStreamCreate");
         cuda_check(cudaStreamCreateWithFlags(&d2h_stream, cudaStreamNonBlocking), "cudaStreamCreate");
+        fence_ring.assign(kFenceRing, nullptr);
+        for (auto& e : fence_ring) cuda_check(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "cudaEventCreate");
 
         for (auto& c : cls) {
             c.ram.resize(c.n_ram);
@@ -350,7 +356,6 @@ struct ExpertStore::Impl {
                 VramSlot& v = c.vram[s];
                 v.dev = c.vram_arena + s * c.vram_slot_bytes;
                 cuda_check(cudaEventCreateWithFlags(&v.copy_done, cudaEventDisableTiming), "cudaEventCreate");
-                cuda_check(cudaEventCreateWithFlags(&v.fence, cudaEventDisableTiming), "cudaEventCreate");
                 cuda_check(cudaEventCreateWithFlags(&v.demote_done, cudaEventDisableTiming), "cudaEventCreate");
             }
             c.vram_idx.configure(c.n_vram, cfg.vram_protected_percent);
@@ -935,12 +940,17 @@ struct ExpertStore::Impl {
         if (!active) throw std::logic_error("expert store: end_layer without an active batch");
         if (!pending.empty()) throw std::logic_error("expert store: end_layer before every expert was usable");
         ++fence_seq;
+        cudaEvent_t fence = nullptr;
         for (auto& it : items) {
             if (it.primary >= 0) continue;
             SlotClass& c = cls[(size_t)it.cls];
             if (!it.ref.cpu) {
                 VramSlot& v = c.vram[(size_t)it.ref.vram_slot];
-                cuda_check(cudaEventRecord(v.fence, stream), "cudaEventRecord (fence)");
+                if (!fence) {
+                    fence = fence_ring[(size_t)(fence_seq % kFenceRing)];
+                    cuda_check(cudaEventRecord(fence, stream), "cudaEventRecord (fence)");
+                }
+                v.fence = fence;
                 v.fence_set = true;
                 v.fence_seq = fence_seq;
             }

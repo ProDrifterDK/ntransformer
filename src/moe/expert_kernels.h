@@ -99,4 +99,12 @@ void expert_gate_up(const ExpertKernels& k, const ExpertGroup* groups, int n_gro
 void expert_down(const ExpertKernels& k, const ExpertGroup* groups, int n_groups, int max_nc,
                  const ExpertActs& h, int n_slots, float* yd, ExpertDims dims, cudaStream_t stream);
 
+// The same down stage of a q8_1 pair on gate_up's f32 output h ([n_slots][ff]): each CTA quantizes its
+// groups' columns with quant::quantize_q8_1's arithmetic into LDS, so the result equals
+// quant::quantize_q8_1 + expert_down bitwise without the separate quantize launch. Supported for q8_1
+// pairs with ff / 32 <= 32 (expert_down_f32h_supported); the caller keeps the two-launch path otherwise.
+bool expert_down_f32h_supported(const ExpertKernels& k, ExpertDims dims);
+void expert_down_f32h(const ExpertKernels& k, const ExpertGroup* groups, int n_groups, int max_nc, const float* h,
+                      int n_slots, float* yd, ExpertDims dims, cudaStream_t stream);
+
 } // namespace nt::moe
