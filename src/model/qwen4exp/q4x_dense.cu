@@ -51,6 +51,94 @@ __global__ void __launch_bounds__(kThreads) k_bf16_gemv(const uint16_t* __restri
     if (lane == 0) y[row] = acc;
 }
 
+// The same row values as k_bf16_gemv, bit for bit, at DRAM bandwidth. k_bf16_gemv's value is fixed
+// by its order: lane l sums w[c] * x[c] (one fma per term) for c = l, l + 32, ... in increasing c,
+// then the xor butterfly. That chain is serial, but the old kernel issued one 2-byte load per step
+// (the 8 x 10240 inject GEMV ran 80 us in one CTA). Here all 256 threads stage a chunk of RB rows
+// and of x into LDS with 16-byte loads, prefetching the next chunk into registers while warp w < RB
+// runs row w's 32 lane chains over the chunk from LDS. Chunks start at multiples of KC (a multiple
+// of 32), so every lane sees its columns in the same increasing order. RB = 1 (one row per CTA) for
+// few rows, RB = 8 for many. Needs W and x 16-byte aligned and cols % 8 == 0 (callers check).
+constexpr int kBf16StageElems = 4096;   // bf16 elements of W staged per chunk (8 KiB)
+
+template<int RB>
+__global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged(const uint16_t* __restrict__ W,
+                                                              const float* __restrict__ x,
+                                                              float* __restrict__ y, int rows, int cols) {
+    constexpr int KC = kBf16StageElems / RB;   // columns per chunk
+    constexpr int WP = RB * KC / 8;            // 16-byte W pieces per chunk
+    constexpr int XP = KC / 4;                 // 16-byte x pieces per chunk
+    constexpr int NW = (WP + kThreads - 1) / kThreads;
+    constexpr int NX = (XP + kThreads - 1) / kThreads;
+    static_assert(KC % 32 == 0 && KC % 8 == 0, "chunks must keep the lane order");
+    __shared__ __align__(16) uint16_t sw[RB * KC];
+    __shared__ __align__(16) float sx[KC];
+
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int r0 = blockIdx.x * RB;
+    const int nr = min(RB, rows - r0);
+    uint4 pw[NW] = {};
+    float4 px[NX] = {};
+    auto fetch = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 8), j = idx % (KC / 8);
+            if (idx < WP && r < nr && j * 8 < kn)
+                pw[i] = *reinterpret_cast<const uint4*>(W + (size_t)(r0 + r) * cols + k0 + j * 8);
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads;
+            if (idx < XP && idx * 4 < kn) px[i] = *reinterpret_cast<const float4*>(x + k0 + idx * 4);
+        }
+    };
+    auto store = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 8), j = idx % (KC / 8);
+            if (idx < WP && r < nr && j * 8 < kn) *reinterpret_cast<uint4*>(&sw[r * KC + j * 8]) = pw[i];
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads;
+            if (idx < XP && idx * 4 < kn) *reinterpret_cast<float4*>(&sx[idx * 4]) = px[i];
+        }
+    };
+
+    float acc = 0.0f;
+    fetch(0);
+    for (int k0 = 0; k0 < cols; k0 += KC) {
+        store(k0);
+        __syncthreads();
+        if (k0 + KC < cols) fetch(k0 + KC);
+        if (warp < nr) {
+            const int kn = min(KC, cols - k0);
+            const uint16_t* w = sw + warp * KC;
+#pragma unroll 8
+            for (int c = lane; c < kn; c += 32) acc = __fmaf_rn(__uint_as_float((uint32_t)w[c] << 16), sx[c], acc);
+        }
+        __syncthreads();
+    }
+    if (warp >= nr) return;   // whole warps
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) y[r0 + warp] = acc;
+}
+
+void launch_bf16_gemv(const uint16_t* W, const float* x, float* y, int rows, int cols, cudaStream_t s) {
+    const bool vec = cols % 8 == 0 && (reinterpret_cast<uintptr_t>(W) & 15) == 0 &&
+                     (reinterpret_cast<uintptr_t>(x) & 15) == 0;
+    if (!vec) {
+        k_bf16_gemv<<<blocks_for(rows, kWarps), kThreads, 0, s>>>(W, x, y, rows, cols);
+    } else if (rows >= 2048) {
+        k_bf16_gemv_staged<8><<<blocks_for(rows, 8), kThreads, 0, s>>>(W, x, y, rows, cols);
+    } else {
+        k_bf16_gemv_staged<1><<<(unsigned)rows, kThreads, 0, s>>>(W, x, y, rows, cols);
+    }
+}
+
 // Parity path: f32 activations (already the oracle's quantized values) times the format's
 // ggml-exact dequantized weights.
 template<class F>
@@ -245,8 +333,7 @@ void launch_dense_gemv_prepared(const DenseW& W, const float* x, const void* xq,
         return;
     }
     if (W.type == GGMLType::BF16) {
-        k_bf16_gemv<<<blocks_for(rows, kWarps), kThreads, 0, stream>>>(static_cast<const uint16_t*>(W.w),
-                                                                       parity(act) ? xf : x, y, rows, cols);
+        launch_bf16_gemv(static_cast<const uint16_t*>(W.w), parity(act) ? xf : x, y, rows, cols, stream);
         return;
     }
     if (!parity(act)) {

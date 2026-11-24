@@ -199,6 +199,7 @@ set(MOE_TEST_SOURCES
     tests/test_moe_profile.cpp
     tests/test_moe_planner.cpp
     tests/test_blas_gemm.cu
+    tests/test_q4x_dense.cu
 )
 set(Q4X_TEST_SOURCES
     tests/test_q4x_gdn.cu
