@@ -117,7 +117,6 @@ struct Plan {
     bool ple_in_ram = false;
     int mtp_depth = 0;                 // 0 = off
     int prefill_chunk = 0;             // Q4X_PREFILL_CHUNK: the largest chunk; 0 = kPrefillChunkMax
-    uint64_t ring_bytes = 0;           // unused: the prefill's next-layer stream is sized by Q4X_PREFILL_RING_MB
     int n_reasons = 0;
     char reasons[kMaxReasons][kReasonLen] = {};
 };

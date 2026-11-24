@@ -277,7 +277,6 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
         p.prefetch = ov.prefetch >= 0 ? ov.prefetch != 0 : true;
     }
     p.prefill_chunk = ov.prefill_chunk > 0 ? ov.prefill_chunk : 0;
-    p.ring_bytes = 0;
     return p;
 }
 
