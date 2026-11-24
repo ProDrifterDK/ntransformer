@@ -138,7 +138,15 @@ struct PrefillState {
     int32_t *eids = nullptr, *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr, *rows_d = nullptr,
             *pos_d = nullptr;
     uint8_t *ple_rows_d = nullptr, *tok_d = nullptr;
-    __half *m2h = nullptr, *xe = nullptr, *hh = nullptr, *ewh = nullptr;
+    __half *m2h = nullptr, *xe = nullptr, *hh = nullptr;
+    // Expert weight ring: kRing FP16 slots of gate|up|down. Expert i is dequantized on dq (the copy of
+    // its VRAM slot is waited for there) into slot i % kRing while the GEMMs of expert i - 1 run on the
+    // compute stream; deq[j] orders slot j's GEMMs after its dequant, freed[j] the next dequant after them.
+    static constexpr int kRing = 3;
+    __half* ewr[kRing] = {};
+    cudaStream_t dq = nullptr;
+    cudaEvent_t deq[kRing] = {}, freed[kRing] = {};
+    unsigned ring_i = 0;
     // pinned
     int32_t *h_eids = nullptr, *h_pos4 = nullptr, *h_rows = nullptr, *h_pos = nullptr;
     float* h_emb = nullptr;
@@ -151,6 +159,11 @@ struct PrefillState {
     PrefillState& operator=(const PrefillState&) = delete;
     ~PrefillState() {
         if (ids_ready) (void)cudaEventDestroy(ids_ready);
+        for (int j = 0; j < kRing; ++j) {
+            if (deq[j]) (void)cudaEventDestroy(deq[j]);
+            if (freed[j]) (void)cudaEventDestroy(freed[j]);
+        }
+        if (dq) (void)cudaStreamDestroy(dq);
     }
 };
 
@@ -263,7 +276,13 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     P->m2h = I.template dalloc<__half>(C * H, false);
     P->xe = I.template dalloc<__half>(C * nu * H, false);
     P->hh = I.template dalloc<__half>(C * ff, false);
-    P->ewh = I.template dalloc<__half>((size_t)3 * ff * H, false);
+    for (int j = 0; j < PrefillState::kRing; ++j) {
+        P->ewr[j] = I.template dalloc<__half>((size_t)3 * ff * H, false);
+        prefill_detail::ck(cudaEventCreateWithFlags(&P->deq[j], cudaEventDisableTiming), "cudaEventCreate");
+        prefill_detail::ck(cudaEventCreateWithFlags(&P->freed[j], cudaEventDisableTiming), "cudaEventCreate");
+        prefill_detail::ck(cudaEventRecord(P->freed[j], I.s), "cudaEventRecord");
+    }
+    prefill_detail::ck(cudaStreamCreateWithFlags(&P->dq, cudaStreamNonBlocking), "cudaStreamCreate");
     // FP16 scratch for the largest dense weight and the widest activation rows.
     const size_t wmax = std::max({(size_t)(lr + hc) * HD, (size_t)HD * lr, (size_t)kGdnConvDim * H,
                                   (size_t)kGdnValueDim * H, (size_t)2 * nq * H, (size_t)nq * H, (size_t)ffs * H,
@@ -511,18 +530,27 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         const size_t mat_n = (size_t)ff * H, gu_n = 2 * mat_n;
         // gate and up back to back in the slot (the usual layout): one dequant for both
         const bool gu_joint = st.part_offset(l, 1) == st.part_offset(l, 0) + st.part_len(l, 0);
+        // The compute stream's end_layer fence covers the ring's reads of the VRAM slots: every GEMM on
+        // it waited for its slot's dequant (deq[j]) first (I1).
         auto compute = [&](int e, const moe::ExpertRef& r) {
+            const int j = (int)(P.ring_i++ % PrefillState::kRing);
+            __half* ew = P.ewr[j];
+            ck(cudaStreamWaitEvent(P.dq, P.freed[j], 0), "cudaStreamWaitEvent");
+            if (r.ready) ck(cudaStreamWaitEvent(P.dq, r.ready, 0), "cudaStreamWaitEvent");
             if (gu_joint) {
-                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)gu_n, P.ewh, s);
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)gu_n, ew, P.dq);
             } else {
-                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)mat_n, P.ewh, s);
-                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 1), (int64_t)mat_n, P.ewh + mat_n, s);
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 0), (int64_t)mat_n, ew, P.dq);
+                launch_prefill_dequant_f16(w.gu_type, r.dev + st.part_offset(l, 1), (int64_t)mat_n, ew + mat_n, P.dq);
             }
-            launch_prefill_dequant_f16(w.down_type, r.dev + st.part_offset(l, 2), (int64_t)mat_n, P.ewh + gu_n, s);
+            launch_prefill_dequant_f16(w.down_type, r.dev + st.part_offset(l, 2), (int64_t)mat_n, ew + gu_n, P.dq);
+            ck(cudaEventRecord(P.deq[j], P.dq), "cudaEventRecord");
+            ck(cudaStreamWaitEvent(s, P.deq[j], 0), "cudaStreamWaitEvent");
             const int n_e = cnt[e];
-            P.gemm->f16(P.ewh, P.xe + (size_t)off[e] * H, P.gu, 2 * ff, H, n_e);
+            P.gemm->f16(ew, P.xe + (size_t)off[e] * H, P.gu, 2 * ff, H, n_e);
             launch_prefill_swiglu_f16(P.gu, n_e, ff, P.hh, s);
-            P.gemm->f16(P.ewh + gu_n, P.hh, P.ye + (size_t)off[e] * H, H, ff, n_e);
+            P.gemm->f16(ew + gu_n, P.hh, P.ye + (size_t)off[e] * H, H, ff, n_e);
+            ck(cudaEventRecord(P.freed[j], s), "cudaEventRecord");
         };
         for (size_t b0 = 0; b0 < order.size(); b0 += (size_t)B) {
             const int nb = (int)std::min<size_t>((size_t)B, order.size() - b0);
@@ -544,7 +572,6 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             for (int k = 0; k < nb; ++k) {
                 const moe::ExpertRef& r = st.ref(k);
                 if (!r.uploaded) continue;
-                if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
                 compute(batch_ids[k], r);
                 done[k] = 1;
             }
@@ -555,7 +582,6 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 if (k < 0) break;
                 if (done[k]) continue;
                 const moe::ExpertRef& r = st.ref(k);
-                if (r.ready) ck(cudaStreamWaitEvent(s, r.ready, 0), "cudaStreamWaitEvent");
                 compute(batch_ids[k], r);
                 done[k] = 1;
             }
