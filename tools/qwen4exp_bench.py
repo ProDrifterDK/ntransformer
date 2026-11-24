@@ -12,6 +12,7 @@ usage: qwen4exp_bench.py --runs <dir> --out <json> [--prompt-len 76] [--skip 32]
 import argparse
 import glob
 import json
+import math
 import os
 import re
 import statistics
@@ -169,15 +170,250 @@ def med(vals):
     return statistics.median(vals) if vals else None
 
 
+GATE_DOC = """--gate <sessions.jsonl> (Q11, DESIGN-v2b section 10): the interleaved sessions of gate.sh. Ours from
+<dumps>/<name>.json (--bench JSON), Strata from <strata-runs>/q11-<name>.jsonl (serve_driver) and its .engine.log
+("decode waited X ms", one line per request in request order). Cycle 0 is the discarded warm-up cycle. A cycle is
+flagged when a session's SSD rate while waiting (file MB / wait ms) falls below 60 % of the probe (ours: the
+engine's reader at expert-sized reads, --probe-gbps per file) or, for Strata, when its storage read rate over the
+request (the OS MB of its "file tier I/O" line / request wall time; it prints no wait here) falls below 60 % of its
+own median for the arm and prompt (a deviation: its demand reads never reach the probe). Flagged cycles are kept."""
+
+STRATA_RUNS = '/home/prodrifterdk/.hermes/workspaces/strata-data/runs'
+
+
+def geo(vals):
+    vals = [v for v in vals if v]
+    return math.exp(sum(math.log(v) for v in vals) / len(vals)) if vals else None
+
+
+def stat(vals):
+    vals = [v for v in vals if isinstance(v, (int, float))]
+    if not vals:
+        return None
+    return {'median': round(statistics.median(vals), 3), 'min': round(min(vals), 3), 'max': round(max(vals), 3),
+            'n': len(vals)}
+
+
+def strata_session(name, runs_dir):
+    """Measured requests of one Strata session: prompt -> row."""
+    p = f'{runs_dir}/q11-{name}.jsonl'
+    if not os.path.exists(p):
+        return None
+    reqs, summ = [], {}
+    for line in open(p):
+        r = json.loads(line)
+        if r.get('kind') == 'req':
+            reqs.append(r)
+        elif r.get('kind') == 'summary':
+            summ = r
+    elog = read(p[:-6] + '.engine.log')
+    waits = [float(m) for m in re.findall(r'decode waited ([0-9.]+) ms', elog)]
+    osread = [float(m) for m in re.findall(r'file tier I/O this request: the OS read ([0-9.]+) MB', elog)]
+    out = {'_summary': {'vram_used_peak_gb': (summ.get('vram_used_peak') or 0) / 1e9,
+                        'rss_peak_gib': (summ.get('mem_peak') or {}).get('VmHWM', 0) / 2 ** 30,
+                        'shmem_peak_gib': (summ.get('mem_peak') or {}).get('RssShmem', 0) / 2 ** 30,
+                        'rc': summ.get('rc'), 'waits_found': len(waits), 'requests': len(reqs)}}
+    for i, r in enumerate(reqs):
+        if r.get('phase') != 'measure' or not r.get('done'):
+            continue
+        d = r['done']
+        w = waits[i] if len(waits) == len(reqs) else None
+        osmb = osread[i] if len(osread) == len(reqs) else None
+        out[r['prompt']] = {
+            'decode_tok_s': d['generated'] / d['decode_ms'] * 1e3, 'prompt_tok_s': d['prompt'] / d['prompt_ms'] * 1e3,
+            'prompt_s': d['prompt_ms'] / 1e3, 'ids': r.get('ids'),
+            'mtp_acceptance': d['drafts_accepted'] / d['drafts_offered'] if d.get('drafts_offered') else None,
+            'vram_hit': d['hits'] / d['lookups'] if d.get('lookups') else None,
+            'file_mb_per_token': d.get('file_mb', 0) / max(1, d['generated']),
+            'ssd_wait_ms_per_token': w / d['generated'] if w is not None else None,
+            'ssd_gbps_waiting': d.get('file_mb', 0) / w if w else None,
+            # Strata 0.1.65 prints no wait on this box's runs: the OS's storage reads over the request's wall time
+            'os_read_gbps_wall': osmb / (d['prompt_ms'] + d['decode_ms']) if osmb is not None else None}
+    return out
+
+
+def ours_session(name, dumps):
+    p = f'{dumps}/{name}.json'
+    if not os.path.exists(p):
+        return None
+    j = json.load(open(p))
+    out = {'_summary': {k: j.get(k) for k in ('split', 'regime', 'vram_tier_slots', 'ram_tier_slots', 'engine_vram_gb',
+                                              'device_used_peak_gb', 'pinned_gib', 'pool_workers', 'approximate',
+                                              'mtp_depth', 'repeatable')}}
+    plen = {q['name']: len(q['ids']) for q in json.load(open(j['prompts_file']))}
+    for r in j['runs']:
+        if r['warmup']:
+            continue
+        wait_s = r['ssd_wait_ms'] * r['decode_steps'] / 1e3
+        out[r['prompt']] = {
+            'decode_tok_s': r['decode_tok_s'], 'prompt_s': r['prompt_s'], 'ids': r['gen_ids'],
+            'prompt_tok_s': plen[r['prompt']] / r['prompt_s'] if r['prompt_s'] > 0 else None,
+            'gen_hash': r['gen_hash'], 'logits_hash': r.get('logits_hash'), 'work_ms': r['work_ms'],
+            'ssd_wait_ms_per_token': r['ssd_wait_ms'], 'file_mb_per_token': r['file_mb_per_token'],
+            'vram_hit': r['vram_hit'], 'pool_gbps': r['pool_gbps'], 'lanes_per_token': r['lanes_per_token'],
+            'mtp_acceptance': r.get('mtp_acceptance'), 'nonfinite_last': r['nonfinite_last'],
+            'ssd_gbps_waiting': (r['file_mb_per_token'] / r['ssd_wait_ms']) if wait_s > 0.2 else None}
+    return out
+
+
+def first_div(a, b):
+    if a is None or b is None:
+        return None
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            return i
+    return -1 if len(a) == len(b) else min(len(a), len(b))
+
+
+def gate(a):
+    sess = [json.loads(l) for l in open(a.gate) if l.strip()]
+    probe = dict(kv.split('=') for kv in a.probe_gbps.split(','))
+    file_of = lambda arm: 'q8' if arm in ('sc', 'oc', 'od') or arm.startswith('oc-') else 'iq2'
+    data = {}   # arm -> cycle -> session dict
+    for s in sess:
+        arm = s['arm']
+        d = strata_session(s['name'], a.strata_runs) if arm.startswith('s') else ours_session(s['name'], a.dumps)
+        if d is None or s['rc'] != 0:
+            data.setdefault('_failed', []).append(s['name'])
+            continue
+        d['_box'] = {'pre': s['pre'], 'post': s['post'],
+                     'nvme2_read_gb': (s['post']['nvme2_sectors_read'] - s['pre']['nvme2_sectors_read']) * 512 / 1e9}
+        data.setdefault(arm, {})[s['cycle']] = d
+    # SSD slowdown flags
+    flags = {}
+    for arm, cyc in data.items():
+        if arm.startswith('_'):
+            continue
+        prompts = {p for c in cyc.values() for p in c if not p.startswith('_')}
+        for p in prompts:
+            key = 'ssd_gbps_waiting' if arm.startswith('o') else 'os_read_gbps_wall'
+            rates = {c: v[p][key] for c, v in cyc.items() if p in v and v[p].get(key)}
+            if not rates:
+                continue
+            ref = float(probe[file_of(arm)]) if arm.startswith('o') else statistics.median(rates.values())
+            for c, r in rates.items():
+                if r < 0.6 * ref:
+                    flags.setdefault(c, []).append(f'{arm} {p}: {r:.2f} GB/s < 0.6 x {ref:.2f}')
+    measured = sorted({c for v in data.values() if isinstance(v, dict) for c in v if c >= 1})
+
+    def per(arm, p, key):
+        return [data[arm][c][p][key] for c in measured if arm in data and c in data[arm] and p in data[arm][c]
+                and data[arm][c][p].get(key) is not None]
+
+    arms = {}
+    for arm, cyc in data.items():
+        if arm.startswith('_'):
+            continue
+        prompts = sorted({p for c in cyc.values() for p in c if not p.startswith('_')})
+        row = {'cycles': sorted(c for c in cyc if c >= 1), 'prompts': {}}
+        for p in prompts:
+            row['prompts'][p] = {k: stat(per(arm, p, k)) for k in
+                                 ('decode_tok_s', 'prompt_s', 'prompt_tok_s', 'work_ms', 'ssd_wait_ms_per_token',
+                                  'file_mb_per_token', 'vram_hit', 'pool_gbps', 'mtp_acceptance', 'ssd_gbps_waiting',
+                                  'os_read_gbps_wall')
+                                 if per(arm, p, k)}
+            row['prompts'][p]['distinct_outputs'] = len({tuple(x) for x in per(arm, p, 'ids')})
+            if arm.startswith('o'):
+                row['prompts'][p]['distinct_logits'] = len(set(per(arm, p, 'logits_hash')))
+        sm = [cyc[c]['_summary'] for c in row['cycles']]
+        for k in ('vram_used_peak_gb', 'device_used_peak_gb', 'pinned_gib', 'rss_peak_gib', 'shmem_peak_gib',
+                  'vram_tier_slots'):
+            v = [x.get(k) for x in sm if isinstance(x.get(k), (int, float))]
+            if v:
+                row[k + '_max'] = round(max(v), 3)
+        row['box_pre_vram_used_gb'] = stat([cyc[c]['_box']['pre']['vram_used'] / 1e9 for c in row['cycles']])
+        row['nvme2_read_gb_per_session'] = stat([cyc[c]['_box']['nvme2_read_gb'] for c in row['cycles']])
+        row['nvme2_temp_c_max'] = max([(cyc[c]['_box']['post'].get('nvme2_temp_mc') or 0) / 1e3 for c in row['cycles']]
+                                      or [None])
+        row['session_summary_first'] = sm[0] if sm else None
+        arms[arm] = row
+
+    def med_of(arm, p, k='decode_tok_s'):
+        s = arms.get(arm, {}).get('prompts', {}).get(p, {}).get(k)
+        return s['median'] if s else None
+
+    def ratio_rows(ours_arm, strata_arm, prompts, k='decode_tok_s', inv=False):
+        rows = {}
+        for p in prompts:
+            o, s = med_of(ours_arm, p, k), med_of(strata_arm, p, k)
+            rows[p] = {'ours': o, 'strata': s, 'ratio': round((s / o) if inv else (o / s), 3) if o and s else None}
+        return rows
+
+    P3 = ['S1', 'S2', 'P512']
+    g = {}
+    r = ratio_rows('ob', 'sb', P3)
+    g['decode_iq2xs_nomtp'] = {'ours': 'ob', 'strata': 'sb (b)', 'rows': r, 'gate1': '>= 1.0x each',
+                               'gate1_pass': all(x['ratio'] and x['ratio'] >= 1.0 for x in r.values()),
+                               'gate2_geomean': geo([x['ratio'] for x in r.values()])}
+    for arm, lab in (('op', 'planner choice'), ('oa', 'forced depth 3')):
+        src = arm if arm in arms else None
+        if arm == 'op' and a.op_equals_ob:
+            src = 'ob'
+        if src is None:
+            continue
+        r = ratio_rows(src, 'sa', P3)
+        g['decode_iq2xs_mtp_' + ('planner' if arm == 'op' else 'depth3')] = {
+            'ours': f'{arm} ({lab}; numbers from {src})', 'strata': 'sa (a)', 'rows': r, 'gate1': '>= 1.0x each',
+            'gate1_pass': all(x['ratio'] and x['ratio'] >= 1.0 for x in r.values()),
+            'gate2_geomean': geo([x['ratio'] for x in r.values()])}
+    r = ratio_rows('oc', 'sc', ['P1chat76'] + P3)
+    g['decode_q8_0'] = {'ours': 'oc', 'strata': 'sc (c)', 'rows': r, 'gate1': '>= 1.2x each',
+                        'gate1_pass': all(x['ratio'] and x['ratio'] >= 1.2 for x in r.values()),
+                        'gate2': '>= 1.5x', 'gate2_min': min([x['ratio'] for x in r.values() if x['ratio']] or [0])}
+    r = {'vs_b': ratio_rows('ob', 'sb', ['P512'], 'prompt_tok_s')['P512'],
+         'vs_a': ratio_rows('oa', 'sa', ['P512'], 'prompt_tok_s')['P512']}
+    g['prefill_iq2xs_p512'] = {'metric': 'P512 prompt tok/s, ours / strata (ob vs b, oa vs a)',
+                               'rows': r, 'gate1': '>= 1.0x', 'gate2': '>= 1.3x',
+                               'gate1_pass': all(x['ratio'] and x['ratio'] >= 1.0 for x in r.values())}
+    r = ratio_rows('oc', 'sc', ['P1chat76'], 'prompt_s')['P1chat76']
+    g['prefill_q8_0_p1'] = {'metric': 'P1 76-token prompt time, ours / strata', 'row': r, 'gate1': '<= 1.0x',
+                            'gate2': '<= 0.8x', 'gate1_pass': bool(r['ratio'] and r['ratio'] <= 1.0)}
+    det = {}
+    for arm in ('ob', 'oa', 'oc', 'od'):
+        if arm in arms:
+            det[arm] = {p: {'n': v.get('decode_tok_s', {}).get('n'), 'distinct_outputs': v['distinct_outputs'],
+                            'distinct_logits': v.get('distinct_logits')} for p, v in arms[arm]['prompts'].items()}
+    g['determinism'] = {'arms': det, 'gate1': '6 of 6 sessions identical ids and logits per prompt',
+                        'gate1_pass': bool(det) and all(x['n'] and x['n'] >= 6 and x['distinct_outputs'] == 1 and
+                                                        x['distinct_logits'] == 1 for d in det.values()
+                                                        for x in d.values())}
+    md = {}
+    for p in P3:
+        md[p] = [first_div(data['oa'][c][p]['ids'], data['ob'][c][p]['ids']) for c in measured
+                 if 'oa' in data and 'ob' in data and c in data['oa'] and c in data['ob'] and p in data['oa'][c]]
+    g['mtp_default_first_divergence'] = {'note': '-1 = identical 128 ids; per measured cycle, oa vs ob', 'rows': md}
+    out = {'format': 'qwen4exp-gate-v1', 'measured_cycles': measured, 'flagged_cycles': flags,
+           'failed_sessions': data.get('_failed', []), 'gates': g, 'arms': arms}
+    if a.extra:
+        out.update(json.load(open(a.extra)))
+    with open(a.out, 'w') as f:
+        json.dump(out, f, indent=1)
+    for k, v in g.items():
+        print(k, json.dumps({kk: vv for kk, vv in v.items() if kk != 'arms'})[:600])
+    print('flagged', flags)
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--runs', required=True)
+    ap = argparse.ArgumentParser(epilog=GATE_DOC)
+    ap.add_argument('--runs')
     ap.add_argument('--out', required=True)
+    ap.add_argument('--gate', help='gate.sh sessions.jsonl (see below)')
+    ap.add_argument('--dumps', default='/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/q11')
+    ap.add_argument('--strata-runs', default=STRATA_RUNS)
+    ap.add_argument('--probe-gbps', default='iq2=2.59,q8=5.29',
+                    help="ours' SSD reference per file: the engine reader at 6 readers (box-a2 README, SSD sweep)")
+    ap.add_argument('--op-equals-ob', action='store_true',
+                    help="the planner's MTP choice is off and its session was bitwise the plain one")
+    ap.add_argument('--extra', help='JSON object merged into the gate output (exactness, KL, notes)')
     ap.add_argument('--prompt-len', type=int, default=76)
     ap.add_argument('--skip', type=int, default=32, help='decode steps excluded from the steady tail')
     ap.add_argument('--meta', help='JSON object merged into the output under "meta"')
     ap.add_argument('tags', nargs='*', default=['*'])
     a = ap.parse_args()
+    if a.gate:
+        return gate(a)
+    if not a.runs:
+        ap.error('--runs or --gate is required')
     tags = set()
     for g in a.tags:
         for p in glob.glob(os.path.join(a.runs, g + '.err')):

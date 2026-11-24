@@ -170,6 +170,17 @@ uint64_t fnv1a(const std::vector<int>& ids) {
     return h;
 }
 
+// FNV-1a over the bytes of the request's last logits row (Q11: byte-identical logits across sessions).
+uint64_t fnv1a_logits(const std::vector<float>& v) {
+    uint64_t h = 1469598103934665603ull;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(v.data());
+    for (size_t i = 0; i < v.size() * sizeof(float); ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 // Greedy decode through verify windows (Engine::window / commit): Q7b's forced-draft hook
 // (Q4X_VERIFY_TEST) and Q7c's MTP draft loop. Starts at gen[n] = eng.argmax() after the prompt (or a
 // step) and generates n_gen tokens in all, stopping after EOS unless ignore_eos. Window rows are
@@ -269,6 +280,7 @@ struct BenchRun {
     std::vector<int> gen;
     EngineStats dec;   // decode-phase counters
     size_t nonfinite = 0;
+    uint64_t logits_hash = 0;   // fnv1a_logits of the last logits row
     WindowDecode wd;   // MTP runs: windows and drafts
 };
 
@@ -291,6 +303,7 @@ BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, s
         if (r.wd.last_step) eng.logits(logits.data());   // the last fed-back position
         else eng.window_logits(0, logits.data());
         r.nonfinite = count_nonfinite(logits);
+        r.logits_hash = fnv1a_logits(logits);
         return r;
     }
     for (int n = 0; n < n_gen; ++n) {
@@ -305,6 +318,7 @@ BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, s
     r.dec = eng.stats();
     eng.logits(logits.data());
     r.nonfinite = count_nonfinite(logits);
+    r.logits_hash = fnv1a_logits(logits);
     return r;
 }
 
@@ -462,11 +476,11 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
         snprintf(b, sizeof b,
                  "\"lanes_per_token\": {\"vram\": %.2f, \"ram_cpu\": %.2f, \"ram_pcie\": %.2f, \"ssd_cpu\": %.2f, "
                  "\"ssd_gpu\": %.2f}, \"pool_gbps\": %.2f, \"file_mb_per_token\": %.2f, \"h2d_mb_per_token\": %.2f, "
-                 "\"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, \"nonfinite_last\": %zu, \"gen_hash\": \"%016llx\", ",
+                 "\"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, \"nonfinite_last\": %zu, \"gen_hash\": \"%016llx\", \"logits_hash\": \"%016llx\", ",
                  d.lane_vram / nt, d.lane_ram_cpu / nt, d.lane_ram_pcie / nt, d.lane_ssd_cpu / nt, d.lane_ssd_gpu / nt,
                  d.cpu_lane_seconds > 0 ? d.cpu_lane_bytes / 1e9 / d.cpu_lane_seconds : 0.0, d.read_bytes / 1e6 / nt,
                  d.h2d_bytes / 1e6 / nt, d.device_used_peak / 1e9, d.pinned_bytes / 1073741824.0, r.nonfinite,
-                 (unsigned long long)fnv1a(r.gen));
+                 (unsigned long long)fnv1a(r.gen), (unsigned long long)r.logits_hash);
         j += b;
         if (r.wd.windows) {
             snprintf(b, sizeof b,
