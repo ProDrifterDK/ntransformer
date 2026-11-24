@@ -164,23 +164,18 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
 
     // ggml_argsort_top_k (descending): n_used rounds of an argmax over the entries not taken yet.
     // `better` is a strict total order on the non-NaN entries (larger p, then lower index) and never
-    // prefers a NaN, so each round's winner is unique whatever the reduction tree: one warp holding
-    // every entry in registers (lane l: entries l + 32 j) gives the rounds of the block-wide version
-    // without its 2 n_used barriers.
+    // prefers a NaN, so each round's winner is unique whatever the reduction tree: one warp scanning
+    // every entry from LDS (lane l: entries l + 32 j) gives the rounds of the block-wide version
+    // without its 2 n_used barriers. (A register copy float v[32] of the entries ran 50 us.)
     if (warp != 0) return;   // no barrier below
-    constexpr int kPerLane = kRouterMaxExperts / 32;
-    float v[kPerLane];
-#pragma unroll
-    for (int j = 0; j < kPerLane; ++j) v[j] = lane + 32 * j < n ? s_p[lane + 32 * j] : 0.0f;
     uint32_t taken = 0;
     int sel_i = -1;      // lane k < n_used: round k's winner
     float sel_w = 0.0f;
     for (int k = 0; k < p.n_used; ++k) {
         Cand c{-INFINITY, kNoIndex};
-#pragma unroll
-        for (int j = 0; j < kPerLane; ++j) {
-            const int e = lane + 32 * j;
-            if (e < n && !((taken >> j) & 1u) && better(v[j], e, c)) { c.v = v[j]; c.i = e; }
+        for (int j = 0, e = lane; e < n; ++j, e += 32) {
+            const float pe = s_p[e];
+            if (!((taken >> j) & 1u) && better(pe, e, c)) { c.v = pe; c.i = e; }
         }
         c = warp_best(c);
         if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
@@ -201,19 +196,14 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
             if (scaled) w = gemv::mul_rn(w, p.w_scale);
             ids[k] = s_seli[k];
             weights[k] = w;
-            if (mail.host) mail.host[kRouterMailIds + k] = s_seli[k];
         }
-    }
-    if (mail.host) {
-        // Only this wave writes host memory (the ids above from lane 0, x here), so one system-scope
-        // release fence (one per wave executing it, each a cache writeback) orders all of it before
-        // the sequence store.
-        if (mail.x)
-            for (int i = lane; i < mail.nx; i += 32) mail.host_x[i] = mail.x[i];
-        __threadfence_system();
-        if (lane == 0) {
-            const int32_t seq = atomicAdd(mail.counter, 1) + 1;
-            *reinterpret_cast<volatile int32_t*>(mail.host) = seq;
+        if (mail.host) {
+            // Each word carries this launch's tag next to its id, so the host accepts a word only
+            // once it holds this launch's value and needs no ordering between the stores (no
+            // system-scope fence).
+            const uint32_t tag = (uint32_t)(atomicAdd(mail.counter, 1) + 1) & kRouterMailTagMask;
+            volatile int32_t* h = mail.host;
+            for (int k = 0; k < p.n_used; ++k) h[k] = (int32_t)(tag << kRouterMailIdBits | (uint32_t)(s_seli[k] + 1));
         }
     }
 }
@@ -479,7 +469,6 @@ void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids
     RouterMailbox m;
     if (mail && mail->host) {
         require(mail->counter != nullptr, "router: mailbox needs its device counter");
-        require(!mail->x || (mail->host_x && mail->nx > 0), "router: mailbox x needs host_x and nx");
         m = *mail;
     }
     k_router_topk<<<1, kThreads, 0, stream>>>(logits, p, ids, weights, probs, m);

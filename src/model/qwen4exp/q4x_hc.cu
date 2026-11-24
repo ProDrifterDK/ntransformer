@@ -52,17 +52,9 @@ __global__ void k_hc_rmsnorm(const float* __restrict__ X, const float* __restric
     for (int i = threadIdx.x; i < n_embd; i += kThreads) xn[base + i] = X[base + i] * scale * g[i];
 }
 
-// The block output of HcCombineIn at i: k_weighted_sum's chain (q4x_moe.cu) or b, then
-// k_shared_gate_add's term, each written with the same rounding helpers.
-__device__ __forceinline__ float combine_block_out(const HcCombineIn& in, float sig, int i, int n_embd) {
-    float v;
-    if (in.moe_yd) {
-        v = gemv::mul_rn(in.moe_w[0], in.moe_yd[i]);
-        for (int k = 1; k < in.n_used; ++k)
-            v = gemv::add_rn(v, gemv::mul_rn(in.moe_w[k], in.moe_yd[(size_t)k * n_embd + i]));
-    } else {
-        v = in.b[i];
-    }
+// The block output of HcCombineIn at i: b, plus k_shared_gate_add's term with its rounding helpers.
+__device__ __forceinline__ float combine_block_out(const HcCombineIn& in, float sig, int i) {
+    float v = in.b[i];
     if (in.sh) v = gemv::add_rn(v, gemv::mul_rn(in.sh[i], sig));
     return v;
 }
@@ -80,7 +72,7 @@ __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, cons
     if (in.sh) sig = shared_gate_sigmoid(in.sh_gate);
     float ss = 0.0f;
     for (int i = threadIdx.x; i < n_embd; i += kThreads) {
-        const float bi = combine_block_out(in, sig, i, n_embd);
+        const float bi = combine_block_out(in, sig, i);
         float sum = bi * pv;
         sum += X[base + i];
         X[base + i] = sum;
@@ -238,9 +230,8 @@ bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n
 bool launch_hc_combine_mix(float* X, const HcCombineIn& in, const HcMixWeights& w, const HcDims& d,
                            const HcMixScratch& scratch, float* mixed, float* inject_out, cudaStream_t stream,
                            const ActQ8Ctx* act) {
-    if (!hc_mix_ok(X, w, d, 1, scratch, mixed, inject_out, act) || !in.inject || (in.sh && !in.sh_gate)) return false;
-    if (!in.moe_yd == !in.b) return false;   // exactly one block output form
-    if (in.moe_yd && (!in.moe_w || in.n_used < 1 || in.n_used > kMaxExpertUsed)) return false;
+    if (!hc_mix_ok(X, w, d, 1, scratch, mixed, inject_out, act) || !in.b || !in.inject || (in.sh && !in.sh_gate))
+        return false;
     k_hc_combine_rmsnorm<<<d.hc, kThreads, 0, stream>>>(X, in, w.norm, scratch.xn, d.n_embd, d.eps);
     hc_mix_from_xn(w, d, 1, scratch, mixed, inject_out, stream, act);
     return true;

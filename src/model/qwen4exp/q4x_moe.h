@@ -125,18 +125,22 @@ struct RouterParams {
     bool  input_is_probs = false;
 };
 // Optional host mailbox (the decode step's readback without a stream sync): after the outputs,
-// the kernel also writes ids to host[kRouterMailIds ...] and, when x is set, copies x[0, nx) to
-// host_x, then makes every write visible at system scope and stores host[0] = ++(*counter).
-// host / host_x are host-mapped (device-accessible) memory; counter is a device int that only this
-// kernel advances, so the host knows the sequence value of the n-th launch.
-constexpr int kRouterMailIds = 16;   // int32 offset of the ids in host (one 64-byte line for seq)
+// the kernel writes host[k] = tag << kRouterMailIdBits | (ids[k] + 1) for k < n_used, with
+// tag = (++(*counter)) & kRouterMailTagMask, the launch's sequence number. host is host-mapped
+// (device-accessible, coherent) memory; counter is a device int only this kernel advances, so the
+// host knows the n-th launch's tag and takes a word only once it carries it (router_mail_id).
+constexpr int kRouterMailIdBits = 11;   // id + 1 in [0, 1024]: -1 (only NaN left) is 0
+constexpr uint32_t kRouterMailTagMask = (1u << (32 - kRouterMailIdBits)) - 1u;
 struct RouterMailbox {
     int32_t* counter = nullptr;
-    int32_t* host = nullptr;   // [kRouterMailIds + n_used]
-    const float* x = nullptr;
-    float* host_x = nullptr;
-    int nx = 0;
+    int32_t* host = nullptr;   // [n_used]
 };
+// The id of mailbox word w if it carries launch seq's tag, else -2.
+inline int router_mail_id(int32_t w, uint64_t seq) {
+    const uint32_t u = (uint32_t)w;
+    if ((u >> kRouterMailIdBits) != ((uint32_t)seq & kRouterMailTagMask)) return -2;
+    return (int)(u & ((1u << kRouterMailIdBits) - 1u)) - 1;
+}
 void launch_router_topk(const float* logits, const RouterParams& p, int32_t* ids,
                         float* weights, float* probs, cudaStream_t stream,
                         const RouterMailbox* mail = nullptr);

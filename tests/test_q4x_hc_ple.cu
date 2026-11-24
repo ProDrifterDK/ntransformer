@@ -456,14 +456,12 @@ void test_hc() {
             check(cudaMemset(dinject.p, 0xFF, (size_t)hc * 4), "memset inject");
             nt::q4x::HcCombineIn in;
             in.inject = dinj2.f();
-            if (c.moe) {
-                in.moe_w = dew.f();
-                in.moe_yd = dyd.f();
-                in.n_used = kUsed;
+            in.b = dbout.f();
+            if (c.moe) {   // the engine's MoE tail: K6 alone, then the gated add folded in
+                nt::q4x::launch_expert_weighted_sum(dew.f(), dyd.f(), kUsed, n, dmoe.f(), nullptr);
+                in.b = dmoe.f();
                 in.sh = dsh.f();
                 in.sh_gate = dgl.f();
-            } else {
-                in.b = dbout.f();
             }
             EXPECT(nt::q4x::launch_hc_combine_mix(dX.f(), in, *c.w, d, scr, dmixed.f(), c.inj_out ? dinject.f() : nullptr,
                                                   nullptr),
@@ -487,11 +485,9 @@ void test_hc() {
         EXPECT(!nt::q4x::launch_hc_combine_mix(dX.f(), bad, w, d, scr, dmixed.f(), dinject.f(), nullptr),
                "combine_mix with sh but no gate accepted");
         bad.sh = nullptr;
-        bad.moe_yd = dyd.f();   // both block output forms
-        bad.moe_w = dew.f();
-        bad.n_used = kUsed;
+        bad.b = nullptr;   // no block output
         EXPECT(!nt::q4x::launch_hc_combine_mix(dX.f(), bad, w, d, scr, dmixed.f(), dinject.f(), nullptr),
-               "combine_mix with both b and moe_yd accepted");
+               "combine_mix without a block output accepted");
     }
 
     // HC init

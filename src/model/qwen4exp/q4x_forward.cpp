@@ -660,11 +660,10 @@ struct Engine::Impl {
     int32_t* h_pos4 = nullptr;
     int32_t* h_small = nullptr;
     // Router readback without a stream sync (k_router_topk's mailbox, q4x_moe.h): host-mapped
-    // memory the kernel writes the ids (and, with a CPU lane, m2) into before it bumps mail.host[0]
-    // to the launch's sequence number. router_seq counts the router launches the host expects.
-    RouterMailbox mail;                 // device addresses, as the kernel takes them
+    // words the kernel fills with the ids, each tagged with the launch's sequence number.
+    // router_seq counts the router launches the host expects.
+    RouterMailbox mail;                   // device addresses, as the kernel takes them
     volatile int32_t* mail_h = nullptr;   // host address of mail.host
-    const float* mail_xh = nullptr;       // host address of mail.host_x
     uint64_t router_seq = 0;
 
     int n_past = 0;
@@ -1206,7 +1205,7 @@ struct Engine::Impl {
         h_probs.resize(cfg.n_expert);
         {
             int32_t* dev = nullptr;
-            mail_h = halloc_mapped<int32_t>((size_t)kRouterMailIds + kMaxExpertUsed, &dev);
+            mail_h = halloc_mapped<int32_t>(kMaxExpertUsed, &dev);
             mail.host = dev;
             mail.counter = dalloc<int32_t>(1);
         }
@@ -1456,13 +1455,6 @@ struct Engine::Impl {
         cpux = std::make_unique<moe::CpuExperts>(*pool, cfg.hidden, xs.ff);
         h_x = halloc<float>(cfg.hidden);
         h_y = halloc<float>((size_t)n_used * cfg.hidden);
-        {   // the router publishes m2 with the ids, so the CPU lane needs no copy of its own
-            float* dev = nullptr;
-            mail_xh = halloc_mapped<float>(cfg.hidden, &dev);
-            mail.x = m2;
-            mail.host_x = dev;
-            mail.nx = cfg.hidden;
-        }
         if (opt.verbose) {
             std::string sh;
             for (int p = 0; p < platform::kExpertPairs; ++p) {
@@ -1757,23 +1749,31 @@ struct Engine::Impl {
         launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
     }
 
-    // Waits for router launch number router_seq to publish its mailbox: spins on the host-mapped
-    // sequence word, and after 5 ms falls back to a stream sync (all earlier work done), after which
-    // the word must hold the value or the launch count and the host count disagree.
-    void wait_router_mail() {
-        const int32_t want = (int32_t)(uint32_t)router_seq;
+    // Reads router launch router_seq's ids from the mailbox into h_ids: spins until every word
+    // carries the launch's tag, and after 5 ms falls back to a stream sync (all earlier work done),
+    // after which every word must carry it or the launch count and the host count disagree.
+    void read_router_mail() {
         const auto t0 = Clock::now();
-        for (int i = 0; __atomic_load_n(mail_h, __ATOMIC_ACQUIRE) != want; ++i) {
+        for (int i = 0;; ++i) {
+            int k = 0;
+            for (; k < n_used; ++k) {
+                const int id = router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq);
+                if (id == -2) break;
+                h_ids[k] = id;
+            }
+            if (k == n_used) return;
 #if defined(__x86_64__) || defined(__i386__)
             __builtin_ia32_pause();
 #endif
             if ((i & 1023) == 1023 && secs_since(t0) > 5e-3) {
                 ck(cudaStreamSynchronize(s), "router sync (mailbox fallback)");
-                const int32_t got = __atomic_load_n(mail_h, __ATOMIC_ACQUIRE);
-                if (got != want)
-                    throw std::runtime_error("qwen4exp: router mailbox holds launch " + std::to_string(got) +
-                                             ", expected " + std::to_string(want));
-                break;
+                for (k = 0; k < n_used; ++k) {
+                    h_ids[k] = router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq);
+                    if (h_ids[k] == -2)
+                        throw std::runtime_error("qwen4exp: router mailbox word " + std::to_string(k) +
+                                                 " out of step with the host's launch count");
+                }
+                return;
             }
         }
     }
@@ -1784,10 +1784,10 @@ struct Engine::Impl {
         const int H = cfg.hidden;
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
         ++router_seq;   // this layer's router launch (direct or inside a replayed segment)
-        // Readback: the router's mailbox (ids, and m2 when the engine has a CPU lane) without a
-        // stream sync, so the shared expert queued behind the router keeps the GPU busy meanwhile.
-        // Dumps and the trace also need the weights / probs: they copy and sync as before.
-        const bool slow = trace || dumping || (lanes && !mail_xh);
+        // Readback: the router's mailbox (ids) without a stream sync, so the shared expert queued
+        // behind the router keeps the GPU busy meanwhile. The CPU lane (m2 on the host), dumps and
+        // the trace (weights / probs) copy and sync as before.
+        const bool slow = trace || dumping || lanes;
         if (slow) {
             ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
             if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
@@ -1800,12 +1800,11 @@ struct Engine::Impl {
         const auto t_io = Clock::now();
         if (slow) {
             ck(cudaStreamSynchronize(s), "router sync");
-            if (__atomic_load_n(mail_h, __ATOMIC_ACQUIRE) != (int32_t)(uint32_t)router_seq)
-                throw std::runtime_error("qwen4exp: router mailbox out of step with the host's launch count");
+            for (int k = 0; k < n_used; ++k)   // the mailbox must agree with the copy
+                if (router_mail_id(__atomic_load_n(mail_h + k, __ATOMIC_ACQUIRE), router_seq) != h_ids[k])
+                    throw std::runtime_error("qwen4exp: router mailbox disagrees with the ids copy");
         } else {
-            wait_router_mail();
-            for (int k = 0; k < n_used; ++k) h_ids[k] = mail_h[kRouterMailIds + k];
-            if (lanes) std::memcpy(h_x, mail_xh, (size_t)H * sizeof(float));
+            read_router_mail();
         }
         const auto t_route = Clock::now();
         router_sync_s += secs_since(t_io);
@@ -2046,7 +2045,7 @@ struct Engine::Impl {
         }
         expert_wait_s += secs_since(t_wait);
         st.io_wait_seconds += secs_since(t_io);
-        // The ordered sum (K6) runs in moe_tail: alone, or folded into the next mixer's K9.
+        // The ordered sum (K6) runs at the start of moe_tail (no per-step host values: captured).
         host_gap_s += secs_since(t_done);
         streamer->end_layer(s);
 
@@ -2067,16 +2066,15 @@ struct Engine::Impl {
     // After the ordered sum: the shared expert's gated add and the layer's dumps, then the
     // residual combine. No per-step host values: the start of the next dense segment.
     // next_mix (optional, not when dumping): the hc_mix that follows the combine (the next layer's
-    // attention mixer or the head's); then the ordered sum, the gated add and the combine are folded
-    // into its K9 (launch_hc_combine_mix, the same bits) and the mixer's outputs land in mix_out /
-    // inj_out. moe and ffn_out are then not stored.
+    // attention mixer or the head's); then the gated add and the combine are folded into its K9
+    // (launch_hc_combine_mix, the same bits) and the mixer's outputs land in mix_out / inj_out;
+    // ffn_out is then not stored. The ordered sum (K6) runs here, in the dense segment.
     void moe_tail(int l, const HcMixWeights* next_mix = nullptr, float* mix_out = nullptr, float* inj_out = nullptr) {
         const int H = cfg.hidden;
+        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
         if (next_mix && !dumping) {
             HcCombineIn in;
-            in.moe_w = ew;
-            in.moe_yd = yd;
-            in.n_used = n_used;
+            in.b = moe;
             in.sh = sh;
             in.sh_gate = gl;
             in.inject = inj2;
@@ -2084,7 +2082,6 @@ struct Engine::Impl {
                 "launch_hc_combine_mix (ffn)");
             return;
         }
-        launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {

@@ -59,16 +59,13 @@ bool launch_hc_mix(const float* X, const HcMixWeights& w, const HcDims& d, int n
                    const HcMixScratch& scratch, float* mixed, float* inject_out,
                    cudaStream_t stream, const ActQ8Ctx* act = nullptr);
 
-// The block output a combine adds (one token), and the inject weights it uses.
-//   b set:        out[i] = b[i] (a mixer's output)
-//   moe_yd set:   out[i] = sum_k moe_w[k] * moe_yd[k][i] in k order (K6 launch_expert_weighted_sum)
-//   sh set:       out[i] += sh[i] * sigmoid(sh_gate[0]) (launch_shared_gate_add), the MoE section's
-// Each with its launcher's expression, so out[i] has the separate launches' bits; out is not stored.
+// The block output a combine adds (one token), and the inject weights it uses:
+//   out[i] = b[i], plus sh[i] * sigmoid(sh_gate[0]) when sh is set (launch_shared_gate_add's
+//   expression: the MoE section's output from the ordered sum b and the shared expert sh).
+// out[i] has the separate launches' bits and is not stored. (Folding the K6 sum in as well was
+// slower: 4 CTAs re-read the 10 expert rows that K6 spreads over 10.)
 struct HcCombineIn {
     const float* b = nullptr;
-    const float* moe_w = nullptr;
-    const float* moe_yd = nullptr;
-    int n_used = 0;
     const float* sh = nullptr;
     const float* sh_gate = nullptr;
     const float* inject = nullptr;   // [hc]
