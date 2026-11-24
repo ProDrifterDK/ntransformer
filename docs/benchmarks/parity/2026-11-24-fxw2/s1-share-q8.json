@@ -1,0 +1,72 @@
+{
+ "file": "q8",
+ "positions": 8,
+ "oracle_self": {
+  "argmax_equal": 8,
+  "kl_ref_cand_mean": 0.001520180264107033,
+  "kl_ref_cand_max": 0.006438709571729231,
+  "kl_cand_ref_mean": 0.001544647631147957,
+  "kl_cand_ref_max": 0.006339751039707283,
+  "rel_l2_max": 0.07845233766421526,
+  "band_rel_l2_1.25x": 0.09806542208026908
+ },
+ "candidates": {
+  "sh1-a": {
+   "sha256": "58ee7653131595d4",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.001623000504045033,
+    "kl_ref_cand_max": 0.00458355832380639,
+    "kl_cand_ref_mean": 0.001634602743003934,
+    "kl_cand_ref_max": 0.004542225317168411,
+    "rel_l2_max": 0.09591315991409
+   },
+   "cpu_ub512": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0014597526538792781,
+    "kl_ref_cand_max": 0.0037492572407587057,
+    "kl_cand_ref_mean": 0.0014374127843462855,
+    "kl_cand_ref_max": 0.003717279456112206,
+    "rel_l2_max": 0.07422805464391828
+   }
+  },
+  "sh1-b": {
+   "sha256": "58ee7653131595d4",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.001623000504045033,
+    "kl_ref_cand_max": 0.00458355832380639,
+    "kl_cand_ref_mean": 0.001634602743003934,
+    "kl_cand_ref_max": 0.004542225317168411,
+    "rel_l2_max": 0.09591315991409
+   },
+   "cpu_ub512": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0014597526538792781,
+    "kl_ref_cand_max": 0.0037492572407587057,
+    "kl_cand_ref_mean": 0.0014374127843462855,
+    "kl_cand_ref_max": 0.003717279456112206,
+    "rel_l2_max": 0.07422805464391828
+   }
+  },
+  "sh0": {
+   "sha256": "f82cfd5592a99551",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0016393816734467657,
+    "kl_ref_cand_max": 0.004599922036181963,
+    "kl_cand_ref_mean": 0.0016826127339651703,
+    "kl_cand_ref_max": 0.0045882134785439664,
+    "rel_l2_max": 0.08848464207044354
+   },
+   "cpu_ub512": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.001429492717234923,
+    "kl_ref_cand_max": 0.0034616450294764167,
+    "kl_cand_ref_mean": 0.0014142721233181554,
+    "kl_cand_ref_max": 0.0034164448297137177,
+    "rel_l2_max": 0.08755791545063593
+   }
+  }
+ }
+}

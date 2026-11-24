@@ -1,0 +1,91 @@
+{
+ "file": "iq2",
+ "positions": 8,
+ "oracle_self": {
+  "argmax_equal": 7,
+  "kl_ref_cand_mean": 0.002055454283239527,
+  "kl_ref_cand_max": 0.010091129176099792,
+  "kl_cand_ref_mean": 0.0020628016717435583,
+  "kl_cand_ref_max": 0.010192862981860357,
+  "rel_l2_max": 0.05809408504906815,
+  "band_rel_l2_1.25x": 0.07261760631133518
+ },
+ "candidates": {
+  "sh1-a": {
+   "sha256": "e9a68944915f67ad",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0017642861670316245,
+    "kl_ref_cand_max": 0.004672451856469117,
+    "kl_cand_ref_mean": 0.0017972739938803414,
+    "kl_cand_ref_max": 0.004637085066263563,
+    "rel_l2_max": 0.07331588532913794
+   },
+   "cpu_ub512": {
+    "argmax_equal": 7,
+    "kl_ref_cand_mean": 0.0025463188031330337,
+    "kl_ref_cand_max": 0.007821071669731356,
+    "kl_cand_ref_mean": 0.00259624144676047,
+    "kl_cand_ref_max": 0.007920025033719566,
+    "rel_l2_max": 0.06414916581145119
+   }
+  },
+  "sh1-b": {
+   "sha256": "e9a68944915f67ad",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0017642861670316245,
+    "kl_ref_cand_max": 0.004672451856469117,
+    "kl_cand_ref_mean": 0.0017972739938803414,
+    "kl_cand_ref_max": 0.004637085066263563,
+    "rel_l2_max": 0.07331588532913794
+   },
+   "cpu_ub512": {
+    "argmax_equal": 7,
+    "kl_ref_cand_mean": 0.0025463188031330337,
+    "kl_ref_cand_max": 0.007821071669731356,
+    "kl_cand_ref_mean": 0.00259624144676047,
+    "kl_cand_ref_max": 0.007920025033719566,
+    "rel_l2_max": 0.06414916581145119
+   }
+  },
+  "sh0": {
+   "sha256": "39865ce5116dee42",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0019064224802098958,
+    "kl_ref_cand_max": 0.006681124568533513,
+    "kl_cand_ref_mean": 0.0019333497192771541,
+    "kl_cand_ref_max": 0.006727649902616284,
+    "rel_l2_max": 0.06727199890523414
+   },
+   "cpu_ub512": {
+    "argmax_equal": 7,
+    "kl_ref_cand_mean": 0.0021560207882978235,
+    "kl_ref_cand_max": 0.007207825717718122,
+    "kl_cand_ref_mean": 0.0021972443198485362,
+    "kl_cand_ref_max": 0.007276276566959982,
+    "rel_l2_max": 0.06343883531771874
+   }
+  },
+  "sh1-prof": {
+   "sha256": "e9a68944915f67ad",
+   "cpu_ub1": {
+    "argmax_equal": 8,
+    "kl_ref_cand_mean": 0.0017642861670316245,
+    "kl_ref_cand_max": 0.004672451856469117,
+    "kl_cand_ref_mean": 0.0017972739938803414,
+    "kl_cand_ref_max": 0.004637085066263563,
+    "rel_l2_max": 0.07331588532913794
+   },
+   "cpu_ub512": {
+    "argmax_equal": 7,
+    "kl_ref_cand_mean": 0.0025463188031330337,
+    "kl_ref_cand_max": 0.007821071669731356,
+    "kl_cand_ref_mean": 0.00259624144676047,
+    "kl_cand_ref_max": 0.007920025033719566,
+    "rel_l2_max": 0.06414916581145119
+   }
+  }
+ }
+}

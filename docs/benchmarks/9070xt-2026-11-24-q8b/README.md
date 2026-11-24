@@ -42,7 +42,9 @@ which makes share 1 **1.46x** (cycle a 1.69x, cycle b 1.23x).
 Share 1: SSD wait per chunk 1.0-1.4 s -> 0.01 s (the CPU experts stay in the RAM arena and no GPU upload evicts the
 VRAM set), router sync 1.7 s -> 0.35 s (the GPU no longer runs 47 % of the experts' dequants). Decode right after
 the prompt (4 tokens, small sample) was 33.8 tok/s against 26.5 / 23.3. Against Strata's P512 prefill (137.6 no-MTP
-config, 159.8 MTP config): 1.48x / 1.28x on this loaded box.
+config, 159.8 MTP config), from the two-cycle median of 192 tok/s: 1.40x / 1.20x on this loaded box (cycle a alone,
+203.9 tok/s, would give 1.48x / 1.28x). These are Box A numbers (Ryzen 5 8600G); Box A2's are in
+`docs/benchmarks/parity/2026-11-24-fxw2/`, and Q11's idle-box runs are the gate.
 
 ### Q8_0 P1chat76 (prompt seconds)
 

@@ -1,0 +1,6 @@
+s1: first divergence 12 (oracle margin 3.1523), prompt argmax equal True, rerun identical True -> REJECT
+s2: first divergence none, prompt argmax equal True, rerun identical True -> ACCEPT
+s3: first divergence none, prompt argmax equal False, rerun identical True -> ACCEPT
+s4: first divergence none, prompt argmax equal True, rerun identical True -> ACCEPT
+s5: first divergence 2 (oracle margin 0.2130), prompt argmax equal True, rerun identical True -> ACCEPT
+all accepted: False

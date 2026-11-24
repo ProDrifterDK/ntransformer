@@ -127,7 +127,7 @@ so each tensor checks one op); "free-running" means no forcing (`--free`).
 | `l_last`, logits, forced inputs | `l_last` rel-L2 <= 1e-2 (layer 0) to 5e-2 (layer 47), cos >= 0.999; logits argmax equal, rel-L2 <= 5e-2 | `l_last` rel-L2 <= 1e-3, cos >= 0.999; logits argmax equal, rel-L2 <= 5e-3 |
 | `l_last`, logits, free-running | diagnostic | `l_last-47` and logits rel-L2 <= 1.25x the oracle's own `-ub 512` vs `-ub 1` drift (S1: 8.080e-2 / 6.058e-2; `--self-drift` takes it from a compare report of two oracle runs) |
 | QSA top-512 pool set (positions >= 2051, from `indexer_score`) | reported | forced inputs: a differing set only where every pool that switched sides scores (in the oracle) within 1e-5 x max\|ref\| of the oracle's 512th-513th boundary; free-running: reported |
-| S-set tokens (`tools/qwen4exp_parity.py`) | — | prompt argmax equal at every position; a first divergence only at a step whose oracle margin is below the oracle's self-disagreement floor (0.685 since P1: the largest margin at which two oracle runs disagreed on the S set, S1 llama.cpp CPU vs Vulkan at token 4; `-ub 512` vs `-ub 1` alone gives 0.610; `self_disagreement_floor` in `docs/benchmarks/parity/2026-11-22/report.json`) |
+| S-set tokens (`tools/qwen4exp_parity.py`) | — | prompt argmax flips and a first generated divergence only where the oracle's top-2 margin is within the file's floor: the largest margin at which the oracle disagrees with itself on S1-S5 (`-ub 512` against `-ub 1` and against Vulkan). Q8_0: 0.6850844 (P1, S1 CPU vs Vulkan at token 4; re-derived by fxw2, see "Per-file floors") |
 
 - Free-running, the per-op rows (elementwise, GEMV, GDN) do not apply: their inputs already
   differ. They are reported; non-finite values fail in every mode.
@@ -153,7 +153,7 @@ it. The Q8_0 profile is the table above, unchanged.
 | Router top-10, forced | 100 % | 100 % (unchanged) |
 | Router top-10, free-running | misses only where p10 - p11 < 1e-3 | at most 3 (token, layer) misses outside the 1e-3 escape and a set match >= 293/384, the oracle's own counts (their gaps 1.199e-3, 1.320e-3 and 1.602e-3) |
 | `l_last-47` / logits, free-running | <= 1.25x 8.080e-2 / 6.058e-2 | <= 1.25x 5.134e-2 / 4.406e-2 (the oracle's own drift on this file) |
-| S-set tokens | prompt argmax equal; first divergence only below the floor 0.685 | prompt argmax flips and the first divergence only where the oracle's top-2 margin is at most 0.14778, the largest margin at which the two oracle runs disagree on S1 (prompt position 0; their first generated divergence is at step 6, margin 0.04572) |
+| S-set tokens (re-derived by fxw2, below) | prompt argmax flips and the first divergence only where the oracle's top-2 margin is at most 0.6850844 | the same rule at 0.2769775 |
 | `l_last`, logits, forced | `l_last` <= 1e-3, logits argmax equal and <= 5e-3 | same |
 
 Q2's S1 artifact rescored under this profile (engine commit 95bff22, the Q2 build that produced
@@ -165,6 +165,70 @@ Q5 (parity per quant, all three split modes, both files, and the KL yardstick
 Its README also records how far the single-pair oracle measurements behind the free-running S-set and
 router rows of both profiles fall short of the oracle's own disagreement (IQ2_XS S1 Vulkan: 0.277 > 0.14778;
 Q8_0: the oracle's `-ub 1` run itself flips S3 position 5).
+
+### S-set floors over S1-S5 (fxw2, 2026-11-24)
+
+Both S-set floors are now derived the way P1 derived Q8_0's: over S1-S5 (32 greedy tokens), the llama.cpp
+CPU oracle at its default `-ub 512` (ref) against the same oracle at `-ub 1`, and against the Vulkan oracle.
+The tool is `qwen4exp_parity.py --oracle-self` and `self_floor`. An event is either a first differing
+generated token or a prompt position whose argmax differs. Each event is scored by the ref's top-2 margin
+there, and the floor is the largest such margin. Raw per-event numbers are in
+`docs/benchmarks/parity/2026-11-24-fxw2/floors-{q8,iq2}.json`.
+
+| file | prompt | `-ub 1` vs `-ub 512` | Vulkan vs CPU `-ub 512` |
+|---|---|---|---|
+| Q8_0 | S1 | none | step 4 (0.6850844) |
+| Q8_0 | S2, S4 | none | none |
+| Q8_0 | S3 | step 15 (0.6100902); prompt pos 5 (0.12203) | none |
+| Q8_0 | S5 | step 2 (0.2129955) | step 2 (0.2129955) |
+| IQ2_XS | S1 | step 6 (0.0457182); prompt pos 0 (0.14778) | step 7 (0.2769775); prompt pos 0 (0.14778) |
+| IQ2_XS | S2, S4 | none | none |
+| IQ2_XS | S3 | none | prompt pos 2 (0.04021) |
+| IQ2_XS | S5 | prompt pos 0 (0.091) | prompt pos 0 (0.091) |
+
+- Q8_0 floor 0.6850844, the same value as before. Prompt flips are now allowed within it, because the oracle
+  flips S3 position 5 against itself. Inclusive, as on IQ2_XS.
+- IQ2_XS floor 0.2769775, up from 0.14778. The `-ub 1` pair alone gave 0.14778. Vulkan on S1 adds the larger
+  event.
+- The Q8_0 dumps are P1's (Box A). The IQ2_XS S1 dumps are Q2's and the S1/S4 Vulkan and S4 `-ub 1` dumps are
+  Q5's. S2, S3 and S5 at `-ub 1` and on Vulkan are new, from Box A2, and so is the oracle CPU at `-t 12`. Box A2
+  reproduces Box A's oracle byte for byte: IQ2_XS S2 CPU `604b4c905166ccab`, S4 Vulkan `9a18475280538ca8`, KL
+  prose CPU IQ2_XS `7501d5fa22bbe1e8` and Q8_0 `5c9cf71bb4119285`, Q8_0 Vulkan `b836ae217a0942a1`.
+- The rule is unchanged: one floor for both kinds of event, as `self_floor` computes it. A stricter reading
+  would give prompt flips their own floor, the largest prompt-flip margin (Q8_0 0.12203, IQ2_XS 0.14778). It
+  gives the same verdicts on Q5's artifacts.
+- The free-running router row (IQ2_XS 293/384, 3 outside the escape) still comes from one S1 pair. The Vulkan
+  graph cannot dump mid-graph tensors, so it has no S1-S5 counterpart.
+
+Q5's S-set artifacts (engine 404501c, `Q4X_ACT_Q8=1`, logits unchanged on the HDD) rescored under these
+floors (`docs/benchmarks/parity/2026-11-24-fxw2/rescore-q5/`):
+
+| file | parity-cpu | parity-gpu | mixed-fixed |
+|---|---|---|---|
+| Q8_0 | ACCEPT 5/5 (S3's flip at pos 5, margin 0.12203, is the oracle's own) | ACCEPT 5/5 | REJECT: S1 step 12 at 3.152 (S3's flip at pos 3, 0.004, is within) |
+| IQ2_XS | REJECT: S1 step 9 at 0.340; S4 prompt pos 3 at 0.437 | ACCEPT 5/5 | REJECT: S1 step 3 at 0.288 |
+
+Q5's determinism column holds: every rerun is byte-identical.
+
+### KL like for like: our batched prefill (fxw2, 2026-11-24)
+
+Q5's KL set was re-run through the default path, Q8a/Q8b's batched prefill. Both sides now batch the prompt.
+The reference is llama.cpp CPU and the yardstick llama.cpp Vulkan, both at their defaults (`-ub 512`), with
+Q5's dumps reproduced byte for byte on Box A2. Each cell gives the set mean, KL(ours ‖ cpu) / KL(cpu ‖ ours):
+
+| file | parity-cpu | parity-gpu | mixed-fixed | Vulkan |
+|---|---|---|---|---|
+| Q8_0 | 0.021912 / 0.022929 | same bits | same bits | 0.011606 / 0.011952: ours FAIL |
+| IQ2_XS | 0.008193 / 0.008298 | same bits | same bits | 0.009530 / 0.009869: ours PASS |
+
+- The three split modes give the same prompt bits, because the batched prompt does not read `Q4X_MISS_SPLIT`.
+- On Q8_0, batching does not close the gap. The token path in the same default arithmetic is just as far from
+  the oracle (0.023081). Q5's parity mode (`Q4X_ACT_Q8=1`, token path, Q8_0 activations like llama.cpp CPU's)
+  is 0.012489.
+- The Q8_0 KL distance therefore follows the activation rounding, and the batched prefill has no
+  Q8-activation variant.
+- Details and per-prompt numbers: `docs/benchmarks/parity/2026-11-24-fxw2/README.md`. Set maxima are in the
+  `--kl` summary since fxw2.
 
 ## Reproduce
 
@@ -416,3 +480,70 @@ byte for byte (Q8_0 `Q4X_ACT_Q8=1` S1 `12429824f2e34af5`, IQ2_XS `6016aeec93501e
 hybrid / cpu splits the rejected rows' routing changes the VRAM tier, so the lanes and the bits may differ
 (DESIGN-v2b 5).
 
+
+## Batched prefill: main's rulings (provisional, pending upstream)
+
+These two rulings answer the wave-2 review of Q8b and P3. They are provisional until the upstream author
+confirms them. fxw2 re-measured both on Box A2; the numbers are in `docs/benchmarks/parity/2026-11-24-fxw2/`.
+
+### R1. Q8b's CPU share stays on by default (`Q4X_PREFILL_CPU_SHARE=1`)
+
+Acceptance for the batched prefill's quality:
+- KL to the llama.cpp CPU oracle, mean and max, no worse than the all-GPU batched path (`Q4X_PREFILL_CPU_SHARE=0`);
+- argmax equality;
+- the worst position's rel-L2 is reported next to them.
+
+Re-measured on Box A2, against the oracle CPU at its default `-ub 512` (the KL set's reference). Budgets
+`Q4X_VRAM_GB=6 Q4X_RAM_GB=5 Q4X_DEVICE_MAX_GB=14.45`, gpu split.
+
+| file, sample | share 1: KL(ours ‖ cpu) mean / max | share 0: mean / max | KL(cpu ‖ ours) mean / max, share 1 vs 0 | top-1 agreement, share 1 vs 0 |
+|---|---|---|---|---|
+| Q8_0, KL set (1,989 positions) | 0.021912 / 1.1917 | 0.022516 / 1.1046 | 0.022929 / 2.4106 vs 0.022981 / 1.9292 | 0.9517 vs 0.9502 |
+| IQ2_XS, KL set (1,989 positions) | 0.008193 / 0.7957 | 0.008291 / 0.3688 | 0.008298 / 0.9407 vs 0.008196 / 0.4083 | 0.9678 vs 0.9643 |
+| Q8_0, S1 (8 positions), CPU `-ub 512` | KL(cpu ‖ ours) 1.460e-3 / 3.749e-3 | 1.430e-3 / 3.462e-3 | | argmax 8/8 both |
+| Q8_0, S1, CPU `-ub 1` (Q8b's reference) | 1.623e-3 / 4.584e-3 | 1.639e-3 / 4.600e-3 | | argmax 8/8 both |
+| IQ2_XS, S1, CPU `-ub 512` | 2.546e-3 / 7.821e-3 | 2.156e-3 / 7.208e-3 | | 7/8 both (the oracle's own flip at position 0) |
+| IQ2_XS, S1, CPU `-ub 1` (Q8b's reference) | 1.764e-3 / 4.673e-3 | 1.906e-3 / 6.681e-3 | | argmax 8/8 both |
+
+Worst-position rel-L2 against CPU `-ub 1` on S1 (Q8a's band is 1.25x the oracle's own `-ub 512` vs `-ub 1`):
+- Q8_0: share 1 9.591e-2, share 0 8.849e-2; band 9.807e-2.
+- IQ2_XS: share 1 7.332e-2, share 0 6.727e-2; band 7.262e-2. The share-1 value is the 1 % breach the review found.
+
+Verdict against the acceptance as written: **not met on the max**.
+- The means are a statistical tie. The paired block bootstrap of the KL-set difference, share 1 minus share 0,
+  gives Q8_0 -0.000604 (95 % CI -0.002341 .. +0.000997) and IQ2_XS -0.000098 (95 % CI -0.000928 .. +0.000886).
+  IQ2_XS's reverse-direction mean is 1 % higher with share 1.
+- Share 1 has the higher maximum on both files. On IQ2_XS that is one position: chat position 17, where share 1
+  gives 0.796, share 0 0.318 and Vulkan 0.443. Fewer positions exceed 0.1 with share 1: 14 against 19.
+- On S1, share 1 wins against `-ub 1` and loses against `-ub 512`. Eight positions cannot separate the two
+  paths.
+
+The ruling therefore needs main's confirmation with these numbers: keep share 1 for its speed (IQ2_XS P512
+254-267 tok/s against 134-135, below), or flip the default to 0. The flip is one line in
+`PrefillOptions` (`cpu_share = 0.0`). Both paths are deterministic: share 1's S1 runs repeat byte for byte,
+`58ee7653131595d4` on Q8_0 and `e9a68944915f67ad` on IQ2_XS.
+
+### R2. I6 (chunked equals single-shot, bitwise) holds in `Q4X_PREFILL_EXACT=1`; the default path guarantees determinism
+
+- In the opt-in exact mode, chunked and single-shot prefills give the same bits. On HEAD the IQ2_XS L1
+  prompt (2,333 ids, past the QSA threshold) gives `2c5a707838ad1202` at chunk 8192 (one chunk) and at
+  chunk 64 (37 chunks), with 0 non-finite values. That is P3's value, so Q8c's rope fix did not change
+  these bits.
+- The default batched path guarantees that the same prompt with the same chunk settings gives the same bits.
+  Measured: the two S1 processes per file are byte-identical. On the KL set, the pg, pc and mx runs are
+  three processes per prompt with identical bits, because the batched prompt does not read the miss split.
+  The first 8 rows of Q8b's Box A S1 runs equal ours for both share 1 and share 0, at another VRAM budget.
+- `Q4X_PREFILL=0` remains the token-by-token escape.
+
+Cost of the exact mode on Box A2. Timed `--bench` at Strata's budgets (expert tier <= 9.27 GiB, device <=
+14.45 GB, pinned <= 10 GiB), normal I/O priority, warm-up pass discarded. Two cycles were run, A/B/C then
+C/B/A. Each cell gives cycle a / cycle b, and each value is the median prompt tok/s of 2 measured passes:
+
+| prompt | default (share 1) | `Q4X_PREFILL_CPU_SHARE=0` | `Q4X_PREFILL_EXACT=1` | exact vs default | exact vs share 0 |
+|---|---|---|---|---|---|
+| IQ2_XS P512 | 253.6 / 267.5 | 135.2 / 133.5 | 126.5 / 126.9 | -51 % | -5.7 % |
+| Q8_0 P1chat76 | 10.36 / 10.19 | 9.86 / 9.85 | 9.83 / 9.81 | -4.4 % | -0.4 % |
+
+The exact mode forces share 0. Most of its cost is the lost CPU share; the 32-token GEMM tiles cost 5-6 %
+on IQ2_XS and nothing measurable on Q8_0, which is SSD-bound. The box carried other lanes' jobs between
+runs (load average 7-15); the shared GPU lock keeps engine runs from overlapping.

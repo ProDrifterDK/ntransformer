@@ -29,6 +29,8 @@
 // l + 1's experts that are in neither tier (ascending id, at most Q4X_PREFILL_RING_MB bytes) into the
 // RAM admission part at PREFETCH priority, so the SSD keeps reading while layer l computes. Shorter
 // chunks skip it: a guessed read there is wasted SSD time in front of the next layer's demand reads.
+// Measured on the RX 9070 XT box (docs/benchmarks/parity/2026-11-24-fxw2): IQ2_XS L1 as one 2,333-token
+// chunk, +5.4 % prompt tok/s with the stream (~4,300 experts per pass); chunks of 512 never reach the gate.
 //
 // Exactness. The FP16 GEMM rounds activations and weights to FP16: prefill logits differ from the
 // token-by-token path (measured against the llama.cpp oracle in docs/benchmarks/9070xt-2026-11-24-q8a:

@@ -1,0 +1,14 @@
+warning: no --engine-sha: ntransformer_sha is recorded as null
+s1 cpu-ub1: first divergence 6 (ref margin 0.0457, other 0.0124), prompt argmax flips 1, prompt logits rel-L2 4.406e-02
+s1 cpu-vulkan: first divergence 7 (ref margin 0.2770, other 0.1905), prompt argmax flips 1, prompt logits rel-L2 4.522e-02
+s2 cpu-ub1: first divergence none, prompt argmax flips 0, prompt logits rel-L2 5.592e-02
+s2 cpu-vulkan: first divergence none, prompt argmax flips 0, prompt logits rel-L2 5.511e-02
+s3 cpu-ub1: first divergence none, prompt argmax flips 0, prompt logits rel-L2 4.220e-02
+s3 cpu-vulkan: first divergence none, prompt argmax flips 1, prompt logits rel-L2 4.875e-02
+s4 cpu-ub1: first divergence none, prompt argmax flips 0, prompt logits rel-L2 5.574e-02
+s4 cpu-vulkan: first divergence none, prompt argmax flips 0, prompt logits rel-L2 5.127e-02
+s5 cpu-ub1: first divergence none, prompt argmax flips 1, prompt logits rel-L2 4.750e-02
+s5 cpu-vulkan: first divergence none, prompt argmax flips 1, prompt logits rel-L2 4.640e-02
+s4 vulkan-rerun: first divergence none, prompt argmax flips 0, prompt logits rel-L2 0.000e+00
+s2 cpu-rerun: first divergence none, prompt argmax flips 0, prompt logits rel-L2 0.000e+00
+self-disagreement floor: {'rule': 'largest oracle (ref) top-2 margin at a first generated-token divergence or a prompt argmax flip between two oracle runs of an S-set prompt', 'by_label': {'cpu-ub1': 0.1477795000000004, 'cpu-vulkan': 0.2769774999999992, 'vulkan-rerun': None, 'cpu-rerun': None}, 'value': 0.2769774999999992}
