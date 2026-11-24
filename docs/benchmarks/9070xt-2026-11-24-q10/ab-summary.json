@@ -1,0 +1,593 @@
+{
+ "configs": {
+  "iq2": {
+   "CH": {
+    "P512": {
+     "n": 3,
+     "decode_tok_s": 26.114,
+     "decode_tok_s_all": [
+      32.866,
+      26.114,
+      22.446
+     ],
+     "work_ms": 27.4,
+     "ssd_wait_ms": 10.38,
+     "vram_hit": 0.917,
+     "file_mb_per_token": 14.52
+    },
+    "S1": {
+     "n": 3,
+     "decode_tok_s": 25.587,
+     "decode_tok_s_all": [
+      25.594,
+      18.012,
+      25.587
+     ],
+     "work_ms": 27.22,
+     "ssd_wait_ms": 11.27,
+     "vram_hit": 0.846,
+     "file_mb_per_token": 27.55
+    },
+    "S2": {
+     "n": 3,
+     "decode_tok_s": 14.546,
+     "decode_tok_s_all": [
+      14.546,
+      14.512,
+      17.093
+     ],
+     "work_ms": 33.1,
+     "ssd_wait_ms": 34.56,
+     "vram_hit": 0.773,
+     "file_mb_per_token": 61.89
+    }
+   },
+   "OFF": {
+    "P512": {
+     "n": 6,
+     "decode_tok_s": 23.904,
+     "decode_tok_s_all": [
+      21.177,
+      32.285,
+      23.172,
+      23.03,
+      33.448,
+      24.636
+     ],
+     "work_ms": 28.325,
+     "ssd_wait_ms": 12.625,
+     "vram_hit": 0.917,
+     "file_mb_per_token": 14.52
+    },
+    "S1": {
+     "n": 6,
+     "decode_tok_s": 25.676,
+     "decode_tok_s_all": [
+      25.694,
+      25.658,
+      25.872,
+      18.801,
+      25.824,
+      25.259
+     ],
+     "work_ms": 27.2,
+     "ssd_wait_ms": 11.215,
+     "vram_hit": 0.846,
+     "file_mb_per_token": 27.55
+    },
+    "S2": {
+     "n": 6,
+     "decode_tok_s": 14.964,
+     "decode_tok_s_all": [
+      15.647,
+      15.259,
+      13.076,
+      16.267,
+      13.654,
+      14.669
+     ],
+     "work_ms": 32.92,
+     "ssd_wait_ms": 33.115,
+     "vram_hit": 0.773,
+     "file_mb_per_token": 61.89
+    }
+   },
+   "P1C": {
+    "P512": {
+     "n": 3,
+     "decode_tok_s": 33.626,
+     "decode_tok_s_all": [
+      21.131,
+      33.626,
+      33.65
+     ],
+     "work_ms": 24.77,
+     "ssd_wait_ms": 4.52,
+     "vram_hit": 0.917,
+     "file_mb_per_token": 19.92
+    },
+    "S1": {
+     "n": 3,
+     "decode_tok_s": 26.537,
+     "decode_tok_s_all": [
+      24.684,
+      26.664,
+      26.537
+     ],
+     "work_ms": 28.62,
+     "ssd_wait_ms": 8.58,
+     "vram_hit": 0.846,
+     "file_mb_per_token": 38.12
+    },
+    "S2": {
+     "n": 3,
+     "decode_tok_s": 16.437,
+     "decode_tok_s_all": [
+      14.298,
+      19.519,
+      16.437
+     ],
+     "work_ms": 33.99,
+     "ssd_wait_ms": 26.07,
+     "vram_hit": 0.773,
+     "file_mb_per_token": 83.75
+    }
+   },
+   "P2C": {
+    "P512": {
+     "n": 3,
+     "decode_tok_s": 23.96,
+     "decode_tok_s_all": [
+      23.96,
+      23.478,
+      33.57
+     ],
+     "work_ms": 30.94,
+     "ssd_wait_ms": 4.8,
+     "vram_hit": 0.917,
+     "file_mb_per_token": 19.7
+    },
+    "S1": {
+     "n": 3,
+     "decode_tok_s": 26.394,
+     "decode_tok_s_all": [
+      26.446,
+      26.175,
+      26.394
+     ],
+     "work_ms": 28.42,
+     "ssd_wait_ms": 8.83,
+     "vram_hit": 0.846,
+     "file_mb_per_token": 38.25
+    },
+    "S2": {
+     "n": 3,
+     "decode_tok_s": 18.956,
+     "decode_tok_s_all": [
+      18.956,
+      18.435,
+      19.146
+     ],
+     "work_ms": 31.38,
+     "ssd_wait_ms": 20.81,
+     "vram_hit": 0.773,
+     "file_mb_per_token": 85.03
+    }
+   },
+   "P3C": {
+    "P512": {
+     "n": 3,
+     "decode_tok_s": 33.534,
+     "decode_tok_s_all": [
+      33.561,
+      22.987,
+      33.534
+     ],
+     "work_ms": 24.86,
+     "ssd_wait_ms": 4.66,
+     "vram_hit": 0.917,
+     "file_mb_per_token": 22.12
+    },
+    "S1": {
+     "n": 3,
+     "decode_tok_s": 26.468,
+     "decode_tok_s_all": [
+      24.32,
+      26.468,
+      26.686
+     ],
+     "work_ms": 28.39,
+     "ssd_wait_ms": 8.89,
+     "vram_hit": 0.846,
+     "file_mb_per_token": 39.55
+    },
+    "S2": {
+     "n": 3,
+     "decode_tok_s": 18.986,
+     "decode_tok_s_all": [
+      19.47,
+      18.986,
+      18.477
+     ],
+     "work_ms": 31.42,
+     "ssd_wait_ms": 20.47,
+     "vram_hit": 0.773,
+     "file_mb_per_token": 87.41
+    }
+   }
+  },
+  "q8": {
+   "CH": {
+    "S1": {
+     "n": 2,
+     "decode_tok_s": 2.814,
+     "decode_tok_s_all": [
+      3.015,
+      2.614
+     ],
+     "work_ms": 116.81,
+     "ssd_wait_ms": 239.0,
+     "vram_hit": 0.583,
+     "file_mb_per_token": 621.81
+    },
+    "S2": {
+     "n": 2,
+     "decode_tok_s": 2.457,
+     "decode_tok_s_all": [
+      2.382,
+      2.532
+     ],
+     "work_ms": 94.38,
+     "ssd_wait_ms": 310.72,
+     "vram_hit": 0.188,
+     "file_mb_per_token": 903.47
+    }
+   },
+   "OFF": {
+    "S1": {
+     "n": 4,
+     "decode_tok_s": 3.743,
+     "decode_tok_s_all": [
+      3.746,
+      3.74,
+      3.746,
+      3.201
+     ],
+     "work_ms": 69.23,
+     "ssd_wait_ms": 196.54,
+     "vram_hit": 0.583,
+     "file_mb_per_token": 621.81
+    },
+    "S2": {
+     "n": 4,
+     "decode_tok_s": 2.514,
+     "decode_tok_s_all": [
+      2.385,
+      2.643,
+      2.68,
+      2.312
+     ],
+     "work_ms": 89.955,
+     "ssd_wait_ms": 306.595,
+     "vram_hit": 0.188,
+     "file_mb_per_token": 903.47
+    }
+   },
+   "P2C": {
+    "S1": {
+     "n": 2,
+     "decode_tok_s": 3.066,
+     "decode_tok_s_all": [
+      3.239,
+      2.892
+     ],
+     "work_ms": 96.195,
+     "ssd_wait_ms": 229.755,
+     "vram_hit": 0.583,
+     "file_mb_per_token": 890.55
+    },
+    "S2": {
+     "n": 2,
+     "decode_tok_s": 1.845,
+     "decode_tok_s_all": [
+      1.892,
+      1.798
+     ],
+     "work_ms": 98.025,
+     "ssd_wait_ms": 442.985,
+     "vram_hit": 0.188,
+     "file_mb_per_token": 1519.03
+    }
+   },
+   "P3C": {
+    "S1": {
+     "n": 2,
+     "decode_tok_s": 3.143,
+     "decode_tok_s_all": [
+      3.374,
+      2.912
+     ],
+     "work_ms": 93.965,
+     "ssd_wait_ms": 224.665,
+     "vram_hit": 0.583,
+     "file_mb_per_token": 892.44
+    },
+    "S2": {
+     "n": 2,
+     "decode_tok_s": 1.928,
+     "decode_tok_s_all": [
+      1.884,
+      1.972
+     ],
+     "work_ms": 120.555,
+     "ssd_wait_ms": 396.805,
+     "vram_hit": 0.188,
+     "file_mb_per_token": 1519.03
+    }
+   }
+  }
+ },
+ "speedup_vs_off": {
+  "iq2": {
+   "CH": {
+    "per_prompt": {
+     "P512": 1.0925,
+     "S1": 0.9965,
+     "S2": 0.9721
+    },
+    "geomean": 1.0191,
+    "min": 0.9721
+   },
+   "P1C": {
+    "per_prompt": {
+     "P512": 1.4067,
+     "S1": 1.0335,
+     "S2": 1.0984
+    },
+    "geomean": 1.1688,
+    "min": 1.0335
+   },
+   "P2C": {
+    "per_prompt": {
+     "P512": 1.0023,
+     "S1": 1.028,
+     "S2": 1.2668
+    },
+    "geomean": 1.0929,
+    "min": 1.0023
+   },
+   "P3C": {
+    "per_prompt": {
+     "P512": 1.4029,
+     "S1": 1.0308,
+     "S2": 1.2688
+    },
+    "geomean": 1.2242,
+    "min": 1.0308
+   }
+  },
+  "q8": {
+   "CH": {
+    "per_prompt": {
+     "S1": 0.7518,
+     "S2": 0.9773
+    },
+    "geomean": 0.8572,
+    "min": 0.7518
+   },
+   "P2C": {
+    "per_prompt": {
+     "S1": 0.8191,
+     "S2": 0.7339
+    },
+    "geomean": 0.7753,
+    "min": 0.7339
+   },
+   "P3C": {
+    "per_prompt": {
+     "S1": 0.8397,
+     "S2": 0.7669
+    },
+    "geomean": 0.8025,
+    "min": 0.7669
+   }
+  }
+ },
+ "precision": {
+  "iq2": {
+   "P1C": [
+    {
+     "cycle": "c1",
+     "taken": 2785,
+     "expected": 5969,
+     "precision": 0.696,
+     "precision_outside_vram": 0.387,
+     "ids_outside_vram": 4884,
+     "issued": 978,
+     "skipped": 26872,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 303
+    },
+    {
+     "cycle": "c2",
+     "taken": 2957,
+     "expected": 5969,
+     "precision": 0.697,
+     "precision_outside_vram": 0.387,
+     "ids_outside_vram": 5224,
+     "issued": 1048,
+     "skipped": 28522,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 368
+    },
+    {
+     "cycle": "c3",
+     "taken": 2811,
+     "expected": 5969,
+     "precision": 0.695,
+     "precision_outside_vram": 0.389,
+     "ids_outside_vram": 5055,
+     "issued": 1020,
+     "skipped": 27090,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 349
+    }
+   ],
+   "P2C": [
+    {
+     "cycle": "c1",
+     "taken": 2702,
+     "expected": 5969,
+     "precision": 0.695,
+     "precision_outside_vram": 0.395,
+     "ids_outside_vram": 4926,
+     "issued": 996,
+     "skipped": 26024,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 366
+    },
+    {
+     "cycle": "c2",
+     "taken": 2487,
+     "expected": 5969,
+     "precision": 0.695,
+     "precision_outside_vram": 0.392,
+     "ids_outside_vram": 4601,
+     "issued": 956,
+     "skipped": 23914,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 331
+    },
+    {
+     "cycle": "c3",
+     "taken": 2693,
+     "expected": 5969,
+     "precision": 0.695,
+     "precision_outside_vram": 0.39,
+     "ids_outside_vram": 4933,
+     "issued": 1002,
+     "skipped": 25928,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 374
+    }
+   ],
+   "P3C": [
+    {
+     "cycle": "c4",
+     "taken": 5969,
+     "expected": 5969,
+     "precision": 0.708,
+     "precision_outside_vram": 0.34,
+     "ids_outside_vram": 8148,
+     "issued": 1294,
+     "skipped": 58396,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 473
+    },
+    {
+     "cycle": "c5",
+     "taken": 5969,
+     "expected": 5969,
+     "precision": 0.708,
+     "precision_outside_vram": 0.34,
+     "ids_outside_vram": 8148,
+     "issued": 1294,
+     "skipped": 58396,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 435
+    },
+    {
+     "cycle": "c6",
+     "taken": 5969,
+     "expected": 5969,
+     "precision": 0.708,
+     "precision_outside_vram": 0.34,
+     "ids_outside_vram": 8148,
+     "issued": 1294,
+     "skipped": 58396,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 481
+    }
+   ]
+  },
+  "q8": {
+   "P2C": [
+    {
+     "cycle": "c1",
+     "taken": 2209,
+     "expected": 2209,
+     "precision": 0.552,
+     "precision_outside_vram": 0.514,
+     "ids_outside_vram": 18550,
+     "issued": 8569,
+     "skipped": 13521,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 3590
+    },
+    {
+     "cycle": "c2",
+     "taken": 2209,
+     "expected": 2209,
+     "precision": 0.552,
+     "precision_outside_vram": 0.514,
+     "ids_outside_vram": 18550,
+     "issued": 8570,
+     "skipped": 13520,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 3597
+    }
+   ],
+   "P3C": [
+    {
+     "cycle": "c3",
+     "taken": 2209,
+     "expected": 2209,
+     "precision": 0.552,
+     "precision_outside_vram": 0.514,
+     "ids_outside_vram": 18550,
+     "issued": 8570,
+     "skipped": 13520,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 3622
+    },
+    {
+     "cycle": "c4",
+     "taken": 2209,
+     "expected": 2209,
+     "precision": 0.552,
+     "precision_outside_vram": 0.514,
+     "ids_outside_vram": 18550,
+     "issued": 8570,
+     "skipped": 13520,
+     "dropped": 0,
+     "demand_waits_on_prefetch": 3578
+    }
+   ]
+  }
+ },
+ "checks": {
+  "C2 ab-c1-P1C-iq2.json precision > 3x chance": true,
+  "C2 ab-c1-P2C-iq2.json precision > 3x chance": true,
+  "C2 ab-c1-P2C-q8.json precision > 3x chance": true,
+  "C2 ab-c2-P1C-iq2.json precision > 3x chance": true,
+  "C2 ab-c2-P2C-iq2.json precision > 3x chance": true,
+  "C2 ab-c2-P2C-q8.json precision > 3x chance": true,
+  "C2 ab-c3-P1C-iq2.json precision > 3x chance": true,
+  "C2 ab-c3-P2C-iq2.json precision > 3x chance": true,
+  "C2 ab-c3-P3C-q8.json precision > 3x chance": true,
+  "C2 ab-c4-P3C-iq2.json precision > 3x chance": true,
+  "C2 ab-c4-P3C-q8.json precision > 3x chance": true,
+  "C2 ab-c5-P3C-iq2.json precision > 3x chance": true,
+  "C2 ab-c6-P3C-iq2.json precision > 3x chance": true,
+  "C1 iq2 P512 pass 0 identical ids across configs": true,
+  "C1 iq2 P512 pass 1 identical ids across configs": true,
+  "C1 iq2 S1 pass 0 identical ids across configs": true,
+  "C1 iq2 S1 pass 1 identical ids across configs": true,
+  "C1 iq2 S2 pass 0 identical ids across configs": true,
+  "C1 iq2 S2 pass 1 identical ids across configs": true,
+  "C1 q8 S1 pass 0 identical ids across configs": true,
+  "C1 q8 S1 pass 1 identical ids across configs": true,
+  "C1 q8 S2 pass 0 identical ids across configs": true,
+  "C1 q8 S2 pass 1 identical ids across configs": true
+ }
+}
