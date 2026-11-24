@@ -253,7 +253,7 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     j += "  \"profile\": " + json_str(eo.profile) + ",\n";
     const char* env_keys[] = {"Q4X_VRAM_GB", "Q4X_RAM_GB", "Q4X_DEVICE_MAX_GB", "Q4X_DEVICE_RESERVE_GB", "Q4X_MISS_SPLIT",
                               "Q4X_MISS_SHARE", "Q4X_CPU_WORKERS", "Q4X_READERS", "Q4X_PROFILE", "Q4X_RAM_PROFILE_PCT",
-                              "Q4X_ACT_Q8", "Q4X_PIPELINE"};
+                              "Q4X_ACT_Q8", "Q4X_PIPELINE", "Q4X_SWAP_EVERY", "Q4X_SWAP_MAX", "Q4X_PROFILE_OUT"};
     j += "  \"env\": {";
     bool first = true;
     for (const char* k : env_keys) {
@@ -313,11 +313,16 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
         snprintf(b, sizeof b,
                  "    {\"prompt\": %s, \"pass\": %d, \"warmup\": %s, \"prompt_s\": %.3f, \"decode_s\": %.3f, "
                  "\"decode_steps\": %d, \"decode_tok_s\": %.3f, \"work_ms\": %.2f, \"ssd_wait_ms\": %.2f, "
-                 "\"cpu_lane_ms\": %.2f, \"host_gap_ms\": %.2f, ",
+                 "\"cpu_lane_ms\": %.2f, \"host_gap_ms\": %.2f, \"swap_ms\": %.3f, \"swap_rounds\": %llu, "
+                 "\"swaps\": %llu, \"swap_reads\": %llu, \"vram_hit\": %.4f, ",
                  json_str(r.name).c_str(), r.pass, r.pass == 0 ? "true" : "false", r.prompt_s, r.decode_s,
                  r.decode_steps, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
                  (d.step_seconds - d.ssd_wait_seconds) / nt * 1e3, d.ssd_wait_seconds / nt * 1e3,
-                 d.cpu_lane_seconds / nt * 1e3, d.host_gap_seconds / nt * 1e3);
+                 d.cpu_lane_seconds / nt * 1e3, d.host_gap_seconds / nt * 1e3, d.swap_seconds / nt * 1e3,
+                 (unsigned long long)d.swap_rounds, (unsigned long long)d.swaps, (unsigned long long)d.swap_reads,
+                 d.vram_hits + d.ram_hits + d.nvme_misses
+                     ? (double)d.vram_hits / (double)(d.vram_hits + d.ram_hits + d.nvme_misses)
+                     : 0.0);
         j += b;
         snprintf(b, sizeof b,
                  "\"lanes_per_token\": {\"vram\": %.2f, \"ram_cpu\": %.2f, \"ram_pcie\": %.2f, \"ssd_cpu\": %.2f, "
@@ -348,6 +353,16 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
     size_t bad = 0;
     for (const BenchRun& r : runs) bad += r.nonfinite;
     return bad ? 2 : 0;
+}
+
+// On exit: the learned profile (Q4X_PROFILE_OUT, task Q9). A failed write is reported, not fatal.
+void save_learned_profile(const Engine& eng, const EngineOptions& eo) {
+    if (eo.profile_out.empty()) return;
+    std::string err;
+    if (eng.write_learned_profile(&err))
+        fprintf(stderr, "qwen4exp: learned expert profile written to %s\n", eo.profile_out.c_str());
+    else
+        fprintf(stderr, "qwen4exp: warning: learned expert profile not written: %s\n", err.c_str());
 }
 
 } // namespace
@@ -399,7 +414,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     if (!opt.bench_prompts.empty()) {
         try {
             Engine eng(ld, cfg, inv, eo);
-            return run_bench(eng, tok, opt, eo, model_path);
+            const int rc = run_bench(eng, tok, opt, eo, model_path);
+            save_learned_profile(eng, eo);
+            return rc;
         } catch (const std::exception& e) {
             fprintf(stderr, "qwen4exp: error: %s\n", e.what());
             return 1;
@@ -507,6 +524,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
                 prompt_s, prompt.empty() ? 0.0 : prompt_s / (double)prompt.size(), gen_s, gen_steps,
                 gen_steps ? gen_s / gen_steps : 0.0);
         fprintf(stderr, "qwen4exp: decode phase: %s\n", eng.stats_line().c_str());
+        save_learned_profile(eng, eo);
         return nonfinite ? 2 : 0;
     } catch (const std::exception& e) {
         fprintf(stderr, "qwen4exp: error: %s\n", e.what());

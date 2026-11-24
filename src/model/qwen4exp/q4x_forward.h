@@ -24,7 +24,12 @@
 //                    admission, seeded with the next profile ranks
 //   Q4X_PROFILE      STRP expert profile (Strata's format) loaded into the arena at start; default
 //                    ~/.cache/ntransformer/profiles/<first shard name>.strp when present; none = off
-//   Q4X_SWAP_EVERY, Q4X_SWAP_MAX  adaptive VRAM swaps per committed tokens (default 16, 96; S8b)
+//   Q4X_SWAP_EVERY, Q4X_SWAP_MAX  adaptive VRAM swaps (S8b): every forward step commits its token
+//                    (Q9's cadence), and each multiple of EVERY committed tokens runs one round of
+//                    at most MAX swaps at the step's end (default 16, 96; 0 = off)
+//   Q4X_PROFILE_OUT  where the CLI writes the learned STRP profile on exit (Strata's #477 ranking:
+//                    VRAM experts, then the session's routing counts, then the loaded profile);
+//                    default the Q4X_PROFILE default path above; none = not written
 //   Q4X_READERS      reader threads (default 6)
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
 //                    request per expert matrix); smaller requests raise the NVMe queue depth
@@ -117,6 +122,7 @@ struct EngineOptions {
     double device_max_gb = 14.0;       // Q4X_DEVICE_MAX_GB
     std::string profile;               // Q4X_PROFILE (empty: the default path when present; "none": off)
     int    swap_every = 16, swap_max = 96;   // Q4X_SWAP_EVERY, Q4X_SWAP_MAX
+    std::string profile_out;           // Q4X_PROFILE_OUT (plan_engine: empty -> the default path; "none" -> empty)
     // Placement from plan_engine(); the engine plans itself when plan.ok is false.
     moe::Plan plan;
     platform::HwProbe hw;              // the probe the plan used (H2D, CPU rates, workers)
@@ -167,6 +173,10 @@ struct EngineStats {
     // arena -> PCIe -> GPU, SSD -> CPU pool, SSD -> GPU; and the expert bytes the CPU pool computed.
     uint64_t lane_vram = 0, lane_ram_cpu = 0, lane_ram_pcie = 0, lane_ssd_cpu = 0, lane_ssd_gpu = 0;
     uint64_t cpu_lane_bytes = 0;
+    // Adaptive swaps at the token boundary: host time in commit_tokens (part of step_seconds),
+    // rounds, swaps, and swapped-in experts read from the file (commit blocks on those reads).
+    double   swap_seconds = 0;
+    uint64_t swap_rounds = 0, swaps = 0, swap_reads = 0;
     uint64_t vram_hits = 0, ram_hits = 0, nvme_misses = 0;
     uint64_t read_bytes = 0, h2d_bytes = 0;
     double   reader_busy_seconds = 0;
@@ -212,6 +222,10 @@ public:
     // Restarts the per-phase counters of stats() (tokens, step/wait time, tier accesses,
     // bytes) from now, e.g. at the start of decode; load time and peaks are kept.
     void mark_stats();
+
+    // Writes the learned profile (ExpertStore::learned_profile, prior = the loaded Q4X_PROFILE) to
+    // EngineOptions::profile_out atomically; no-op when it is empty. False with *err on failure.
+    bool write_learned_profile(std::string* err) const;
 
     struct Impl;
 private:

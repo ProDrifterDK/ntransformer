@@ -415,6 +415,7 @@ void EngineOptions::from_env() {
     if (const char* p = std::getenv("Q4X_PROFILE"); p && *p) profile = p;
     swap_every = env_int("Q4X_SWAP_EVERY", swap_every, 0, 1 << 20);
     swap_max = env_int("Q4X_SWAP_MAX", swap_max, 0, 1 << 20);
+    if (const char* p = std::getenv("Q4X_PROFILE_OUT"); p && *p) profile_out = p;
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
@@ -537,9 +538,13 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     }
     plan_reason(&p, opt->profile.empty() ? std::string("no expert profile: the arena fills from reads")
                                          : "expert profile " + opt->profile);
-    std::snprintf(b, sizeof b, "swaps every %d committed tokens, at most %d (S8b; the cadence is Q9's)", opt->swap_every,
-                  opt->swap_max);
+    std::snprintf(b, sizeof b, "swaps every %d committed tokens (one per forward step), at most %d per round",
+                  opt->swap_every, opt->swap_max);
     plan_reason(&p, b);
+    if (opt->profile_out == "none") opt->profile_out.clear();
+    else if (opt->profile_out.empty()) opt->profile_out = default_profile_path(ld);
+    plan_reason(&p, opt->profile_out.empty() ? std::string("learned profile not written (Q4X_PROFILE_OUT=none)")
+                                             : "learned profile written on exit to " + opt->profile_out);
     if (p.prefetch) plan_reason(&p, "next-layer prefetch is planned but not wired yet (Q10)");
     opt->device_reserve_gb = reserve;
     opt->plan = p;
@@ -711,6 +716,9 @@ struct Engine::Impl {
     std::vector<moe::ExpertKernels> xk;     // !ok(): Q8_0 (K4/K5) or parity mode (q4x_dense per slot)
     moe::ExpertGroup* grp_h = nullptr;      // pinned [n_layers][n_used]
     moe::ExpertGroup* grp_d = nullptr;      // device [n_layers][n_used]
+
+    moe::RankedExperts profile_prior;   // the Q4X_PROFILE ranking loaded at start (empty: none)
+    double swap_s = 0;                  // per step: host time in commit_tokens (the swap boundary)
 
     // stats
     EngineStats st;
@@ -1355,6 +1363,7 @@ struct Engine::Impl {
                 if (!moe::read_expert_profile(opt.profile, NL, cfg.n_expert, ranked, slots, err))
                     throw std::runtime_error("qwen4exp: Q4X_PROFILE " + opt.profile + ": " + err);
                 streamer->load_profile(ranked, pl.ram_profile_pct);
+                profile_prior = ranked;   // the learned profile's tie-break (write_learned_profile)
                 const StoreStats ps = streamer->stats();
                 if (opt.verbose)
                     fprintf(stderr,
@@ -1404,7 +1413,7 @@ struct Engine::Impl {
             fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
                               "read_bytes\th2d_bytes\thit_groups\tmiss_groups\tssd_wait_s\tcpu_lane_s\thost_gap_s\t"
                               "cpu_experts\tgpu_misses\tlane_vram\tlane_ram_cpu\tlane_ram_pcie\tlane_ssd_cpu\t"
-                              "lane_ssd_gpu\tdense_issue_s\tgraphs\n");
+                              "lane_ssd_gpu\tdense_issue_s\tgraphs\tswap_s\tswaps\tswap_reads\n");
         }
         n_seg = 2 * cfg.n_layers + 1;
         gexec.assign((size_t)kGraphMaxT * n_seg, nullptr);
@@ -2245,18 +2254,26 @@ struct Engine::Impl {
         seg_end();
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
+        // Window boundary (I7 rule 2, Q9's cadence): this step's token is committed; each multiple
+        // of Q4X_SWAP_EVERY committed tokens runs one swap round here, between two tokens. Its
+        // copies go on the store's copy stream and the next step's consumers wait on them.
+        const auto tc = Clock::now();
+        streamer->commit_tokens(1);
+        swap_s = secs_since(tc);
         const double step_s = secs_since(t0);
         if (step_log) {
             const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
             fprintf(step_log,
-                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d\n",
+                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d"
+                    "\t%.6f\t%llu\t%llu\n",
                     n_past, step_s, router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
                     (unsigned long long)(ss.ram_hits - ss0.ram_hits),
                     (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
                     (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
                     hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses, lane_n[0],
-                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches);
+                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches, swap_s,
+                    (unsigned long long)(ss.swaps - ss0.swaps), (unsigned long long)(ss.swap_reads - ss0.swap_reads));
         }
         // Q4X_MISS_SHARE=auto: Strata's PcieAuto after each decode window (one token); its single
         // share replaces every layer's.
@@ -2280,7 +2297,21 @@ struct Engine::Impl {
         st.lane_ssd_cpu += (uint64_t)lane_n[3];
         st.lane_ssd_gpu += (uint64_t)lane_n[4];
         st.cpu_lane_bytes += (uint64_t)cpu_bytes;
+        st.swap_seconds += swap_s;
         poll_device();
+    }
+
+    bool write_learned_profile(std::string* err) const {
+        if (opt.profile_out.empty()) return true;
+        std::error_code ec;
+        const std::filesystem::path dir = std::filesystem::path(opt.profile_out).parent_path();
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            *err = "cannot create " + dir.string() + ": " + ec.message();
+            return false;
+        }
+        return moe::write_expert_profile(opt.profile_out, cfg.n_layers, cfg.n_expert,
+                                         streamer->learned_profile(profile_prior), *err);
     }
 
     void reset() {
@@ -2331,6 +2362,8 @@ int32_t Engine::argmax() const {
     return I.h_small[0];
 }
 
+bool Engine::write_learned_profile(std::string* err) const { return impl_->write_learned_profile(err); }
+
 void Engine::dump_end_chunk() {
     if (impl_->dumper.on) impl_->dumper.end_chunk();
 }
@@ -2353,6 +2386,9 @@ EngineStats Engine::stats() const {
     e.ram_hits = ss.ram_hits - I.st_base.ram_hits;
     e.nvme_misses = ss.nvme_misses - I.st_base.nvme_misses;
     e.h2d_bytes = ss.h2d_bytes - I.st_base.h2d_bytes;
+    e.swap_rounds = ss.swap_rounds - I.st_base.swap_rounds;
+    e.swaps = ss.swaps - I.st_base.swaps;
+    e.swap_reads = ss.swap_reads - I.st_base.swap_reads;
     e.read_bytes = rs.bytes - I.rd_base.bytes;
     e.reader_busy_seconds = rs.busy_seconds - I.rd_base.busy_seconds;
     e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
@@ -2369,6 +2405,7 @@ void Engine::mark_stats() {
     I.st.cpu_experts = I.st.gpu_misses = 0;
     I.st.lane_vram = I.st.lane_ram_cpu = I.st.lane_ram_pcie = I.st.lane_ssd_cpu = I.st.lane_ssd_gpu = 0;
     I.st.cpu_lane_bytes = 0;
+    I.st.swap_seconds = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
@@ -2398,20 +2435,22 @@ std::string Engine::stats_line() const {
     }
     const double lane_all = (double)(e.lane_vram + e.lane_ram_cpu + e.lane_ram_pcie + e.lane_ssd_cpu + e.lane_ssd_gpu);
     auto lp = [&](uint64_t v) { return lane_all > 0 ? 100.0 * (double)v / lane_all : 0.0; };
-    char lanes[1024];
+    char lanes[1280];
     snprintf(lanes, sizeof(lanes),
              "lanes: split %s (PCIe share %s), work %.1f ms/token, SSD wait %.1f ms/token, routed experts VRAM %.1f%% | "
              "RAM-CPU %.1f%% | RAM-PCIe %.1f%% | SSD-CPU %.1f%% | SSD-GPU %.1f%%, CPU lane %.1f ms/token (%.1f "
              "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token), dense segments issued in "
-             "%.2f ms/token (%.1f graphs/token) | ",
+             "%.2f ms/token (%.1f graphs/token), swaps %llu in %llu rounds (%llu read from the file), swap boundary "
+             "%.2f ms/token | ",
              moe::split_name(impl_->split), shares.c_str(), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
              e.ssd_wait_seconds / nt * 1e3, lp(e.lane_vram), lp(e.lane_ram_cpu), lp(e.lane_ram_pcie), lp(e.lane_ssd_cpu),
              lp(e.lane_ssd_gpu), e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
              e.cpu_lane_seconds > 0 ? (double)e.cpu_lane_bytes / 1e9 / e.cpu_lane_seconds : 0.0,
              (double)e.gpu_misses / nt, e.host_gap_seconds / per_layer * 1e6,
              e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0, e.dense_issue_seconds / nt * 1e3,
-             (double)e.graph_launches / nt);
-    char buf[2304];
+             (double)e.graph_launches / nt, (unsigned long long)e.swaps, (unsigned long long)e.swap_rounds,
+             (unsigned long long)e.swap_reads, e.swap_seconds / nt * 1e3);
+    char buf[2432];
     snprintf(buf, sizeof(buf),
              "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
