@@ -11,15 +11,15 @@
 //       split without a pool, gpu split with one; R0 with pool/readers/prefetch; R1 with readers or
 //       prefetch; malformed values accepted
 //   F6  split share from the wrong expert pair; the three modes give the same share; auto not flagged
-//   F7  MTP head kept where it pushes the plan to R2 (Box A); MTP off in R1 with a head (Box B)
+//   F7  MTP head kept where it pushes the plan to R2 (Box A2); MTP off in R1 with a head (Box B)
 //   F8  a dense / tiny / malformed footprint gets a plan; a file outside src/moe, src/model/qwen4exp,
 //       tests includes moe/planner.h
 //   F9  not pure (same inputs, different plans), allocates, or takes >= 1 ms
 //   F10 S1's probe JSON not accepted, so the plan runs on zeros
 //   F11 GGUF footprint wrong: expert bytes of layer 0 only, dense counts the PLE table or experts
 //   F12 split-mode choice: Q4X_MISS_SPLIT set but the plan picks another mode; unset but the plan keeps
-//       hybrid; the pick is not the shortest predicted critical path; on Box A the pick is not the mode
-//       measured faster (gpu on both files: IQ2_XS fx2 gate, Q8_0 Q4 bench work part); a CPU lane
+//       hybrid; the pick is not the shortest predicted critical path; on Box A2 the pick is not the mode
+//       measured faster (m0's S1 sanity decodes, docs/benchmarks/box-a2-2026-11-24); a CPU lane
 //       predicted free (fixed cost or byte time dropped); R3 not forced to cpu
 //
 // Usage: test_moe_planner                     table tests (CTest)
@@ -80,6 +80,9 @@ constexpr uint64_t kKvStateScratch = 750000000ull;
 constexpr uint64_t kStrataMtpHead = 889000000ull;   // strata-data/mtp/mtp-q2_0.gguf (v2b 2.1)
 
 const fs::path kRepo = fs::absolute(fs::path(__FILE__)).parent_path().parent_path();
+// Box A2 (this box since 2026-11-24: Ryzen 9 9950X, RX 9070 XT on PCIe 5.0 x16, PC801 model drive): the
+// engine's own probe cache. Box A (8600G, PCIe 4.0 x8) is docs/benchmarks/hwprobe-9070xt-2026-11-23.json.
+constexpr const char* kBoxA2Probe = "docs/benchmarks/box-a2-2026-11-24/hwprobe.json";
 
 std::string read_text(const fs::path& path) {
     std::ifstream f(path, std::ios::binary);
@@ -374,10 +377,10 @@ struct Row {
 };
 
 void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
-    const char* pa = "docs/benchmarks/hwprobe-9070xt-2026-11-23.json";
+    const char* pa = kBoxA2Probe;
     const char* pb = "tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json";
-    // Ranges: Strata on Box A placed 6,918 IQ2_XS slots in VRAM and 7,448 experts in 10 GiB; T2.3 and
-    // Strata held 1,532-1,541 Q8_0 slots at 7.5-8 GB (v2b 1.3, 3.3). Box B: v2b 3.3 VRAM ~3,300 Q8_0
+    // Ranges: Strata on Box A (same GPU, ~15.7 GB free as on Box A2) placed 6,918 IQ2_XS slots in VRAM
+    // and 7,448 experts in 10 GiB; T2.3 and Strata held 1,532-1,541 Q8_0 slots at 7.5-8 GB (v2b 1.3, 3.3). Box B: v2b 3.3 VRAM ~3,300 Q8_0
     // and ~11,400 IQ2_XS at ~17 GB; here with the round-2 RAM (23.5 GB free) and the 2.0 GB-free rule.
     const Row rows[] = {
         {"A Q8_0 10 GiB", pa, true, 10.0, false, Regime::ThreeTier, 1500, 1650, 2050, 2060, 0},
@@ -415,25 +418,26 @@ void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
             if (p.pair_present[k]) std::printf(" %s %.2f", platform::expert_pair_name(k), p.share[k]);
         std::printf("\n");
     }
-    // Fixed shares from the probes (F6): Box A artifact (CPU lane rates Q8_0 45.6, IQ2_S 21.3, IQ2_XXS 14.6,
-    // IQ1_M 13.2 GB/s, H2D 14.42) gives 0.15 / 0.35 / 0.50 / 0.55; Box B 0.15 / 0.45 (v2b 3.3).
+    // Fixed shares from the probes (F6), link / (link + 1.85 R) rounded to 0.05: Box A2 artifact (CPU lane
+    // rates Q8_0 62.7, IQ2_S 50.3, IQ2_XXS 54.3, IQ1_M 44.3 GB/s, H2D 28.54) gives 0.20 / 0.25 / 0.20 / 0.25
+    // (Box A, 8600G + PCIe 4.0 x8: 0.15 / 0.35 / 0.50 / 0.55); Box B 0.15 / 0.45 (v2b 3.3).
     const Plan pa8 = plan_moe(fixture_q8_0(), a, Overrides{});
     const Plan pai = plan_moe(fixture_iq2_xs(), a, Overrides{});
     const Plan pbi = plan_moe(fixture_iq2_xs(), b, Overrides{});
-    CHECK(pa8.share[platform::kPairQ8_0] == 0.15, "A Q8_0 share %.2f", pa8.share[0]);
-    CHECK(pai.share[platform::kPairIQ2_S] == 0.35 && pai.share[platform::kPairIQ2_XXS] == 0.50 &&
-              pai.share[platform::kPairIQ1_M] == 0.55 && !pai.pair_present[platform::kPairQ8_0],
+    CHECK(pa8.share[platform::kPairQ8_0] == 0.20, "A Q8_0 share %.2f", pa8.share[0]);
+    CHECK(pai.share[platform::kPairIQ2_S] == 0.25 && pai.share[platform::kPairIQ2_XXS] == 0.20 &&
+              pai.share[platform::kPairIQ1_M] == 0.25 && !pai.pair_present[platform::kPairQ8_0],
           "A IQ2_XS shares %.2f %.2f %.2f", pai.share[1], pai.share[2], pai.share[3]);
     CHECK(pbi.share[platform::kPairIQ2_S] == 0.45 && pbi.pool_workers == 7, "B IQ2_XS share %.2f workers %d",
           pbi.share[1], pbi.pool_workers);
-    CHECK(pai.pool_workers == 5 && pai.repeatable, "A pool %d", pai.pool_workers);
+    CHECK(pai.pool_workers == 15 && pai.repeatable, "A pool %d", pai.pool_workers);
     CHECK(has_reason(plan_moe([] { MoeFootprint f = fixture_iq2_xs(); f.mtp_head = kStrataMtpHead; return f; }(), a,
                               [] { Overrides o; o.ram_gib = 10.0; return o; }()),
                      "MTP off"),
-          "Box A MTP-off reason");
+          "Box A2 MTP-off reason");
 }
 
-// The three split modes and the share modes on Box A IQ2_XS (F5, F6).
+// The three split modes and the share modes on Box A2 IQ2_XS (F5, F6).
 void test_split_modes(const platform::HwProbe& a) {
     const MoeFootprint fp = fixture_iq2_xs();
     Overrides ov;
@@ -441,7 +445,7 @@ void test_split_modes(const platform::HwProbe& a) {
     ov.split.mode = SplitMode::Cpu;
     Plan p = plan_moe(fp, a, ov);
     check_invariants("split cpu", fp, p, ov);
-    CHECK(p.share[platform::kPairIQ2_S] == 0.0 && p.pool_workers == 5 && p.repeatable, "cpu: share %.2f pool %d",
+    CHECK(p.share[platform::kPairIQ2_S] == 0.0 && p.pool_workers == 15 && p.repeatable, "cpu: share %.2f pool %d",
           p.share[1], p.pool_workers);
     ov.split.mode = SplitMode::Gpu;
     p = plan_moe(fp, a, ov);
@@ -452,10 +456,10 @@ void test_split_modes(const platform::HwProbe& a) {
     ov.split.share_mode = ShareMode::Given;
     ov.split.share = 0.6;
     p = plan_moe(fp, a, ov);
-    CHECK(p.share[platform::kPairIQ1_M] == 0.6 && p.pool_workers == 5, "hybrid given: %.2f", p.share[3]);
+    CHECK(p.share[platform::kPairIQ1_M] == 0.6 && p.pool_workers == 15, "hybrid given: %.2f", p.share[3]);
     ov.split.share_mode = ShareMode::Auto;
     p = plan_moe(fp, a, ov);
-    CHECK(p.share[platform::kPairIQ2_S] == 0.35 && !p.repeatable && has_reason(p, "not repeatable"),
+    CHECK(p.share[platform::kPairIQ2_S] == 0.25 && !p.repeatable && has_reason(p, "not repeatable"),
           "hybrid auto: start %.2f repeatable %d", p.share[1], (int) p.repeatable);
     // A pair without a CPU rate goes over PCIe in hybrid fixed, so no pool is started.
     platform::HwProbe z = a;
@@ -617,8 +621,8 @@ void test_pure(const platform::HwProbe& a) {
 
 // S1's probe JSON feeds the planner (F10); the GGUF footprint equals the fixtures (F11).
 void test_inputs(const platform::HwProbe& a, const platform::HwProbe& b) {
-    CHECK(a.h2d > 14.0 && a.h2d < 15.0 && a.workers == 5 && a.vram_free > 15000000000ull && a.avx2,
-          "Box A probe: h2d %.2f workers %d vram %" PRIu64, a.h2d, a.workers, a.vram_free);
+    CHECK(a.h2d > 27.0 && a.h2d < 30.0 && a.workers == 15 && a.vram_free > 15000000000ull && a.avx2 && a.avx512,
+          "Box A2 probe: h2d %.2f workers %d vram %" PRIu64, a.h2d, a.workers, a.vram_free);
     CHECK(b.workers == 7 && !b.avx512 && b.ram_budget == platform::ram_budget_for(b.ram_total, b.ram_available, 0),
           "Box B probe: workers %d ram_budget %" PRIu64, b.workers, b.ram_budget);
     const char* files[2] = {
@@ -689,9 +693,9 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--plan") == 0) return plan_cli(argc, argv);
     clear_env();
     platform::HwProbe a, b;
-    const bool ok_a = load_probe(kRepo / "docs/benchmarks/hwprobe-9070xt-2026-11-23.json", &a);
+    const bool ok_a = load_probe(kRepo / kBoxA2Probe, &a);
     const bool ok_b = load_probe(kRepo / "tests/data/moe_planner/hwprobe-boxb-decisions-2026-11-23.json", &b);
-    CHECK(ok_a && ok_b, "probe JSONs under %s: Box A %d, Box B %d", kRepo.c_str(), (int) ok_a, (int) ok_b);
+    CHECK(ok_a && ok_b, "probe JSONs under %s: Box A2 %d, Box B %d", kRepo.c_str(), (int) ok_a, (int) ok_b);
     if (!ok_a || !ok_b) return 1;
     test_degenerate();
     test_reach();
