@@ -160,6 +160,12 @@ Q2's S1 artifact rescored under this profile (engine commit 95bff22, the Q2 buil
 `s1-iq2-q2-fq1` and `s1-iq2-q2-fr1`, logits sha256 6016aeec...): see "IQ2_XS rescore" in
 `docs/benchmarks/parity/2026-11-23-iq2xs/README.md`.
 
+Q5 (parity per quant, all three split modes, both files, and the KL yardstick
+`tools/qwen4exp_parity.py --kl` on the fixed text set `kl-set.json`): `docs/benchmarks/parity/2026-11-24-q5/`.
+Its README also records how far the single-pair oracle measurements behind the free-running S-set and
+router rows of both profiles fall short of the oracle's own disagreement (IQ2_XS S1 Vulkan: 0.277 > 0.14778;
+Q8_0: the oracle's `-ub 1` run itself flips S3 position 5).
+
 ## Reproduce
 
 ```bash

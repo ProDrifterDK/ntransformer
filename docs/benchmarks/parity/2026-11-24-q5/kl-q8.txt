@@ -1,0 +1,21 @@
+        vulkan    prose: KL(test||ref) 0.009498  KL(ref||test) 0.009627  top1 0.9609  (512 pos)
+            pc    prose: KL(test||ref) 0.012164  KL(ref||test) 0.012478  top1 0.9648  (512 pos)
+            pg    prose: KL(test||ref) 0.012476  KL(ref||test) 0.012883  top1 0.9629  (512 pos)
+            mx    prose: KL(test||ref) 0.012243  KL(ref||test) 0.012632  top1 0.9609  (512 pos)
+        vulkan     code: KL(test||ref) 0.023624  KL(ref||test) 0.024599  top1 0.9336  (512 pos)
+            pc     code: KL(test||ref) 0.022226  KL(ref||test) 0.023357  top1 0.9434  (512 pos)
+            pg     code: KL(test||ref) 0.022278  KL(ref||test) 0.023078  top1 0.9297  (512 pos)
+            mx     code: KL(test||ref) 0.024070  KL(ref||test) 0.024670  top1 0.9434  (512 pos)
+        vulkan     chat: KL(test||ref) 0.009216  KL(ref||test) 0.009509  top1 0.9718  (496 pos)
+            pc     chat: KL(test||ref) 0.017146  KL(ref||test) 0.017586  top1 0.9556  (496 pos)
+            pg     chat: KL(test||ref) 0.010725  KL(ref||test) 0.010968  top1 0.9657  (496 pos)
+            mx     chat: KL(test||ref) 0.014688  KL(ref||test) 0.014017  top1 0.9617  (496 pos)
+        vulkan  spanish: KL(test||ref) 0.003316  KL(ref||test) 0.003268  top1 0.9872  (469 pos)
+            pc  spanish: KL(test||ref) 0.004777  KL(ref||test) 0.004100  top1 0.9893  (469 pos)
+            pg  spanish: KL(test||ref) 0.003681  KL(ref||test) 0.003359  top1 0.9893  (469 pos)
+            mx  spanish: KL(test||ref) 0.003249  KL(ref||test) 0.003272  top1 0.9936  (469 pos)
+        vulkan set: KL(test||ref) 0.011606  KL(ref||test) 0.011952  top1 0.9628  (1989 pos)
+            pc set: KL(test||ref) 0.014255  KL(ref||test) 0.014577  top1 0.9628  (1989 pos)  -> FAIL vs vulkan
+            pg set: KL(test||ref) 0.012489  KL(ref||test) 0.012784  top1 0.9613  (1989 pos)  -> FAIL vs vulkan
+            mx set: KL(test||ref) 0.013776  KL(ref||test) 0.013869  top1 0.9643  (1989 pos)  -> FAIL vs vulkan
+all pass: False

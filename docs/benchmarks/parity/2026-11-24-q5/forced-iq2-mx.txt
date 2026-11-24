@@ -1,0 +1,6 @@
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+profile iq2_xs (Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-*.gguf (ISTA)): forced GEMV rel-L2 <= 5.457e-03 (parity column), free router <= 3 misses outside the escape and set match >= 0.7630, self drift {'l_last-47': 0.05134, 'result_output': 0.04406}
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 384/384 (token, layer) equal (1.0000); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none

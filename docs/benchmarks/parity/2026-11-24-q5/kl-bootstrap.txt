@@ -1,0 +1,6 @@
+kl-iq2.json mx: mean diff -0.00108 (95% CI -0.00230 .. +0.00010); median 0.00207 vs Vulkan 0.00209; positions above Vulkan 0.50
+kl-iq2.json pc: mean diff -0.00050 (95% CI -0.00172 .. +0.00065); median 0.00199 vs Vulkan 0.00209; positions above Vulkan 0.49
+kl-iq2.json pg: mean diff -0.00121 (95% CI -0.00274 .. +0.00014); median 0.00190 vs Vulkan 0.00209; positions above Vulkan 0.49
+kl-q8.json mx: mean diff +0.00217 (95% CI +0.00029 .. +0.00431); median 0.00226 vs Vulkan 0.00189; positions above Vulkan 0.52
+kl-q8.json pc: mean diff +0.00265 (95% CI +0.00087 .. +0.00458); median 0.00215 vs Vulkan 0.00189; positions above Vulkan 0.54
+kl-q8.json pg: mean diff +0.00088 (95% CI -0.00065 .. +0.00264); median 0.00210 vs Vulkan 0.00189; positions above Vulkan 0.51
