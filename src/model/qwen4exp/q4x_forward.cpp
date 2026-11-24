@@ -1816,6 +1816,7 @@ struct Engine::Impl {
                 h_ids[k] = id;
             }
             if (k == n_used) return;
+            if (prefetch_on) pf.poll(*streamer);   // Q10: a prediction still pending from the last layer
 #if defined(__x86_64__) || defined(__i386__)
             __builtin_ia32_pause();
 #endif
@@ -1842,6 +1843,9 @@ struct Engine::Impl {
         // behind the router keeps the GPU busy meanwhile. The CPU lane (m2 on the host), dumps and
         // the trace (weights / probs) copy and sync as before.
         const bool slow = trace || dumping || lanes;
+        // Q10: this layer's prediction, when the previous layer ended before it was in, is taken here
+        // or while the host waits for this layer's router (read_router_mail).
+        if (prefetch_on) pf.poll(*streamer);
         if (slow) {
             ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
             if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
