@@ -111,6 +111,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt);
 
 struct EngineOptions {
     int    ctx = 4096;                 // KV / QSA capacity in tokens
+    int    prefill_tokens = 0;         // longest prompt prefilled at once (0: unknown); sizes the prefill chunk
     int    vram_protected_percent = 75;
     int    ram_protected_percent = 50;
     int    readers = 6;                // load and decode readers (Q4X_READERS)

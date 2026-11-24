@@ -41,12 +41,18 @@ void need(bool ok, const char* what) {
 
 } // namespace
 
-PrefillOptions PrefillOptions::from_env(int ctx) {
+PrefillOptions PrefillOptions::from_env() {
     PrefillOptions o;
     o.on = env_long("Q4X_PREFILL", 1, 0, 1) != 0;
-    o.chunk = (int)env_long("Q4X_PREFILL_CHUNK", o.chunk, 1, 1 << 16);
-    o.chunk = std::max(1, std::min(o.chunk, ctx));
     o.ring_bytes = (size_t)env_long("Q4X_PREFILL_RING_MB", (long)(o.ring_bytes >> 20), 0, 1 << 20) << 20;
+    if (const char* v = std::getenv("Q4X_PREFILL_CPU_SHARE"); v && *v) {
+        char* end = nullptr;
+        const double d = std::strtod(v, &end);
+        if (end == v || *end || !(d >= 0.0 && d <= 1.0))
+            fprintf(stderr, "qwen4exp: ignoring Q4X_PREFILL_CPU_SHARE=%s (want 0..1)\n", v);
+        else
+            o.cpu_share = d;
+    }
     return o;
 }
 

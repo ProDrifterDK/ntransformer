@@ -398,6 +398,10 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         if (opt.verbose) fprintf(stderr, "%s", plan_text.c_str());
     }
     if (!opt.bench_prompts.empty()) {
+        // the prefill chunk is sized to the longest prompt of the file (run_bench reports a bad file)
+        std::vector<BenchPrompt> bp;
+        if (read_bench_prompts(opt.bench_prompts, &bp, &err))
+            for (const BenchPrompt& p : bp) eo.prefill_tokens = std::max(eo.prefill_tokens, (int)p.ids.size());
         try {
             Engine eng(ld, cfg, inv, eo);
             return run_bench(eng, tok, opt, eo, model_path);
@@ -433,6 +437,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     // Q4X_IGNORE_EOS=1 keeps generating past EOS, like the oracle dump tool's --n-gen.
     const char* ie = std::getenv("Q4X_IGNORE_EOS");
     const bool ignore_eos = ie && *ie && std::string(ie) != "0";
+    eo.prefill_tokens = (int)prompt.size();
 
     try {
         Engine eng(ld, cfg, inv, eo);

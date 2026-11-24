@@ -20,7 +20,7 @@
 //      critical path per decode token (predict_moe_step below). The share of every expert type pair
 //      present comes from the probe's H2D rate and CPU rate. R3 has no VRAM slots, so its misses run on
 //      the CPU whatever the mode. Every mode is exact and repeatable except hybrid auto.
-//   7. Prefill chunk and ring: prompt-sized, set by Q8b; here only Q4X_PREFILL_CHUNK passes through.
+//   7. Prefill chunk: the prompt, at most Q4X_PREFILL_CHUNK (prefill_chunk_for below).
 // Units: GB = 1e9 B (Q4X_VRAM_GB, Q4X_DEVICE_RESERVE_GB), GiB = 2^30 B (Q4X_RAM_GB), as the engine's
 // existing variables (q4x_forward.h).
 
@@ -116,8 +116,8 @@ struct Plan {
     bool prefetch = false;             // next-layer SSD prefetch
     bool ple_in_ram = false;
     int mtp_depth = 0;                 // 0 = off
-    int prefill_chunk = 0;             // 0 = prompt-sized (Q8b)
-    uint64_t ring_bytes = 0;           // 0 = sized by Q8b
+    int prefill_chunk = 0;             // Q4X_PREFILL_CHUNK: the largest chunk; 0 = kPrefillChunkMax
+    uint64_t ring_bytes = 0;           // unused: the prefill's next-layer stream is sized by Q4X_PREFILL_RING_MB
     int n_reasons = 0;
     char reasons[kMaxReasons][kReasonLen] = {};
 };
@@ -128,6 +128,14 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
 // Predicted MoE critical path of one decode token (seconds) for split `sc` on the placement in p (see
 // the constants above). Pure.
 double predict_moe_step(const MoeFootprint& fp, const Plan& p, const platform::HwProbe& hw, const SplitConfig& sc);
+
+// Prefill chunk (Q8b, DESIGN-v2b 6): the longest prompt the caller will prefill at once, at most
+// p.prefill_chunk (Q4X_PREFILL_CHUNK; unset: kPrefillChunkMax) and the context; prompt_tokens <= 0
+// (unknown) gives that maximum. The chunk sizes the prefill scratch the engine allocates before its
+// VRAM expert tier, so a short prompt never takes VRAM from the tier it cannot use (Strata's 8,192
+// chunk lent 2,910 slots to a 512-token prompt here, #669). Pure.
+constexpr int kPrefillChunkMax = 512;
+int prefill_chunk_for(const Plan& p, int prompt_tokens, int ctx);
 
 // Reads the Q4X_* variables above. False with *err naming the variable on a malformed value.
 bool overrides_from_env(Overrides* out, std::string* err);

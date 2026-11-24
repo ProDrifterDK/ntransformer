@@ -21,7 +21,9 @@
 // reduce are the decode kernels on T rows.
 //
 // Expert loads go through the expert store (moe/expert_store.h) in demand batches of the union, so
-// I1-I3/I5 and the exclusive tiers hold unchanged; the CPU lane is not used (Q8b adds the CPU share).
+// I1-I3/I5 and the exclusive tiers hold unchanged. With Q4X_PREFILL_CPU_SHARE > 0 (Q8b) the CPU pool
+// computes a fixed share of the non-VRAM experts few tokens route to, from their host bytes (CPU lane
+// of the store: no VRAM slot, no dequant), while the GPU runs the rest; their rows are uploaded into Y.
 // Next-layer streaming: when layer l's last batch is issued and its union covered >= 90 % of the
 // experts (long chunks: layer l + 1 will need nearly all of them too), the store prefetches layer
 // l + 1's experts that are in neither tier (ascending id, at most Q4X_PREFILL_RING_MB bytes) into the
@@ -38,10 +40,15 @@
 //
 // Environment:
 //   Q4X_PREFILL          1 (default): batched prefill in the default arithmetic; 0: token by token
-//   Q4X_PREFILL_CHUNK    tokens per chunk (default 512, at most the context); sizes the scratch the
-//                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens, so
-//                        the VRAM tier is that much smaller; Q8b sizes it to the prompt)
+//   Q4X_PREFILL_CHUNK    the largest chunk in tokens (default 512). The chunk is the longest prompt the
+//                        caller announces (EngineOptions::prefill_tokens; the CLI and --bench do), at
+//                        most this and the context (moe::prefill_chunk_for). It sizes the scratch the
+//                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens), so a
+//                        short prompt leaves that VRAM to the tier. Longer prompts run in several chunks.
 //   Q4X_PREFILL_RING_MB  next-layer stream budget in MB (default 1024; 0: no next-layer prefetch)
+//   Q4X_PREFILL_CPU_SHARE  0..1 (default 0): the fixed share of the non-VRAM experts routed by at most
+//                        kPrefillCpuMaxTokens of a chunk's tokens that the CPU pool computes. Repeatable
+//                        (I7); the CPU rows use the CPU lane's arithmetic (Q8_K / Q8_0 activations).
 
 #include "q4x_attn.h"
 #include "q4x_dense.h"
@@ -52,8 +59,12 @@
 #include "q4x_ple_store.h"
 #include "q4x_qsa.h"
 #include "q4x_verify.h"
+#include "core/cpu_pool.h"
 #include "core/types.h"
+#include "moe/cpu_experts.h"
 #include "moe/expert_store.h"
+#include "moe/miss_split.h"
+#include "moe/planner.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -72,10 +83,20 @@ namespace nt::q4x {
 
 struct PrefillOptions {
     bool   on = true;          // Q4X_PREFILL
-    int    chunk = 512;        // Q4X_PREFILL_CHUNK
+    int    chunk = 512;        // moe::prefill_chunk_for: the prompt, at most Q4X_PREFILL_CHUNK
     size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
-    static PrefillOptions from_env(int ctx);
+    double cpu_share = 0.0;    // Q4X_PREFILL_CPU_SHARE
+    static PrefillOptions from_env();
 };
+
+// The CPU share takes only experts that at most this many of a chunk's tokens route to (Strata's
+// MAXT): wider experts cost more host work and row uploads than their dequant saves the GPU.
+constexpr int kPrefillCpuMaxTokens = 8;
+// Expert (gate/up, down) type pairs with CPU kernels: the set of q4x_forward.cpp's cpu_expert_pair.
+inline bool prefill_cpu_types(GGMLType gu, GGMLType down) {
+    if (gu == GGMLType::Q8_0) return down == GGMLType::Q8_0;
+    return down == GGMLType::Q2_0 && (gu == GGMLType::IQ2_S || gu == GGMLType::IQ2_XXS || gu == GGMLType::IQ1_M);
+}
 
 // ---- kernels (q4x_moe_prefill.cu); asynchronous, std::invalid_argument on bad arguments ----
 // y[i] = fp16(x[i]) (round to nearest even).
@@ -154,6 +175,12 @@ struct PrefillState {
     std::unique_ptr<PrefillGemm> gemm;
     cudaEvent_t ids_ready = nullptr;   // the router ids' D2H landed (the host waits on it, not the stream)
     size_t dev_bytes = 0;
+    // CPU share (Q4X_PREFILL_CPU_SHARE > 0): the layer's MoE input rows (h_x, C x hidden) and the CPU
+    // experts' output rows at their Y positions (h_y, C * n_used x hidden), pinned; the pool and the
+    // lane are made at the first chunk (the engine's own pool when its decode lane has one).
+    float *h_x = nullptr, *h_y = nullptr;
+    std::unique_ptr<CpuPool> own_pool;
+    std::unique_ptr<moe::CpuExperts> cpux;
     PrefillState() = default;
     PrefillState(const PrefillState&) = delete;
     PrefillState& operator=(const PrefillState&) = delete;
@@ -201,8 +228,9 @@ void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T,
 template <class E>
 std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     auto P = std::make_unique<PrefillState>();
-    P->opt = PrefillOptions::from_env(I.opt.ctx);
+    P->opt = PrefillOptions::from_env();
     if (!P->opt.on) return nullptr;
+    P->opt.chunk = moe::prefill_chunk_for(I.opt.plan, I.opt.prefill_tokens, I.opt.ctx);
     const auto& cfg = I.cfg;
     const size_t before = I.dev_bytes;
     const size_t C = (size_t)P->opt.chunk;
@@ -299,11 +327,18 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     P->h_emb = I.template halloc<float>(C * H);
     P->h_ple_rows = I.template halloc<uint8_t>(C * I.pd.n_heads * I.pd.row_bytes() + 64);
     if (I.tok_type != GGMLType::Q8_0) P->h_tok = I.template halloc<uint8_t>(C * I.tok_row_bytes);
+    if (P->opt.cpu_share > 0) {
+        P->h_x = I.template halloc<float>(C * H);
+        P->h_y = I.template halloc<float>(C * nu * H);
+    }
     P->dev_bytes = I.dev_bytes - before;
     if (I.opt.verbose)
-        fprintf(stderr, "qwen4exp: prefill: chunk %d tokens, %.2f GB of device scratch, next-layer stream %.0f MB "
-                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB)\n",
-                P->C, P->dev_bytes / 1e9, P->opt.ring_bytes / 1048576.0);
+        fprintf(stderr, "qwen4exp: prefill: chunk %d tokens (prompt %d, at most %d), %.2f GB of device scratch, "
+                        "next-layer stream %.0f MB, CPU share %.2f of the non-VRAM experts of <= %d tokens "
+                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_CPU_SHARE)\n",
+                P->C, I.opt.prefill_tokens,
+                I.opt.plan.prefill_chunk > 0 ? I.opt.plan.prefill_chunk : moe::kPrefillChunkMax, P->dev_bytes / 1e9,
+                P->opt.ring_bytes / 1048576.0, P->opt.cpu_share, kPrefillCpuMaxTokens);
     return P;
 }
 
@@ -377,12 +412,23 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
        "PLE rows H2D");
     launch_hc_init(P.X, P.emb, H, hc, T, s);
 
-    double router_sync = 0, ssd_wait = 0;
-    size_t union_sum = 0, batches = 0, prefetched = 0;
-    std::vector<int> cnt(NE), off(NE + 1), fill(NE), order;
+    double router_sync = 0, ssd_wait = 0, cpu_s = 0;
+    size_t union_sum = 0, batches = 0, prefetched = 0, cpu_n = 0;
+    std::vector<int> cnt(NE), off(NE + 1), fill(NE), order, pend;
     std::vector<int32_t> batch_ids;
     std::vector<char> done;
+    std::vector<uint8_t> on_cpu(NE), cpu_flags;
+    std::vector<moe::MissExpert> miss;
+    std::vector<moe::CpuExpertJob> jobs;
     moe::ExpertStore& st = *I.streamer;
+    if (P.h_y && !P.cpux) {   // CPU share: the engine's pool when its decode lane made one, else our own
+        CpuPool* pool = I.pool.get();
+        if (!pool) {
+            P.own_pool = std::make_unique<CpuPool>(moe::cpu_expert_pool_options(std::max(1, I.opt.hw.workers)));
+            pool = P.own_pool.get();
+        }
+        P.cpux = std::make_unique<moe::CpuExperts>(*pool, H, ff);
+    }
 
     for (int l = 0; l < NL; ++l) {
         const auto& w = I.L[l];
@@ -472,6 +518,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         launch_hc_combine(P.X, P.y, P.inj, H, hc, T, s);
         // ---- FFN head and router ----
         hc_mix(I, P, P.X, w.hc_ffn, T, P.m2, P.inj2);
+        // the CPU share's input rows; ids_ready (recorded after it) covers this copy too
+        const bool share_l = P.cpux && prefill_cpu_types(w.gu_type, w.down_type);
+        if (share_l)
+            ck(cudaMemcpyAsync(P.h_x, P.m2, (size_t)T * H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
         P.gemm->f32(w.router, P.m2, P.rlog, NE, H, T);
         launch_router_topk_rows(P.rlog, I.rp, T, P.eids, P.ew, s);
         ck(cudaMemcpyAsync(P.h_eids, P.eids, (size_t)T * nu * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
@@ -522,6 +572,21 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int e = 0; e < NE; ++e)
             if (cnt[e] && !st.in_vram(l, e)) order.push_back(e);
         union_sum += order.size();
+        // CPU share (Q4X_PREFILL_CPU_SHARE, DESIGN-v2b 6): of the experts not in VRAM that at most
+        // kPrefillCpuMaxTokens tokens route to, the stable split (count desc, id asc; miss_split.h)
+        // leaves the trailing share to the CPU pool, wherever they are stored (RAM or SSD): the lane,
+        // and so the bits, depend on the routing, the VRAM residency at the layer's start and the share
+        // only (I7 rule 1). A CPU expert takes no VRAM slot and no dequant; its rows go up into Y.
+        std::fill(on_cpu.begin(), on_cpu.end(), 0);
+        if (share_l) {
+            miss.clear();
+            for (int e : order)
+                if (cnt[e] <= kPrefillCpuMaxTokens && !st.in_vram(l, e)) miss.push_back(moe::MissExpert{e, cnt[e]});
+            const int np = moe::split_misses(miss.data(), (int)miss.size(), 1.0 - P.opt.cpu_share);
+            for (size_t i = (size_t)np; i < miss.size(); ++i) on_cpu[miss[i].id] = 1;
+        }
+        const moe::ExpertTypes ctypes{static_cast<quant::QType>((uint32_t)w.gu_type),
+                                      static_cast<quant::QType>((uint32_t)w.down_type)};
         // Batch size: the whole union when a quarter of the class's VRAM slots and half of its admission
         // part hold it (one batch per layer: every read is issued at once), else those bounds.
         const size_t adm = I.streamer->ram_slots(l) * (size_t)(100 - I.opt.plan.ram_profile_pct) / 100;
@@ -552,10 +617,34 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             P.gemm->f16(ew + gu_n, P.hh, P.ye + (size_t)off[e] * H, H, ff, n_e);
             ck(cudaEventRecord(P.freed[j], s), "cudaEventRecord");
         };
+        // CPU lane: batch experts ks[0, n) on the pool from their host bytes, rows to h_y at their Y
+        // positions (tokens ascending, as the GPU's), then one H2D per expert into Y on the stream.
+        auto run_cpu = [&](const int* ks, int n) {
+            const auto tc = PClock::now();
+            jobs.resize((size_t)n);
+            for (int i = 0; i < n; ++i) {
+                const int e = batch_ids[ks[i]];
+                const moe::ExpertRef& r = st.ref(ks[i]);
+                jobs[i] = moe::CpuExpertJob{r.host[0], r.host[1], r.host[2], cnt[e], P.h_rows + off[e],
+                                            P.h_y + (size_t)off[e] * H};
+            }
+            P.cpux->run(ctypes, P.h_x, T, jobs.data(), n);
+            for (int i = 0; i < n; ++i) {
+                const int e = batch_ids[ks[i]];
+                ck(cudaMemcpyAsync(P.ye + (size_t)off[e] * H, P.h_y + (size_t)off[e] * H, (size_t)cnt[e] * H * sizeof(float),
+                                   cudaMemcpyHostToDevice, s),
+                   "CPU rows H2D");
+                done[ks[i]] = 1;
+            }
+            cpu_s += secs(tc);
+            cpu_n += (size_t)n;
+        };
         for (size_t b0 = 0; b0 < order.size(); b0 += (size_t)B) {
             const int nb = (int)std::min<size_t>((size_t)B, order.size() - b0);
             batch_ids.assign(order.begin() + (long)b0, order.begin() + (long)b0 + nb);
-            st.begin_layer(l, batch_ids.data(), nb, nullptr);
+            cpu_flags.resize((size_t)nb);
+            for (int k = 0; k < nb; ++k) cpu_flags[k] = on_cpu[batch_ids[k]];
+            st.begin_layer(l, batch_ids.data(), nb, share_l ? cpu_flags.data() : nullptr);
             ++batches;
             if (b0 + (size_t)nb >= order.size() && l + 1 < NL && P.opt.ring_bytes > 0 && 10 * order.size() >= 9 * (size_t)NE) {
                 // next-layer stream: layer l + 1's experts in neither tier, ascending id, within the budget;
@@ -569,12 +658,19 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 prefetched += pre.size();
             }
             done.assign(nb, 0);
+            pend.clear();
             for (int k = 0; k < nb; ++k) {
                 const moe::ExpertRef& r = st.ref(k);
+                if (r.cpu) {
+                    if (r.host_ready) pend.push_back(k);
+                    continue;
+                }
                 if (!r.uploaded) continue;
                 compute(batch_ids[k], r);
                 done[k] = 1;
             }
+            // the GPU has the uploaded experts queued; the pool takes the CPU experts already in RAM
+            if (!pend.empty()) run_cpu(pend.data(), (int)pend.size());
             for (;;) {
                 const auto tw = PClock::now();
                 const int k = st.next_ready();
@@ -582,6 +678,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 if (k < 0) break;
                 if (done[k]) continue;
                 const moe::ExpertRef& r = st.ref(k);
+                if (r.cpu) {
+                    run_cpu(&k, 1);
+                    continue;
+                }
                 compute(batch_ids[k], r);
                 done[k] = 1;
             }
@@ -615,8 +715,8 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     if (I.opt.verbose)
         fprintf(stderr,
                 "qwen4exp: prefill chunk %d tokens at %d: %.3f s (%.1f tok/s), union %.1f experts/layer in %zu batches, "
-                "router sync %.3f s, SSD wait %.3f s, next-layer prefetch %zu experts\n",
-                T, p0, dt, T / dt, (double)union_sum / NL, batches, router_sync, ssd_wait, prefetched);
+                "router sync %.3f s, SSD wait %.3f s, next-layer prefetch %zu experts, CPU share %zu experts %.3f s\n",
+                T, p0, dt, T / dt, (double)union_sum / NL, batches, router_sync, ssd_wait, prefetched, cpu_n, cpu_s);
 }
 
 // The prompt ids[0..n): batched chunks when prefill_batched(I), else step(id, dump) per token. With

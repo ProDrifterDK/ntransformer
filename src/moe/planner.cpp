@@ -2,6 +2,7 @@
 
 #include "planner.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cmath>
@@ -332,6 +333,12 @@ bool overrides_from_env(Overrides* out, std::string* err) {
     return true;
 }
 
+int prefill_chunk_for(const Plan& p, int prompt_tokens, int ctx) {
+    int c = p.prefill_chunk > 0 ? p.prefill_chunk : kPrefillChunkMax;
+    if (prompt_tokens > 0) c = std::min(c, prompt_tokens);
+    return std::max(1, std::min(c, ctx));
+}
+
 std::string format_plan(const Plan& p, const MoeFootprint& fp, const platform::HwProbe& hw) {
     std::string s;
     char b[160];
@@ -393,8 +400,8 @@ std::string format_plan(const Plan& p, const MoeFootprint& fp, const platform::H
     }
     line(&s, "  CPU pool workers %d; repeatable (I7) %s", p.pool_workers, p.repeatable ? "yes" : "no");
     line(&s, "  MTP: %s", p.mtp_depth > 0 ? (std::string("depth ") + std::to_string(p.mtp_depth)).c_str() : "off");
-    line(&s, "  prefill: chunk %s, ring %s", p.prefill_chunk > 0 ? std::to_string(p.prefill_chunk).c_str() : "prompt-sized (Q8b)",
-         p.ring_bytes > 0 ? "set" : "sized by Q8b");
+    line(&s, "  prefill: chunk = the prompt, at most %d tokens%s", p.prefill_chunk > 0 ? p.prefill_chunk : kPrefillChunkMax,
+         p.prefill_chunk > 0 ? " (Q4X_PREFILL_CHUNK)" : "");
     line(&s, "  reasons:");
     for (int i = 0; i < p.n_reasons; ++i) line(&s, "  - %s", p.reasons[i]);
     return s;
