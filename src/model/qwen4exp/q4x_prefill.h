@@ -22,12 +22,15 @@
 //
 // Expert loads go through the expert store (moe/expert_store.h) in demand batches of the union, so
 // I1-I3/I5 and the exclusive tiers hold unchanged; the CPU lane is not used (Q8b adds the CPU share).
-// Next-layer streaming: when layer l's last batch is issued, the store prefetches layer l + 1's
-// experts that are in neither tier (ascending id, at most Q4X_PREFILL_RING_MB bytes) into the RAM
-// admission part at PREFETCH priority, so the SSD keeps reading while layer l computes.
+// Next-layer streaming: when layer l's last batch is issued and its union covered >= 90 % of the
+// experts (long chunks: layer l + 1 will need nearly all of them too), the store prefetches layer
+// l + 1's experts that are in neither tier (ascending id, at most Q4X_PREFILL_RING_MB bytes) into the
+// RAM admission part at PREFETCH priority, so the SSD keeps reading while layer l computes. Shorter
+// chunks skip it: a guessed read there is wasted SSD time in front of the next layer's demand reads.
 //
 // Exactness. The FP16 GEMM rounds activations and weights to FP16: prefill logits differ from the
-// token-by-token path (measured in docs/QWEN4EXP.md) and the batched path is used only in the default
+// token-by-token path (measured against the llama.cpp oracle in docs/benchmarks/9070xt-2026-11-24-q8a:
+// within the free-running logits rule of the parity table) and the batched path is used only in the default
 // arithmetic. Q4X_ACT_Q8=1 (the llama.cpp parity mode), Q4X_DUMP, Q4X_TRACE and Q4X_PREFILL=0 keep the
 // token-by-token prompt, so the parity gates see the decode arithmetic. Repeatable run to run: every
 // output row is written by one expert once, the reduce is in k order, and the union order depends

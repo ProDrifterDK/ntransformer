@@ -1,7 +1,8 @@
 // qwen4exp CLI entry. Owner: T2.1.
 //
 // ntransformer -m <first split> --token-ids <ids> -n <N> [-t 0] [-c ctx] [--dump-logits <file>]
-// The prompt is fed token by token (batched prefill is Phase 3). Generation is greedy when
+// The prompt goes through Engine::prefill (batched, q4x_prefill.h; token by token in the parity
+// and dump modes or with Q4X_PREFILL=0). Generation is greedy when
 // the temperature is <= 0 or top-k is 1 (device argmax, ties to the lower id); otherwise it
 // samples on the host with temperature, top-k, top-p and the repeat penalty.
 // --dump-logits writes raw little-endian f32 [positions][vocab]: every prompt position and
