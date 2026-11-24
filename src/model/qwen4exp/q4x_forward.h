@@ -35,7 +35,9 @@
 //                    request per expert matrix); smaller requests raise the NVMe queue depth
 //   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
 //                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed,
-//                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched
+//                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched,
+//                    swap_s / swaps / swap_reads = the swap boundary at the step's end (host time
+//                    in commit_tokens, swaps, swapped-in experts read from the file)
 //   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
 //                    for A/B measurement only, the logits are the same bits either way
 //   Q4X_PART_H2D=0   copy an NVMe miss to VRAM only once all its matrices are read (default 1:
