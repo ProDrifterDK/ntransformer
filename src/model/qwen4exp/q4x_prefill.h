@@ -46,9 +46,12 @@
 //                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens), so a
 //                        short prompt leaves that VRAM to the tier. Longer prompts run in several chunks.
 //   Q4X_PREFILL_RING_MB  next-layer stream budget in MB (default 1024; 0: no next-layer prefetch)
-//   Q4X_PREFILL_CPU_SHARE  0..1 (default 0): the fixed share of the non-VRAM experts routed by at most
+//   Q4X_PREFILL_CPU_SHARE  0..1 (default 1): the fixed share of the non-VRAM experts routed by at most
 //                        kPrefillCpuMaxTokens of a chunk's tokens that the CPU pool computes. Repeatable
-//                        (I7); the CPU rows use the CPU lane's arithmetic (Q8_K / Q8_0 activations).
+//                        (I7); the CPU rows use the CPU lane's arithmetic (Q8_K / Q8_0 activations, the
+//                        oracle's). 0 restores the all-GPU prefill bits. Measured on the 9070 XT box
+//                        (docs/benchmarks/9070xt-2026-11-24-q8b): IQ2_XS P512 1.5x faster, Q8_0 P76 ~5 %,
+//                        and the GPU-lane uploads it avoids no longer evict the decode-hot VRAM set.
 
 #include "q4x_attn.h"
 #include "q4x_dense.h"
@@ -85,7 +88,7 @@ struct PrefillOptions {
     bool   on = true;          // Q4X_PREFILL
     int    chunk = 512;        // moe::prefill_chunk_for: the prompt, at most Q4X_PREFILL_CHUNK
     size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
-    double cpu_share = 0.0;    // Q4X_PREFILL_CPU_SHARE
+    double cpu_share = 1.0;    // Q4X_PREFILL_CPU_SHARE (measured faster on both files, Q8b)
     static PrefillOptions from_env();
 };
 
