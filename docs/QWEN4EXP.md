@@ -404,9 +404,24 @@ is bitwise that of n_keep `step()` calls; rejected rows leave nothing behind.
 | PLE conv history | the decode step's update; the window keeps each row's conv input | last `hist` rows of [saved history, rows 0..n_keep-1] (`verify_ple_commit`, device copies) |
 | PLE n-gram hasher (host) | advanced per row | restored, then fed the accepted tokens |
 
-Rows are decode steps run token by token (no batching across T yet: the dense GEMVs and the MoE section
-still run once per row) and uncaptured (the dense-segment graphs hold the decode GDN launches). The store
-commits n_keep tokens (swap cadence) and `stats().tokens` counts only accepted rows.
+Batched rows (Q7d, `Q4X_VERIFY_BATCH=1`, the default). The T rows go through each layer together, each
+kernel in its single-row arithmetic per row, so row t keeps plain decode's bits:
+
+| Part | Batched form |
+|---|---|
+| dense GEMVs (projections, hc_mix, PLE key/value, shared expert, LM head) | `launch_dense_gemv_cols`: S3 formats on T q8_1 columns (S3's ncols path), BF16 through a staged kernel that runs every column's single-column fma chain on one staged weight chunk, Q8_0 per column; hc_mix's li rows through a strided output (ldy) |
+| GDN | Q7a's window conv / delta over the T rows once (state read only), the window's rows written straight into the replay buffers |
+| attention | `launch_verify_attn` (K18/K19 for T rows, QSA keys, per-row K23 lists, K20 per row) |
+| routed experts | one router readback per layer for all rows (`launch_router_topk_rows`); the union of the rows' experts goes through the store once (each expert read and uploaded once) and runs as S4 groups of the tokens routed to it, one launch per arrival class; K6 per row in k order |
+| PLE, HC, combine | the T-row forms of the decode kernels (`launch_ple_gate_norm` / `launch_ple_conv_add`, K9-K11) |
+
+It runs when nothing per row would change the arithmetic: the default arithmetic (not `Q4X_ACT_Q8=1`),
+every layer on S4 expert kernels (the IQ2_XS file; the Q8_0 file's K4/K5 experts keep the token-major
+rows), the GPU lane only (no CPU-lane share), no dump / trace / tail skip / route prior. Otherwise, and with
+`Q4X_VERIFY_BATCH=0`, rows are decode steps run token by token as before (uncaptured; the store commits
+n_keep tokens at commit and `stats().tokens` counts only accepted rows in both forms). The CLI and the bench
+run a round whose drafter offers nothing as a plain `step()` (row 0 alone, the same bits, with the
+dense-segment graphs). Measured in `docs/benchmarks/9070xt-2026-11-24-q7d/`.
 
 `Q4X_VERIFY_TEST=<depth>[:<ids file>]` (greedy CLI only) decodes through windows of 1 + depth rows with
 forced drafts: with the ids of a plain run, window w keeps its first w % (depth + 1) drafts right, makes

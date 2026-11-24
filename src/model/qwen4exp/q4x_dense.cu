@@ -169,6 +169,145 @@ void launch_bf16_gemv2(const uint16_t* W1, float* y1, int rows1, const uint16_t*
     k_bf16_gemv_staged<2><<<nb1 + nb2, kThreads, 0, s>>>(W1, x, y1, rows1, cols, W2, y2, rows2, (int)nb1);
 }
 
+// k_bf16_gemv_staged for NC activation columns (x column j at x + j * cols, y column-major
+// y[j * rows + r]): each chunk of W is staged once and every column runs k_bf16_gemv_staged's chain
+// on it (lane l: one fma per term over c = l, l + 32, ... in increasing c, then the xor butterfly),
+// so column j has the single-column launch's bits for any NC. The verify window's dense GEMVs.
+template<int RB, int NC>
+__global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged_n(const uint16_t* __restrict__ W,
+                                                                const float* __restrict__ x,
+                                                                float* __restrict__ y, int rows, int cols, int ldy,
+                                                                const uint16_t* __restrict__ W2,
+                                                                float* __restrict__ y2, int rows2, int ldy2, int nb1) {
+    int bx = blockIdx.x;
+    if (bx >= nb1) {
+        W = W2;
+        y = y2;
+        rows = rows2;
+        ldy = ldy2;
+        bx -= nb1;
+    }
+    constexpr int KC = kBf16StageElems / RB;
+    constexpr int WP = RB * KC / 8;
+    constexpr int XC = KC / 4;                 // 16-byte x pieces per column and chunk
+    constexpr int XP = NC * XC;
+    constexpr int NW = (WP + kThreads - 1) / kThreads;
+    constexpr int NX = (XP + kThreads - 1) / kThreads;
+    static_assert(KC % 32 == 0 && KC % 8 == 0, "chunks must keep the lane order");
+    __shared__ __align__(16) uint16_t sw[RB * KC];
+    __shared__ __align__(16) float sx[NC * KC];
+
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int r0 = bx * RB;
+    const int nr = min(RB, rows - r0);
+    uint4 pw[NW] = {};
+    float4 px[NX] = {};
+    auto fetch = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 8), j = idx % (KC / 8);
+            if (idx < WP && r < nr && j * 8 < kn)
+                pw[i] = *reinterpret_cast<const uint4*>(W + (size_t)r * cols + (size_t)r0 * cols + k0 + j * 8);
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads, col = idx / XC, j = idx % XC;
+            if (idx < XP && j * 4 < kn) px[i] = *reinterpret_cast<const float4*>(x + (size_t)col * cols + k0 + j * 4);
+        }
+    };
+    auto store = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 8), j = idx % (KC / 8);
+            if (idx < WP && r < nr && j * 8 < kn) *reinterpret_cast<uint4*>(&sw[r * KC + j * 8]) = pw[i];
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads, col = idx / XC, j = idx % XC;
+            if (idx < XP && j * 4 < kn) *reinterpret_cast<float4*>(&sx[col * KC + j * 4]) = px[i];
+        }
+    };
+
+    float acc[NC];
+#pragma unroll
+    for (int j = 0; j < NC; ++j) acc[j] = 0.0f;
+    fetch(0);
+    for (int k0 = 0; k0 < cols; k0 += KC) {
+        store(k0);
+        __syncthreads();
+        if (k0 + KC < cols) fetch(k0 + KC);
+        if (warp < nr) {
+            const int kn = min(KC, cols - k0);
+            const uint16_t* w = sw + warp * KC;
+#pragma unroll 4
+            for (int c = lane; c < kn; c += 32) {
+                const float wv = __uint_as_float((uint32_t)w[c] << 16);
+#pragma unroll
+                for (int j = 0; j < NC; ++j) acc[j] = __fmaf_rn(wv, sx[j * KC + c], acc[j]);
+            }
+        }
+        __syncthreads();
+    }
+    if (warp >= nr) return;   // whole warps
+#pragma unroll
+    for (int j = 0; j < NC; ++j) {
+        float a = acc[j];
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+        if (lane == 0) y[(size_t)j * ldy + r0 + warp] = a;
+    }
+}
+
+template<int RB>
+void bf16_cols_launch(int nc, unsigned grid, const uint16_t* W, const float* x, float* y, int rows, int cols, int ldy,
+                      const uint16_t* W2, float* y2, int rows2, int ldy2, int nb1, cudaStream_t s) {
+    switch (nc) {
+        case 2: k_bf16_gemv_staged_n<RB, 2><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 3: k_bf16_gemv_staged_n<RB, 3><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 4: k_bf16_gemv_staged_n<RB, 4><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 5: k_bf16_gemv_staged_n<RB, 5><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 6: k_bf16_gemv_staged_n<RB, 6><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 7: k_bf16_gemv_staged_n<RB, 7><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        case 8: k_bf16_gemv_staged_n<RB, 8><<<grid, kThreads, 0, s>>>(W, x, y, rows, cols, ldy, W2, y2, rows2, ldy2, nb1); break;
+        default: require(false, "BF16 columns outside 2..8");
+    }
+}
+
+// launch_bf16_gemv for nc columns, output column j at y + j * ldy; column j has launch_bf16_gemv's
+// bits on that column.
+void launch_bf16_gemv_cols(const uint16_t* W, const float* x, float* y, int rows, int cols, int ldy, int nc,
+                           cudaStream_t s) {
+    if (nc == 1 || !bf16_vec(W, x, cols) || cols % 4 != 0) {   // per column: launch_bf16_gemv's own choice
+        for (int j = 0; j < nc; ++j) launch_bf16_gemv(W, x + (size_t)j * cols, y + (size_t)j * ldy, rows, cols, s);
+        return;
+    }
+    if (rows >= 2048) {
+        const unsigned nb = blocks_for(rows, 4);
+        bf16_cols_launch<4>(nc, nb, W, x, y, rows, cols, ldy, W, y, rows, ldy, (int)nb, s);
+    } else {
+        const unsigned nb = blocks_for(rows, 2);
+        bf16_cols_launch<2>(nc, nb, W, x, y, rows, cols, ldy, W, y, rows, ldy, (int)nb, s);
+    }
+}
+
+// launch_bf16_gemv2 for nc columns (the pair as one launch when launch_bf16_gemv2 takes one).
+void launch_bf16_gemv2_cols(const uint16_t* W1, float* y1, int rows1, int ldy1, const uint16_t* W2, float* y2,
+                            int rows2, int ldy2, const float* x, int cols, int nc, cudaStream_t s) {
+    if (nc == 1) {
+        launch_bf16_gemv2(W1, y1, rows1, W2, y2, rows2, x, cols, s);
+        return;
+    }
+    if (rows1 >= 2048 || rows2 >= 2048 || !bf16_vec(W1, x, cols) || !bf16_vec(W2, x, cols) || cols % 4 != 0) {
+        launch_bf16_gemv_cols(W1, x, y1, rows1, cols, ldy1, nc, s);
+        launch_bf16_gemv_cols(W2, x, y2, rows2, cols, ldy2, nc, s);
+        return;
+    }
+    const unsigned nb1 = blocks_for(rows1, 2), nb2 = blocks_for(rows2, 2);
+    bf16_cols_launch<2>(nc, nb1 + nb2, W1, x, y1, rows1, cols, ldy1, W2, y2, rows2, ldy2, (int)nb1, s);
+}
+
 // Parity path: f32 activations (already the oracle's quantized values) times the format's
 // ggml-exact dequantized weights.
 template<class F>
@@ -402,6 +541,55 @@ void launch_dense_gemv2(const DenseW& W1, float* y1, int rows1, const DenseW& W2
     launch_dense_gemv_prepared(W1, x, xq, xf, y1, rows1, cols, act, stream);
     if (!dense_prepare_shared(W1.type, W2.type, act)) launch_dense_prepare(W2.type, x, cols, act, xq, xf, stream);
     launch_dense_gemv_prepared(W2, x, xq, xf, y2, rows2, cols, act, stream);
+}
+
+void launch_dense_prepare_cols(GGMLType t, const float* x, int n, int ncols, void* xq, cudaStream_t stream) {
+    require(n > 0 && n % 32 == 0 && ncols >= 1 && ncols <= kGemvMaxCols, "activation shape");
+    if (t == GGMLType::Q8_0 || t == GGMLType::BF16) return;   // f32 activations
+    require(is_s3(t) && xq != nullptr, "unsupported weight type or no q8_1 scratch");
+    quantize_q8_1(x, xq, n, ncols, stream);
+}
+
+void launch_dense_gemv_cols(const DenseW& W, const float* x, const void* xq, float* y, int rows, int cols, int ncols,
+                            cudaStream_t stream, int ldy) {
+    if (ldy == 0) ldy = rows;
+    require(W.w != nullptr && rows > 0 && cols > 0 && ldy >= rows && ncols >= 1 && ncols <= kGemvMaxCols, "empty GEMV");
+    if (W.type == GGMLType::Q8_0) {
+        require(cols % 32 == 0, "Q8_0 cols must be whole blocks");
+        for (int j = 0; j < ncols; ++j)
+            ds41::detail::launch_q8_projection(static_cast<const uint8_t*>(W.w), x + (size_t)j * cols,
+                                               y + (size_t)j * ldy, rows, cols, 1, true, stream);
+        return;
+    }
+    if (W.type == GGMLType::BF16) {
+        launch_bf16_gemv_cols(static_cast<const uint16_t*>(W.w), x, y, rows, cols, ldy, ncols, stream);
+        return;
+    }
+    const GemvFn fn = gemv_fn(W.type);
+    require(fn != nullptr, "unsupported weight type");
+    if (ldy == rows) {
+        fn(W.w, xq, y, rows, cols, ncols, stream);
+        return;
+    }
+    for (int j = 0; j < ncols; ++j)   // strided output: one column per launch (the same bits)
+        fn(W.w, static_cast<const uint8_t*>(xq) + (size_t)j * dense_xq_bytes((size_t)cols), y + (size_t)j * ldy, rows,
+           cols, 1, stream);
+}
+
+void launch_dense_gemv2_cols(const DenseW& W1, float* y1, int rows1, int ldy1, const DenseW& W2, float* y2, int rows2,
+                             int ldy2, const float* x, void* xq, int cols, int ncols, cudaStream_t stream) {
+    if (W1.type == GGMLType::BF16 && W2.type == GGMLType::BF16) {
+        require(W1.w && W2.w && rows1 > 0 && rows2 > 0 && ldy1 >= rows1 && ldy2 >= rows2 && cols > 0 && ncols >= 1 &&
+                    ncols <= kGemvMaxCols,
+                "empty GEMV");
+        launch_bf16_gemv2_cols(static_cast<const uint16_t*>(W1.w), y1, rows1, ldy1, static_cast<const uint16_t*>(W2.w),
+                               y2, rows2, ldy2, x, cols, ncols, stream);
+        return;
+    }
+    launch_dense_prepare_cols(W1.type, x, cols, ncols, xq, stream);
+    launch_dense_gemv_cols(W1, x, xq, y1, rows1, cols, ncols, stream, ldy1);
+    if (!dense_prepare_shared(W1.type, W2.type, nullptr)) launch_dense_prepare_cols(W2.type, x, cols, ncols, xq, stream);
+    launch_dense_gemv_cols(W2, x, xq, y2, rows2, cols, ncols, stream, ldy2);
 }
 
 bool dense_dequant_supported(GGMLType t) { return t == GGMLType::Q8_0 || is_s3(t); }

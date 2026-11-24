@@ -187,6 +187,8 @@ uint64_t fnv1a(const std::vector<int>& ids) {
 struct WindowDecode {
     int windows = 0, rows = 0, committed = 0;
     long offered = 0, accepted = 0, forced = 0;   // MTP drafts offered / accepted; forced-wrong ones
+    int steps = 0;            // MTP rounds without a draft, run as a plain step() (counted in windows / rows)
+    bool last_step = false;   // the last round was such a step: its logits are Engine::logits(), not row 0
 };
 WindowDecode window_decode(Engine& eng, int n_gen, int vt_depth, const std::vector<int>& vt_ref, bool force_wrong,
                            int eos, bool ignore_eos, std::vector<int>& gen, const std::function<void(int)>& on_row,
@@ -214,6 +216,19 @@ WindowDecode window_decode(Engine& eng, int n_gen, int vt_depth, const std::vect
             const int nd = T > 1 ? eng.mtp_draft(next, T - 1, toks + 1, nullptr) : 0;
             T = 1 + nd;
             wd.offered += nd;
+            if (nd == 0) {   // nothing to verify: row 0 alone is a plain decode step (the same bits), which
+                             // keeps the dense-segment graphs a one-row window cannot use (Q7d)
+                eng.step(next, false);
+                ++wd.windows;
+                ++wd.steps;
+                ++wd.rows;
+                wd.last_step = true;
+                on_row(-1);
+                ++wd.committed;
+                ++n;
+                next = ref ? (*ref)[std::min(n, (int)ref->size() - 1)] : eng.argmax();
+                continue;
+            }
             if (force_wrong && nd > 0) {
                 const int i = 1 + wd.windows % nd;
                 toks[i] = (toks[i] + 1 + wd.windows % 97) % V;
@@ -221,6 +236,7 @@ WindowDecode window_decode(Engine& eng, int n_gen, int vt_depth, const std::vect
             }
         }
         eng.window(toks, T, ids);
+        wd.last_step = false;
         int keep = 1;
         while (keep < T && toks[keep] == (ref ? (*ref)[n + keep] : ids[keep - 1])) ++keep;
         for (int r = 1; r < keep; ++r)   // an accepted EOS ends generation: plain greedy stops there
@@ -272,7 +288,8 @@ BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, s
         r.decode_steps = r.wd.committed;
         r.decode_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
         r.dec = eng.stats();
-        eng.window_logits(0, logits.data());   // the last window's first row: the last fed-back position
+        if (r.wd.last_step) eng.logits(logits.data());   // the last fed-back position
+        else eng.window_logits(0, logits.data());
         r.nonfinite = count_nonfinite(logits);
         return r;
     }
@@ -454,9 +471,11 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
         if (r.wd.windows) {
             snprintf(b, sizeof b,
                      "\"mtp_windows\": %d, \"mtp_rows\": %d, \"mtp_offered\": %ld, \"mtp_accepted\": %ld, "
-                     "\"mtp_acceptance\": %.4f, \"mtp_draft_ms_per_token\": %.3f, ",
+                     "\"mtp_acceptance\": %.4f, \"mtp_draft_ms_per_token\": %.3f, \"mtp_plain_steps\": %d, "
+                     "\"mtp_batched_windows\": %llu, ",
                      r.wd.windows, r.wd.rows, r.wd.offered, r.wd.accepted,
-                     r.wd.offered ? (double)r.wd.accepted / (double)r.wd.offered : 0.0, d.mtp_seconds / nt * 1e3);
+                     r.wd.offered ? (double)r.wd.accepted / (double)r.wd.offered : 0.0, d.mtp_seconds / nt * 1e3,
+                     r.wd.steps, (unsigned long long)d.win_batched);
             j += b;
         }
         j += "\"gen_ids\": [" + ids + "], \"gen_text\": " + json_str(tok.decode(r.gen)) + "}";
@@ -684,8 +703,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         if (windowed) {
             const WindowDecode wd = window_decode(
                 eng, n_gen, vt_depth, vt_ref, mtp_wrong, cfg.eos_id, ignore_eos, gen,
-                [&](int r) {
-                    eng.window_logits(r, logits.data());
+                [&](int r) {   // r < 0: the plain step window_decode ran instead of a one-row window
+                    if (r < 0) eng.logits(logits.data());
+                    else eng.window_logits(r, logits.data());
                     nonfinite += count_nonfinite(logits);
                     positions++;
                     if (dl && fwrite(logits.data(), sizeof(float), logits.size(), dl) != logits.size())
@@ -702,11 +722,11 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
             else
                 fprintf(stderr,
                         "qwen4exp: mtp: %d windows, %d rows, %d committed, drafts offered %ld, accepted %ld, acceptance "
-                        "%.4f (depth %d, min-p %.2f%s)\n",
+                        "%.4f (depth %d, min-p %.2f%s), %d rounds without a draft as plain steps\n",
                         wd.windows, wd.rows, wd.committed, wd.offered, wd.accepted,
                         wd.offered ? (double)wd.accepted / (double)wd.offered : 0.0, eng.mtp_depth(),
                         (double)eo.mtp_min_p,
-                        mtp_wrong ? (", " + std::to_string(wd.forced) + " forced-wrong drafts").c_str() : "");
+                        mtp_wrong ? (", " + std::to_string(wd.forced) + " forced-wrong drafts").c_str() : "", wd.steps);
         }
         for (int n = 0; !windowed && n < n_gen; ++n) {
             const int next = greedy ? eng.argmax() : sample_host(logits, opt, history, rng);
