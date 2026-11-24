@@ -35,6 +35,20 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+// Stream-capture spellings the shared shim (core/cuda_to_hip.h) does not alias; only this file
+// uses them (dense-segment graphs, Q3b).
+#define cudaGraph_t                   hipGraph_t
+#define cudaGraphExec_t               hipGraphExec_t
+#define cudaStreamBeginCapture        hipStreamBeginCapture
+#define cudaStreamEndCapture          hipStreamEndCapture
+#define cudaStreamCaptureModeRelaxed  hipStreamCaptureModeRelaxed
+#define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
+#define cudaGraphLaunch               hipGraphLaunch
+#define cudaGraphDestroy              hipGraphDestroy
+#define cudaGraphExecDestroy          hipGraphExecDestroy
+#endif
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -412,6 +426,7 @@ void EngineOptions::from_env() {
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
+    graphs = env_int("Q4X_GRAPHS", graphs ? 1 : 0, 0, 1) != 0;
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
@@ -662,6 +677,18 @@ struct Engine::Impl {
     // Per step: routed experts by lane and source tier (EngineStats::lane_*), CPU-lane expert bytes.
     int lane_n[5] = {};   // VRAM, RAM-CPU, RAM-PCIe, SSD-CPU, SSD-GPU
     double cpu_bytes = 0;
+    // Dense-segment graphs (Q3b): gexec[(T - 1) * n_seg + id], segment id 2 l + part for layer l
+    // (part 1: an attention layer's launches after its position-dependent kernels), 2 n_layers for
+    // the head. gseen: the segment ran once uncaptured. Per step: host time issuing segments.
+    static constexpr int kGraphMaxT = 8;
+    static constexpr size_t kNoCapture = ~size_t(0);
+    int n_seg = 0;
+    std::vector<cudaGraphExec_t> gexec;
+    std::vector<uint8_t> gseen;
+    size_t capture_i = kNoCapture;
+    Clock::time_point seg_t0;
+    double dense_issue_s = 0;
+    int graph_launches = 0;
     std::vector<double> expert_bytes;   // per layer: gate + up + down of one expert
     std::vector<float> h_probs;
 
@@ -688,7 +715,13 @@ struct Engine::Impl {
         : ld(l), cfg(c), inv(i), opt(o) {}
 
     ~Impl() {
+        if (s && capture_i != kNoCapture) {   // a launcher threw inside a capture
+            cudaGraph_t g = nullptr;
+            if (cudaStreamEndCapture(s, &g) == cudaSuccess && g) (void)cudaGraphDestroy(g);
+        }
         if (s) (void)cudaStreamSynchronize(s);
+        for (cudaGraphExec_t g : gexec)
+            if (g) (void)cudaGraphExecDestroy(g);
         cpux.reset();
         pool.reset();
         streamer.reset();
@@ -1337,8 +1370,11 @@ struct Engine::Impl {
             fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
                               "read_bytes\th2d_bytes\thit_groups\tmiss_groups\tssd_wait_s\tcpu_lane_s\thost_gap_s\t"
                               "cpu_experts\tgpu_misses\tlane_vram\tlane_ram_cpu\tlane_ram_pcie\tlane_ssd_cpu\t"
-                              "lane_ssd_gpu\n");
+                              "lane_ssd_gpu\tdense_issue_s\tgraphs\n");
         }
+        n_seg = 2 * cfg.n_layers + 1;
+        gexec.assign((size_t)kGraphMaxT * n_seg, nullptr);
+        gseen.assign((size_t)kGraphMaxT * n_seg, 0);
         st.engine_vram_bytes = dev_bytes;
         st_base = streamer->stats();
         rd_base = reader->stats();
@@ -1423,6 +1459,49 @@ struct Engine::Impl {
         launch_dense_gemv(W, x, out, rows, cols, &actx, s);
     }
 
+    // ---- dense-segment graphs (Q3b, DESIGN-v2b 4.2) -----------------------------------------
+    // A dense segment is the run of launches between two MoE sections (and before the first, after
+    // the last). It holds only launches whose arguments are the same at every step of a window size
+    // T: device pointers, shapes and the model's fixed modes. What takes the position or the routing
+    // as a host value (KV append, QSA keys, query and selection, attention, the MoE section) and
+    // every host copy stays outside, so a replay issues the same kernels with the same arguments as
+    // the uncaptured path, in the same stream order: the same bits. The first run of a segment is
+    // uncaptured (launchers' one-time setup runs outside a capture), the second is captured and
+    // launched, later ones replay. Dumping steps run uncaptured.
+    //   if (seg_begin(id, T)) { ...launches... }  seg_end();
+    // seg_begin returns false when it launched the segment's graph instead.
+    bool seg_begin(int id, int T) {
+        seg_t0 = Clock::now();
+        if (!opt.graphs || dumping || T < 1 || T > kGraphMaxT) return true;
+        const size_t i = (size_t)(T - 1) * n_seg + id;
+        if (gexec[i]) {
+            ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
+            ++graph_launches;
+            return false;
+        }
+        if (!gseen[i]) {
+            gseen[i] = 1;
+            return true;
+        }
+        ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed), "cudaStreamBeginCapture");
+        capture_i = i;
+        return true;
+    }
+    void seg_end() {
+        if (capture_i != kNoCapture) {
+            const size_t i = capture_i;
+            capture_i = kNoCapture;
+            cudaGraph_t g = nullptr;
+            ck(cudaStreamEndCapture(s, &g), "cudaStreamEndCapture");
+            const cudaError_t e = cudaGraphInstantiateWithFlags(&gexec[i], g, 0);
+            (void)cudaGraphDestroy(g);
+            ck(e, "cudaGraphInstantiate");
+            ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
+            ++graph_launches;
+        }
+        dense_issue_s += secs_since(seg_t0);
+    }
+
     // ---- dump helpers -----------------------------------------------------------------------
     bool dumping = false;
     void D(const char* name, int layer, int occ, std::array<int64_t, 4> ne, int tok_dim, const float* dev) {
@@ -1500,11 +1579,13 @@ struct Engine::Impl {
         if (dumping) DF("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
-    void attn_layer(int l) {
+    // The attention layer in three parts for the dense-segment graphs: attn_qkv and attn_wo take
+    // no host value that changes per step; attn_pos holds every launch that takes the position
+    // (KV append, QSA keys / query / selection, attention), launched directly.
+    void attn_qkv(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden, D_ = cfg.head_dim_k;
         const int nq = cfg.n_head * D_, nkv = cfg.n_head_kv * D_;
-        const int pos = n_past;
         gemv(w.wq, m, qf, 2 * nq, H);
         gemv(w.wk, m, kr, nkv, H);
         gemv(w.wv, m, vr, nkv, H);
@@ -1521,11 +1602,11 @@ struct Engine::Impl {
             DF("Qcur", l, 0, {D_, cfg.n_head, 1, 1}, 2, q_out);
             DF("Kcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, k_out);
         }
-        ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
-
         // QSA indexer: pooled keys are kept for every token; the selection is dense below 2052.
         // The file's indexer projections are BF16; ggml-cpu rounds their activations to BF16
         // (vec_dot_type BF16), so the parity mode does too. The weights are widened exactly.
+        // Both projections read only m; they run here, before the KV append (which reads neither
+        // kidx nor qidx), so that they belong to the captured part.
         const float* mi = m;
         if (act.enabled) {
             launch_round_bf16(m, m_bf16, H, s);
@@ -1533,8 +1614,16 @@ struct Engine::Impl {
         }
         launch_f32_gemv(w.idx_k, mi, kidx, cfg.indexer_head_dim, H, s);
         if (dumping) DF("indexer_k_raw", l, 0, {cfg.indexer_head_dim, 1, 1, 1}, 1, kidx);
-        launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
         launch_f32_gemv(w.idx_q, mi, qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, s);
+    }
+
+    void attn_pos(int l) {
+        const LayerW& w = L[l];
+        const int D_ = cfg.head_dim_k;
+        const int nq = cfg.n_head * D_;
+        const int pos = n_past;
+        ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
+        launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
         launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
         if (dumping) DF("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
         const bool dense = qsa_is_dense(pos, qshape);
@@ -1563,11 +1652,16 @@ struct Engine::Impl {
             D("attn_pregate", l, 0, {nq, 1, 1, 1}, 1, attn_pre);
             DF("attn_gated", l, 0, {nq, 1, 1, 1}, 1, attn_o);
         }
-        gemv(w.wo, attn_o, y, H, nq);
+    }
+
+    void attn_wo(int l) {
+        const int H = cfg.hidden, nq = cfg.n_head * cfg.head_dim_k;
+        gemv(L[l].wo, attn_o, y, H, nq);
         if (dumping) DF("attn_output", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
-    void moe_layer(int l) {
+    // The router's launches: the end of a dense segment.
+    void moe_router(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
         // BF16 router / shared-expert gate (ISTA file): ggml-cpu rounds their activations to BF16.
@@ -1576,6 +1670,12 @@ struct Engine::Impl {
         if (act.enabled && w.router_bf16) m2r = m_bf16;
         launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
         launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
+    }
+
+    // The MoE section after moe_router: readback, lanes, experts, ordered sum (direct launches).
+    void moe_layer(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden;
         ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
         if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
@@ -1851,7 +1951,12 @@ struct Engine::Impl {
             }
             fputc('\n', trace);
         }
+    }
 
+    // After the ordered sum: the shared expert's gated add and the layer's dumps, then the
+    // residual combine. No per-step host values: the start of the next dense segment.
+    void moe_tail(int l) {
+        const int H = cfg.hidden;
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {
@@ -1870,6 +1975,9 @@ struct Engine::Impl {
             D("ffn_shexp_gated", l, 0, {H, 1, 1, 1}, 1, shg);
             DF("ffn_out", l, 0, {H, 1, 1, 1}, 1, ffn_out);
         }
+        DF("hc_inject", l, 1, {cfg.hc_mult, 1, 1, 1}, 1, inj2);
+        launch_hc_combine(X, ffn_out, inj2, H, cfg.hc_mult, 1, s);
+        DF("l_last", l, 0, {H, cfg.hc_mult, 1, 1}, 2, X);
     }
 
     void step(int32_t token, bool dump) {
@@ -1891,6 +1999,8 @@ struct Engine::Impl {
         cpu_experts = gpu_misses = 0;
         for (int& n : lane_n) n = 0;
         cpu_bytes = 0;
+        dense_issue_s = 0;
+        graph_launches = 0;
 
         // PLE rows of this token (needed at the first PLE layer)
         {
@@ -1924,48 +2034,75 @@ struct Engine::Impl {
         ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
         if (tok_type != GGMLType::Q8_0) {
             ck(cudaMemcpyAsync(tokrow_d, h_tokrow, tok_row_bytes, cudaMemcpyHostToDevice, s), "embd row H2D");
-            launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
         } else {
             ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
         }
         ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
            "PLE rows H2D");
-        launch_hc_init(X, emb, H, hc, 1, s);
-        D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
 
-        for (int l = 0; l < cfg.n_layers; ++l) {
-            const LayerW& w = L[l];
-            if (w.ple) {
-                ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
-                if (dumping) {
-                    D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
-                    D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
-                    D("ple_gated_value", l, 0, {H, hc, 1, 1}, 2, ples.gated);
-                    D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
-                }
-            }
-            ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
-            D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-            DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
-            if (w.recr) gdn_layer(l);
-            else attn_layer(l);
+        // The mixer's residual combine, the FFN's hc_mix and the router: the end of a dense segment.
+        auto ffn_head = [&](int l) {
             DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
             launch_hc_combine(X, y, inj, H, hc, 1, s);
             DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
-
-            ckb(launch_hc_mix(X, w.hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
             D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
+            moe_router(l);
+        };
+        // Dense segments (seg_begin): 2 l = the previous layer's MoE tail (layer 0: the embedding),
+        // PLE, hc_mix and the mixer (GDN: all of it and the FFN head; attention: up to its
+        // position-dependent part); 2 l + 1 = an attention layer's output projection and FFN head;
+        // 2 n_layers = the last MoE tail and the LM head. The MoE sections run between them.
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            const LayerW& w = L[l];
+            if (seg_begin(2 * l, 1)) {
+                if (l == 0) {
+                    if (tok_type != GGMLType::Q8_0) launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
+                    launch_hc_init(X, emb, H, hc, 1, s);
+                    D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
+                } else {
+                    moe_tail(l - 1);
+                }
+                if (w.ple) {
+                    ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
+                    if (dumping) {
+                        D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
+                        D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
+                        D("ple_gated_value", l, 0, {H, hc, 1, 1}, 2, ples.gated);
+                        D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
+                    }
+                }
+                ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
+                D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+                DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
+                if (w.recr) {
+                    gdn_layer(l);
+                    ffn_head(l);
+                } else {
+                    attn_qkv(l);
+                }
+            }
+            seg_end();
+            if (!w.recr) {
+                attn_pos(l);
+                if (seg_begin(2 * l + 1, 1)) {
+                    attn_wo(l);
+                    ffn_head(l);
+                }
+                seg_end();
+            }
             moe_layer(l);
-            DF("hc_inject", l, 1, {hc, 1, 1, 1}, 1, inj2);
-            launch_hc_combine(X, ffn_out, inj2, H, hc, 1, s);
-            DF("l_last", l, 0, {H, hc, 1, 1}, 2, X);
         }
-        ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
-        D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-        DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
-        gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);
-        D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
+        if (seg_begin(2 * cfg.n_layers, 1)) {
+            moe_tail(cfg.n_layers - 1);
+            ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+            DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
+            gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);
+            D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
+        }
+        seg_end();
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
         const double step_s = secs_since(t0);
@@ -1973,13 +2110,13 @@ struct Engine::Impl {
             const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
             fprintf(step_log,
-                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d\n",
                     n_past, step_s, router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
                     (unsigned long long)(ss.ram_hits - ss0.ram_hits),
                     (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
                     (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
                     hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses, lane_n[0],
-                    lane_n[1], lane_n[2], lane_n[3], lane_n[4]);
+                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches);
         }
         // Q4X_MISS_SHARE=auto: Strata's PcieAuto after each decode window (one token); its single
         // share replaces every layer's.
@@ -1993,6 +2130,8 @@ struct Engine::Impl {
         st.ssd_wait_seconds += ssd_wait_s;
         st.cpu_lane_seconds += cpu_lane_s;
         st.host_gap_seconds += host_gap_s;
+        st.dense_issue_seconds += dense_issue_s;
+        st.graph_launches += (uint64_t)graph_launches;
         st.cpu_experts += (uint64_t)cpu_experts;
         st.gpu_misses += (uint64_t)gpu_misses;
         st.lane_vram += (uint64_t)lane_n[0];
@@ -2085,7 +2224,8 @@ void Engine::mark_stats() {
     Impl& I = *impl_;
     I.st.tokens = 0;
     I.st.step_seconds = I.st.io_wait_seconds = I.st.ple_seconds = 0;
-    I.st.ssd_wait_seconds = I.st.cpu_lane_seconds = I.st.host_gap_seconds = 0;
+    I.st.ssd_wait_seconds = I.st.cpu_lane_seconds = I.st.host_gap_seconds = I.st.dense_issue_seconds = 0;
+    I.st.graph_launches = 0;
     I.st.cpu_experts = I.st.gpu_misses = 0;
     I.st.lane_vram = I.st.lane_ram_cpu = I.st.lane_ram_pcie = I.st.lane_ssd_cpu = I.st.lane_ssd_gpu = 0;
     I.st.cpu_lane_bytes = 0;
@@ -2122,13 +2262,15 @@ std::string Engine::stats_line() const {
     snprintf(lanes, sizeof(lanes),
              "lanes: split %s (PCIe share %s), work %.1f ms/token, SSD wait %.1f ms/token, routed experts VRAM %.1f%% | "
              "RAM-CPU %.1f%% | RAM-PCIe %.1f%% | SSD-CPU %.1f%% | SSD-GPU %.1f%%, CPU lane %.1f ms/token (%.1f "
-             "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token) | ",
+             "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token), dense segments issued in "
+             "%.2f ms/token (%.1f graphs/token) | ",
              moe::split_name(impl_->split), shares.c_str(), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
              e.ssd_wait_seconds / nt * 1e3, lp(e.lane_vram), lp(e.lane_ram_cpu), lp(e.lane_ram_pcie), lp(e.lane_ssd_cpu),
              lp(e.lane_ssd_gpu), e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
              e.cpu_lane_seconds > 0 ? (double)e.cpu_lane_bytes / 1e9 / e.cpu_lane_seconds : 0.0,
              (double)e.gpu_misses / nt, e.host_gap_seconds / per_layer * 1e6,
-             e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0);
+             e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0, e.dense_issue_seconds / nt * 1e3,
+             (double)e.graph_launches / nt);
     char buf[2304];
     snprintf(buf, sizeof(buf),
              "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"

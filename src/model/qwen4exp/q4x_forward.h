@@ -29,11 +29,15 @@
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
 //                    request per expert matrix); smaller requests raise the NVMe queue depth
 //   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
-//                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed
+//                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed,
+//                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched
 //   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
 //                    for A/B measurement only, the logits are the same bits either way
 //   Q4X_PART_H2D=0   copy an NVMe miss to VRAM only once all its matrices are read (default 1:
 //                    each matrix is copied as soon as it lands); A/B only, same bits
+//   Q4X_GRAPHS       1 (default): each dense segment (the launches between two MoE sections, minus
+//                    the position-dependent attention/QSA kernels) is captured once per window size
+//                    T and replayed as one graph; 0: launched kernel by kernel. Same bits either way
 //   Q4X_MISS_SPLIT   cpu | gpu | hybrid (default): where the routed experts that miss VRAM (in
 //                    the RAM arena or on the SSD) are computed, moe/miss_split.h; gpu is the
 //                    Phase 2 behaviour (no CPU pool)
@@ -119,6 +123,7 @@ struct EngineOptions {
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
+    bool   graphs = true;              // Q4X_GRAPHS (0: launch the dense segments kernel by kernel)
     double device_reserve_gb = 2.0;    // Q4X_DEVICE_RESERVE_GB, set by plan_engine
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
@@ -154,6 +159,8 @@ struct EngineStats {
     double   ssd_wait_seconds = 0;      // blocked in the store waiting for reads (step time - this = work)
     double   cpu_lane_seconds = 0;      // CPU pool computing misses
     double   host_gap_seconds = 0;      // router readback -> first expert launch, last expert -> ordered sum
+    double   dense_issue_seconds = 0;   // host time issuing the dense segments (graph or kernel launches)
+    uint64_t graph_launches = 0;        // dense-segment graphs launched (Q4X_GRAPHS)
     uint64_t cpu_experts = 0, gpu_misses = 0;   // misses computed by the CPU lane / uploaded to the GPU
     // Routed experts per lane and source tier at begin_layer: VRAM hit, RAM arena -> CPU pool, RAM
     // arena -> PCIe -> GPU, SSD -> CPU pool, SSD -> GPU; and the expert bytes the CPU pool computed.
