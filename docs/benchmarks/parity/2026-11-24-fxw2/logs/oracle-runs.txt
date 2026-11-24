@@ -1,0 +1,22 @@
+=== ub512-iq2-s2 start 2026-11-24T16:05:31-03:00 load 3.25 4.24 7.08 vram_used 27074560 1188503552 
+=== ub512-iq2-s2 exit 0 end 2026-11-24T16:06:12-03:00 sha 604b4c905166ccab
+=== vk-iq2-s4 start 2026-11-24T16:06:12-03:00 load 7.60 5.16 7.26 vram_used 27074560 1194459136 
+=== vk-iq2-s4 exit 0 end 2026-11-24T16:06:40-03:00 sha 9a18475280538ca8
+=== klcpu-iq2-prose start 2026-11-24T16:06:40-03:00 load 9.58 5.75 7.40 vram_used 27074560 1187999744 
+=== klcpu-iq2-prose exit 0 end 2026-11-24T16:07:04-03:00 sha 7501d5fa22bbe1e8
+=== ub1-iq2-s2 start 2026-11-24T16:07:04-03:00 load 10.09 6.15 7.49 vram_used 27074560 1187999744 
+=== ub1-iq2-s2 exit 0 end 2026-11-24T16:07:34-03:00 sha 758a2de31f7cb62a
+=== ub1-iq2-s3 start 2026-11-24T16:07:34-03:00 load 10.87 6.67 7.62 vram_used 27074560 1246134272 
+=== ub1-iq2-s3 exit 0 end 2026-11-24T16:08:05-03:00 sha beed875bc35239ca
+=== ub1-iq2-s5 start 2026-11-24T16:08:05-03:00 load 12.59 7.41 7.83 vram_used 27074560 1246134272 
+=== ub1-iq2-s5 exit 0 end 2026-11-24T16:08:34-03:00 sha fcb9f16e2860d6d4
+=== vk-iq2-s2 start 2026-11-24T16:08:34-03:00 load 11.41 7.56 7.86 vram_used 27074560 1246138368 
+=== vk-iq2-s2 exit 0 end 2026-11-24T16:09:00-03:00 sha db716c814abe548e
+=== vk-iq2-s3 start 2026-11-24T16:09:00-03:00 load 10.40 7.59 7.86 vram_used 27074560 1246138368 
+=== vk-iq2-s3 exit 0 end 2026-11-24T16:09:28-03:00 sha bbce172a6da30450
+=== vk-iq2-s5 start 2026-11-24T16:09:28-03:00 load 10.86 7.92 7.96 vram_used 27074560 1245020160 
+=== vk-iq2-s5 exit 0 end 2026-11-24T16:09:49-03:00 sha b82559e18efd9f7e
+=== klcpu-q8-prose start 2026-11-24T16:09:49-03:00 load 9.84 7.86 7.94 vram_used 27074560 1246134272 
+=== klcpu-q8-prose exit 0 end 2026-11-24T16:11:13-03:00 sha 5c9cf71bb4119285
+=== klvk-q8-prose start 2026-11-24T16:11:13-03:00 load 11.40 8.64 8.19 vram_used 27074560 1245020160 
+=== klvk-q8-prose exit 0 end 2026-11-24T16:12:39-03:00 sha b836ae217a0942a1

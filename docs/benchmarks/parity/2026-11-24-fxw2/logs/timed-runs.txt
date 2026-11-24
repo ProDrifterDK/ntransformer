@@ -1,0 +1,136 @@
+ex-iq2-def-a loadavg 15.85 11.19 9.96 vram_used 27369472 14966059008  start 16:54:42
+ex-iq2-def-a rc=0 end 16:57:48 loadavg 10.74 11.70 10.45
+"prompt_tok_s_median": 253.638
+qwen4exp: prefill chunk 512 tokens at 0: 5.073 s (100.9 tok/s), union 260.8 experts/layer in 56 batches, router sync 0.286 s, SSD wait 3.386 s, next-layer prefetch 0 experts, CPU share 5931 experts 0.727 s
+qwen4exp: bench P512 pass 0: prompt 5.07 s, decode 27.86 tok/s (work 32.0 ms, SSD wait 3.7 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 1.987 s (257.7 tok/s), union 260.9 experts/layer in 56 batches, router sync 0.689 s, SSD wait 0.437 s, next-layer prefetch 0 experts, CPU share 5862 experts 0.517 s
+qwen4exp: bench P512 pass 1: prompt 1.99 s, decode 44.27 tok/s (work 22.3 ms, SSD wait 0.2 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 2.051 s (249.7 tok/s), union 260.9 experts/layer in 56 batches, router sync 0.735 s, SSD wait 0.431 s, next-layer prefetch 0 experts, CPU share 5856 experts 0.532 s
+qwen4exp: bench P512 pass 2: prompt 2.05 s, decode 48.00 tok/s (work 20.7 ms, SSD wait 0.0 ms)
+ex-iq2-exact-a loadavg 10.74 11.70 10.45 vram_used 27176960 1235857408  start 16:57:48
+ex-iq2-exact-a rc=0 end 16:59:19 loadavg 8.11 10.46 10.11
+"prompt_tok_s_median": 126.477
+qwen4exp: prefill chunk 512 tokens at 0: 5.209 s (98.3 tok/s), union 261.0 experts/layer in 56 batches, router sync 0.372 s, SSD wait 3.903 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 0: prompt 5.21 s, decode 17.46 tok/s (work 48.2 ms, SSD wait 8.8 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.965 s (129.1 tok/s), union 261.0 experts/layer in 56 batches, router sync 1.564 s, SSD wait 1.640 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 1: prompt 3.97 s, decode 38.48 tok/s (work 22.8 ms, SSD wait 3.1 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 4.134 s (123.8 tok/s), union 261.0 experts/layer in 56 batches, router sync 1.752 s, SSD wait 1.633 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 2: prompt 4.13 s, decode 39.39 tok/s (work 22.3 ms, SSD wait 3.0 ms)
+ex-iq2-sh0-a loadavg 8.11 10.46 10.11 vram_used 27111424 1533460480  start 16:59:19
+ex-iq2-sh0-a rc=0 end 17:00:46 loadavg 7.22 9.50 9.80
+"prompt_tok_s_median": 135.165
+qwen4exp: prefill chunk 512 tokens at 0: 5.091 s (100.6 tok/s), union 261.2 experts/layer in 56 batches, router sync 0.280 s, SSD wait 4.039 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 0: prompt 5.09 s, decode 17.10 tok/s (work 48.3 ms, SSD wait 10.0 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.745 s (136.7 tok/s), union 261.2 experts/layer in 56 batches, router sync 1.503 s, SSD wait 1.662 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 1: prompt 3.75 s, decode 35.49 tok/s (work 24.9 ms, SSD wait 3.1 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.831 s (133.6 tok/s), union 261.2 experts/layer in 56 batches, router sync 1.570 s, SSD wait 1.694 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 2: prompt 3.83 s, decode 36.58 tok/s (work 24.1 ms, SSD wait 3.2 ms)
+ex-iq2-sh0-b loadavg 7.22 9.50 9.80 vram_used 27217920 1531699200  start 17:00:46
+ex-iq2-sh0-b rc=0 end 17:03:19 loadavg 8.46 9.15 9.62
+"prompt_tok_s_median": 133.507
+qwen4exp: prefill chunk 512 tokens at 0: 5.158 s (99.3 tok/s), union 261.2 experts/layer in 56 batches, router sync 0.278 s, SSD wait 4.004 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 0: prompt 5.16 s, decode 17.04 tok/s (work 48.5 ms, SSD wait 9.9 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.878 s (132.0 tok/s), union 261.2 experts/layer in 56 batches, router sync 1.593 s, SSD wait 1.658 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 1: prompt 3.88 s, decode 36.07 tok/s (work 24.3 ms, SSD wait 3.3 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.792 s (135.0 tok/s), union 261.2 experts/layer in 56 batches, router sync 1.502 s, SSD wait 1.642 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 2: prompt 3.79 s, decode 36.73 tok/s (work 24.1 ms, SSD wait 3.0 ms)
+ex-iq2-exact-b loadavg 8.46 9.15 9.62 vram_used 27111424 1531363328  start 17:03:19
+ex-iq2-exact-b rc=0 end 17:05:32 loadavg 6.83 8.47 9.31
+"prompt_tok_s_median": 126.935
+qwen4exp: prefill chunk 512 tokens at 0: 5.251 s (97.5 tok/s), union 261.0 experts/layer in 56 batches, router sync 0.371 s, SSD wait 3.917 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 0: prompt 5.25 s, decode 17.29 tok/s (work 48.0 ms, SSD wait 9.6 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 4.075 s (125.7 tok/s), union 261.0 experts/layer in 56 batches, router sync 1.695 s, SSD wait 1.662 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 1: prompt 4.07 s, decode 37.99 tok/s (work 23.2 ms, SSD wait 3.0 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 3.993 s (128.2 tok/s), union 261.0 experts/layer in 56 batches, router sync 1.627 s, SSD wait 1.651 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P512 pass 2: prompt 3.99 s, decode 37.94 tok/s (work 23.3 ms, SSD wait 2.9 ms)
+ex-iq2-def-b loadavg 6.83 8.47 9.31 vram_used 27111424 1531359232  start 17:05:32
+ex-iq2-def-b rc=0 end 17:08:32 loadavg 8.25 8.53 9.19
+"prompt_tok_s_median": 267.458
+qwen4exp: prefill chunk 512 tokens at 0: 5.078 s (100.8 tok/s), union 260.8 experts/layer in 56 batches, router sync 0.285 s, SSD wait 3.339 s, next-layer prefetch 0 experts, CPU share 5931 experts 0.798 s
+qwen4exp: bench P512 pass 0: prompt 5.08 s, decode 26.66 tok/s (work 33.7 ms, SSD wait 3.6 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 1.918 s (267.0 tok/s), union 260.9 experts/layer in 56 batches, router sync 0.614 s, SSD wait 0.426 s, next-layer prefetch 0 experts, CPU share 5862 experts 0.527 s
+qwen4exp: bench P512 pass 1: prompt 1.92 s, decode 44.55 tok/s (work 22.1 ms, SSD wait 0.3 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 1.910 s (268.0 tok/s), union 260.9 experts/layer in 56 batches, router sync 0.589 s, SSD wait 0.431 s, next-layer prefetch 0 experts, CPU share 5856 experts 0.528 s
+qwen4exp: bench P512 pass 2: prompt 1.91 s, decode 45.65 tok/s (work 21.8 ms, SSD wait 0.0 ms)
+ex-q8-def-a loadavg 8.25 8.53 9.19 vram_used 27226112 1538007040  start 17:08:32
+ex-q8-def-a rc=0 end 17:10:38 loadavg 13.08 9.71 9.51
+"prompt_tok_s_median": 10.356
+qwen4exp: prefill chunk 76 tokens at 0: 8.483 s (9.0 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.096 s, SSD wait 6.800 s, next-layer prefetch 0 experts, CPU share 7060 experts 1.204 s
+qwen4exp: bench P1chat76 pass 0: prompt 8.48 s, decode 4.77 tok/s (work 52.5 ms, SSD wait 156.8 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.346 s (10.3 tok/s), union 169.7 experts/layer in 48 batches, router sync 0.094 s, SSD wait 5.944 s, next-layer prefetch 0 experts, CPU share 6723 experts 1.159 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.35 s, decode 13.95 tok/s (work 52.1 ms, SSD wait 19.4 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.330 s (10.4 tok/s), union 169.7 experts/layer in 48 batches, router sync 0.092 s, SSD wait 5.944 s, next-layer prefetch 0 experts, CPU share 6723 experts 1.143 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.33 s, decode 13.85 tok/s (work 51.7 ms, SSD wait 20.3 ms)
+ex-q8-exact-a loadavg 13.08 9.71 9.51 vram_used 27213824 1531691008  start 17:10:38
+ex-q8-exact-a rc=0 end 17:12:46 loadavg 8.99 9.20 9.34
+"prompt_tok_s_median": 9.828
+qwen4exp: prefill chunk 76 tokens at 0: 8.506 s (8.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.114 s, SSD wait 7.754 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 0: prompt 8.51 s, decode 3.40 tok/s (work 60.6 ms, SSD wait 233.0 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.731 s (9.8 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.116 s, SSD wait 7.218 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.73 s, decode 5.48 tok/s (work 54.1 ms, SSD wait 128.4 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.736 s (9.8 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.114 s, SSD wait 7.169 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.74 s, decode 5.44 tok/s (work 54.0 ms, SSD wait 129.8 ms)
+ex-q8-sh0-a loadavg 8.99 9.20 9.34 vram_used 27205632 1531682816  start 17:12:46
+ex-q8-sh0-a rc=0 end 17:14:44 loadavg 9.33 9.14 9.29
+"prompt_tok_s_median": 9.863
+qwen4exp: prefill chunk 76 tokens at 0: 8.795 s (8.6 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.369 s, SSD wait 7.712 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 0: prompt 8.79 s, decode 3.36 tok/s (work 61.9 ms, SSD wait 234.9 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.708 s (9.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.097 s, SSD wait 7.246 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.71 s, decode 5.54 tok/s (work 53.2 ms, SSD wait 127.1 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.703 s (9.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.098 s, SSD wait 7.280 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.70 s, decode 5.57 tok/s (work 52.5 ms, SSD wait 127.0 ms)
+ex-q8-sh0-b loadavg 9.33 9.14 9.29 vram_used 27209728 1531682816  start 17:14:44
+ex-q8-sh0-b rc=0 end 17:17:30 loadavg 6.57 8.06 8.86
+"prompt_tok_s_median": 9.854
+qwen4exp: prefill chunk 76 tokens at 0: 9.077 s (8.4 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.107 s, SSD wait 8.416 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 0: prompt 9.08 s, decode 3.39 tok/s (work 62.6 ms, SSD wait 232.2 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.713 s (9.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.106 s, SSD wait 7.271 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.71 s, decode 5.35 tok/s (work 56.8 ms, SSD wait 129.9 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.712 s (9.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.106 s, SSD wait 7.269 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.71 s, decode 5.33 tok/s (work 56.7 ms, SSD wait 130.7 ms)
+ex-q8-exact-b loadavg 6.57 8.06 8.86 vram_used 27209728 1539088384  start 17:17:30
+ex-q8-exact-b rc=0 end 17:19:37 loadavg 7.42 7.65 8.59
+"prompt_tok_s_median": 9.810
+qwen4exp: prefill chunk 76 tokens at 0: 8.784 s (8.7 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.125 s, SSD wait 8.080 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 0: prompt 8.78 s, decode 3.31 tok/s (work 64.8 ms, SSD wait 236.5 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.747 s (9.8 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.126 s, SSD wait 7.229 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.75 s, decode 5.37 tok/s (work 56.3 ms, SSD wait 129.9 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.747 s (9.8 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.125 s, SSD wait 7.245 s, next-layer prefetch 0 experts, CPU share 0 experts 0.000 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.75 s, decode 5.36 tok/s (work 57.0 ms, SSD wait 129.4 ms)
+ex-q8-def-b loadavg 7.42 7.65 8.59 vram_used 27205632 1539084288  start 17:19:37
+ex-q8-def-b rc=0 end 17:21:56 loadavg 14.40 9.68 9.18
+"prompt_tok_s_median": 10.189
+qwen4exp: prefill chunk 76 tokens at 0: 8.557 s (8.9 tok/s), union 169.5 experts/layer in 48 batches, router sync 0.102 s, SSD wait 6.899 s, next-layer prefetch 0 experts, CPU share 7060 experts 1.118 s
+qwen4exp: bench P1chat76 pass 0: prompt 8.56 s, decode 4.68 tok/s (work 55.6 ms, SSD wait 157.8 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.358 s (10.3 tok/s), union 169.7 experts/layer in 48 batches, router sync 0.099 s, SSD wait 5.981 s, next-layer prefetch 0 experts, CPU share 6722 experts 1.106 s
+qwen4exp: bench P1chat76 pass 1: prompt 7.36 s, decode 13.75 tok/s (work 56.0 ms, SSD wait 16.5 ms)
+qwen4exp: prefill chunk 76 tokens at 0: 7.563 s (10.0 tok/s), union 169.7 experts/layer in 48 batches, router sync 0.297 s, SSD wait 6.049 s, next-layer prefetch 0 experts, CPU share 6722 experts 1.068 s
+qwen4exp: bench P1chat76 pass 2: prompt 7.56 s, decode 13.74 tok/s (work 55.2 ms, SSD wait 17.4 ms)
+ring-on-a loadavg 14.40 9.68 9.18 vram_used 27209728 1501945856  start 17:21:56
+ring-on-a rc=0 end 17:23:59 loadavg 12.35 10.02 9.34
+"prompt_tok_s_median": 181.468
+qwen4exp: prefill chunk 2333 tokens at 0: 12.985 s (179.7 tok/s), union 441.9 experts/layer in 76 batches, router sync 1.885 s, SSD wait 7.641 s, next-layer prefetch 4464 experts, CPU share 5582 experts 1.959 s
+qwen4exp: bench L1 pass 0: prompt 12.99 s, decode 8.07 tok/s (work 37.7 ms, SSD wait 86.1 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 12.839 s (181.7 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.900 s, SSD wait 8.257 s, next-layer prefetch 4268 experts, CPU share 5509 experts 1.768 s
+qwen4exp: bench L1 pass 1: prompt 12.84 s, decode 16.96 tok/s (work 33.3 ms, SSD wait 25.6 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 12.873 s (181.2 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.915 s, SSD wait 8.111 s, next-layer prefetch 4340 experts, CPU share 5509 experts 1.869 s
+qwen4exp: bench L1 pass 2: prompt 12.87 s, decode 16.75 tok/s (work 33.4 ms, SSD wait 26.1 ms)
+ring-off-a loadavg 12.35 10.02 9.34 vram_used 27209728 1525272576  start 17:23:59
+ring-off-a rc=0 end 17:26:05 loadavg 13.36 10.62 9.62
+"prompt_tok_s_median": 172.605
+qwen4exp: prefill chunk 2333 tokens at 0: 12.776 s (182.6 tok/s), union 441.9 experts/layer in 76 batches, router sync 1.739 s, SSD wait 6.797 s, next-layer prefetch 0 experts, CPU share 5582 experts 2.689 s
+qwen4exp: bench L1 pass 0: prompt 12.78 s, decode 8.81 tok/s (work 38.2 ms, SSD wait 74.9 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 13.494 s (172.9 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.768 s, SSD wait 7.982 s, next-layer prefetch 0 experts, CPU share 5509 experts 2.643 s
+qwen4exp: bench L1 pass 1: prompt 13.49 s, decode 18.81 tok/s (work 33.3 ms, SSD wait 19.7 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 13.539 s (172.3 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.764 s, SSD wait 7.980 s, next-layer prefetch 0 experts, CPU share 5509 experts 2.658 s
+qwen4exp: bench L1 pass 2: prompt 13.54 s, decode 18.55 tok/s (work 32.9 ms, SSD wait 20.9 ms)
+ring-off-b loadavg 13.36 10.62 9.62 vram_used 27111424 1515778048  start 17:26:05
+ring-off-b rc=0 end 17:28:18 loadavg 14.95 11.36 9.97
+"prompt_tok_s_median": 173.326
+qwen4exp: prefill chunk 2333 tokens at 0: 12.718 s (183.4 tok/s), union 441.9 experts/layer in 76 batches, router sync 1.723 s, SSD wait 7.259 s, next-layer prefetch 0 experts, CPU share 5582 experts 2.250 s
+qwen4exp: bench L1 pass 0: prompt 12.72 s, decode 8.92 tok/s (work 37.0 ms, SSD wait 74.8 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 13.472 s (173.2 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.749 s, SSD wait 8.367 s, next-layer prefetch 0 experts, CPU share 5509 experts 2.355 s
+qwen4exp: bench L1 pass 1: prompt 13.47 s, decode 18.89 tok/s (work 32.8 ms, SSD wait 20.1 ms)
+qwen4exp: prefill chunk 2333 tokens at 0: 13.448 s (173.5 tok/s), union 441.8 experts/layer in 76 batches, router sync 1.750 s, SSD wait 8.663 s, next-layer prefetch 0 experts, CPU share 5509 experts 2.078 s
+qwen4exp: bench L1 pass 2: prompt 13.45 s, decode 18.75 tok/s (work 32.8 ms, SSD wait 20.4 ms)
+ring-on-b loadavg 14.95 11.36 9.97 vram_used 27217920 1526427648  start 17:28:18

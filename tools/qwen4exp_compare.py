@@ -102,10 +102,15 @@ PROFILES = {
         "gemv_forced_rel_l2": 1e-4,              # single Q8 rounding flips, measured <= 6.3e-5
         "router_free": {"max_outside_escape": 0, "min_set_match": 0.0},
         "self_drift": S1_SELF_DRIFT,
-        "sset_floor": 0.685,                     # P1: S1 CPU vs Vulkan, token 4 (-ub alone: 0.610)
-        "sset_floor_inclusive": False,
-        "sset_prompt_flips": False,               # prompt argmax equal at every position
-        "measured": "T2.2 / P1 (docs/benchmarks/parity/2026-11-22)",
+        # S-set floor (fxw2, docs/benchmarks/parity/2026-11-24-fxw2/floors-q8.json): the largest oracle
+        # (-ub 512) top-2 margin where the oracle disagrees with itself on S1-S5, -ub 1 or Vulkan:
+        # S1 Vulkan, step 4 (0.6850844; -ub 1 alone: S3 step 15, 0.6100902). The oracle flips a
+        # prompt position against itself (S3 position 5 at -ub 1, margin 0.12203), so prompt flips
+        # are allowed within the floor, as on IQ2_XS.
+        "sset_floor": 0.6850844,
+        "sset_floor_inclusive": True,            # "within" the oracle's own disagreement
+        "sset_prompt_flips": True,
+        "measured": "T2.2 / P1 (docs/benchmarks/parity/2026-11-22); S-set floor fxw2 2026-11-24 from P1's dumps",
     },
     "iq2_xs": {
         "file": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-*.gguf (ISTA)",
@@ -118,13 +123,17 @@ PROFILES = {
         # oracle's own 3 (gaps 1.199e-3 / 1.320e-3 / 1.602e-3), and a set match no lower than its 293/384.
         "router_free": {"max_outside_escape": 3, "min_set_match": 293 / 384},
         "self_drift": {"l_last-47": 5.134e-2, "result_output": 4.406e-2},
-        # Largest oracle (-ub 512) top-2 margin where the two runs disagree: prompt position 0
-        # (0.14778); the first generated divergence is at step 6 (margin 0.04572).
-        "sset_floor": 0.14778,
+        # S-set floor (fxw2, docs/benchmarks/parity/2026-11-24-fxw2/floors-iq2.json): the largest oracle
+        # (-ub 512) top-2 margin where the oracle disagrees with itself on S1-S5, -ub 1 or Vulkan:
+        # S1 Vulkan, step 7 (0.2769775). -ub 1 alone: S1 prompt position 0 (0.14778, fx2's floor) and
+        # step 6 (0.04572). Prompt flips by the oracle against itself: S1 pos 0 (0.14778, both),
+        # S5 pos 0 (0.091, both), S3 pos 2 (0.04021, Vulkan).
+        "sset_floor": 0.2769775,
         "sset_floor_inclusive": True,            # "within" the oracle's own disagreement
-        "sset_prompt_flips": True,               # the oracle flips prompt position 0 against itself
-        "measured": "Q2's oracle dumps s1-iq2xs-oracle-cpu-g32x (-ub 512) and s1-iq2xs-oracle-cpu-ub1 (-ub 1), both "
-                    "oracle-run.sh --device none -t 6; numbers measured by fx2 2026-11-23",
+        "sset_prompt_flips": True,
+        "measured": "S1: Q2's oracle dumps s1-iq2xs-oracle-cpu-g32x (-ub 512) and s1-iq2xs-oracle-cpu-ub1 (-ub 1), "
+                    "oracle-run.sh --device none -t 6 (fx2 2026-11-23); S-set floor: fxw2 2026-11-24 over S1-S5, "
+                    "-ub 1 and Vulkan (Q5's and fxw2's dumps)",
     },
 }
 

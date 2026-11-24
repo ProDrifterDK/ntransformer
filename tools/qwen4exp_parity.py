@@ -18,9 +18,9 @@ rerun logits file, both runs must be byte-identical (determinism).
 --profile applies the DESIGN-v2b 7.2 S-set row with the per-file oracle self-disagreement floor of
 qwen4exp_compare.PROFILES instead (auto: by the oracle manifest's model file): prompt argmax equal
 at every position except where the oracle's own top-2 margin is within the floor, and a first
-generated divergence only where the oracle margin is within the floor (below it for q8_0, at most
-it for files whose floor was measured as the oracle's own disagreement, iq2_xs; prompt flips are
-allowed only by such a profile).
+generated divergence only where the oracle margin is within the floor (at most it: each file's floor
+is the largest margin at which the oracle disagreed with itself on S1-S5, -ub 1 or Vulkan; prompt
+flips are allowed only by a profile that says so).
 
 --engine-sha records the commit of the engine build that produced the logits (the dump's producer,
 not this checkout); without it ntransformer_sha is null and tool_sha is this checkout's HEAD.
@@ -280,18 +280,22 @@ def kl_report(specs, vocab, baseline):
     labels = {}
     for e in entries:
         lab = labels.setdefault(e["label"], {"prompts": [], "positions": 0, "kl_test_ref_sum": 0.0,
-                                             "kl_ref_test_sum": 0.0, "top1_sum": 0.0, "nonfinite": 0})
+                                             "kl_ref_test_sum": 0.0, "top1_sum": 0.0, "nonfinite": 0,
+                                             "kl_test_ref_max": 0.0, "kl_ref_test_max": 0.0})
         lab["prompts"].append(e["prompt"])
         lab["positions"] += e["positions"]
         lab["kl_test_ref_sum"] += e["kl_test_ref_mean"] * e["positions"]
         lab["kl_ref_test_sum"] += e["kl_ref_test_mean"] * e["positions"]
         lab["top1_sum"] += e["top1_agree"] * e["positions"]
         lab["nonfinite"] += e["test_nonfinite"]
+        lab["kl_test_ref_max"] = max(lab["kl_test_ref_max"], e["kl_test_ref_max"])
+        lab["kl_ref_test_max"] = max(lab["kl_ref_test_max"], max(e["kl_ref_test"]))
     summary = {}
     for k, lab in labels.items():
         n = lab["positions"]
         summary[k] = {"prompts": lab["prompts"], "positions": n, "kl_test_ref_mean": lab["kl_test_ref_sum"] / n,
                       "kl_ref_test_mean": lab["kl_ref_test_sum"] / n, "top1_agree": lab["top1_sum"] / n,
+                      "kl_test_ref_max": lab["kl_test_ref_max"], "kl_ref_test_max": lab["kl_ref_test_max"],
                       "nonfinite": lab["nonfinite"]}
     gate = {}
     base = summary.get(baseline)
@@ -354,7 +358,8 @@ def main():
         for k, v in rep["summary"].items():
             g = rep["gate"].get(k)
             print(f"{k:>14} set: KL(test||ref) {v['kl_test_ref_mean']:.6f}  KL(ref||test) {v['kl_ref_test_mean']:.6f}  "
-                  f"top1 {v['top1_agree']:.4f}  ({v['positions']} pos)"
+                  f"top1 {v['top1_agree']:.4f}  max {v['kl_test_ref_max']:.6f} / {v['kl_ref_test_max']:.6f}  "
+                  f"({v['positions']} pos)"
                   + ("" if g is None else f"  -> {'PASS' if g['pass'] else 'FAIL'} vs {args.kl_baseline}"))
         print(f"all pass: {rep['all_pass']}")
         return 0 if rep["all_pass"] else 1

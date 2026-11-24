@@ -1,0 +1,121 @@
+par-q8-pg-s1-r1 loadavg 10.39 7.87 7.94 vram_used 27086848 1246162944  start 16:09:32
+par-q8-pg-s1-r1 rc=0 end 16:10:03 sha 12429824f2e34af5 |  non-finite logits: 0 over 39 | NVMe miss 50.9% (3840 accesses)
+par-q8-pg-s1-r2 loadavg 9.17 7.80 7.92 vram_used 27074560 1246134272  start 16:10:03
+par-q8-pg-s1-r2 rc=0 end 16:11:27 sha 12429824f2e34af5 |  non-finite logits: 0 over 39 | NVMe miss 50.9% (3840 accesses)
+par-q8-pg-s2-r1 loadavg 9.94 8.45 8.13 vram_used 27074560 1245020160  start 16:11:27
+par-q8-pg-s2-r1 rc=0 end 16:12:56 sha d2f746c1b90d039e |  non-finite logits: 0 over 46 | NVMe miss 42.8% (7200 accesses)
+par-q8-pg-s2-r2 loadavg 7.78 7.93 7.97 vram_used 27074560 1245020160  start 16:12:56
+par-q8-pg-s2-r2 rc=0 end 16:17:01 sha d2f746c1b90d039e |  non-finite logits: 0 over 46 | NVMe miss 42.8% (7200 accesses)
+par-q8-pg-s3-r1 loadavg 16.29 13.67 10.34 vram_used 27074560 1224454144  start 16:17:01
+par-q8-pg-s3-r1 rc=0 end 16:17:21 sha 9e934555e254d1bd |  non-finite logits: 0 over 51 | NVMe miss 46.3% (9600 accesses)
+par-q8-pg-s3-r2 loadavg 14.81 13.51 10.36 vram_used 27074560 1224454144  start 16:17:21
+par-q8-pg-s3-r2 rc=0 end 16:17:47 sha 9e934555e254d1bd |  non-finite logits: 0 over 51 | NVMe miss 46.3% (9600 accesses)
+par-q8-pg-s4-r1 loadavg 11.91 12.92 10.25 vram_used 27074560 1224454144  start 16:17:47
+par-q8-pg-s4-r1 rc=0 end 16:18:07 sha 61a67ea62f36dc32 |  non-finite logits: 0 over 43 | NVMe miss 41.2% (5760 accesses)
+par-q8-pg-s4-r2 loadavg 10.17 12.46 10.15 vram_used 27074560 1223340032  start 16:18:07
+par-q8-pg-s4-r2 rc=0 end 16:18:27 sha 61a67ea62f36dc32 |  non-finite logits: 0 over 43 | NVMe miss 41.2% (5760 accesses)
+par-q8-pg-s5-r1 loadavg 9.89 12.26 10.14 vram_used 27074560 1223340032  start 16:18:27
+par-q8-pg-s5-r1 rc=0 end 16:18:40 sha eb6cb50ec53688e9 |  non-finite logits: 0 over 36 | NVMe miss 64.8% (2400 accesses)
+par-q8-pg-s5-r2 loadavg 9.83 12.17 10.13 vram_used 27074560 1224454144  start 16:18:40
+par-q8-pg-s5-r2 rc=0 end 16:18:53 sha eb6cb50ec53688e9 |  non-finite logits: 0 over 36 | NVMe miss 64.8% (2400 accesses)
+par-iq2-pg-s1-r1 loadavg 9.00 11.87 10.06 vram_used 27074560 1224454144  start 16:18:53
+par-iq2-pg-s1-r1 rc=0 end 16:19:02 sha 6016aeec93501ea8 |  non-finite logits: 0 over 39 | NVMe miss 50.6% (3840 accesses)
+s1-q8-sh1-a loadavg 8.00 11.56 9.98 vram_used 27074560 1224454144  start 16:19:02
+s1-q8-sh1-a rc=0 end 16:19:08 sha 58ee7653131595d4 | prefill chunk 8 tokens at 0: 2.310 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1948 accesses)
+s1-q8-sh0 loadavg 9.44 11.80 10.07 vram_used 27074560 1223340032  start 16:19:08
+s1-q8-sh0 rc=0 end 16:19:13 sha f82cfd5592a99551 | prefill chunk 8 tokens at 0: 2.368 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1957 accesses)
+s1-q8-sh1-b loadavg 9.41 11.75 10.06 vram_used 27074560 1224454144  start 16:19:13
+s1-q8-sh1-b rc=0 end 16:19:19 sha 58ee7653131595d4 | prefill chunk 8 tokens at 0: 2.333 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1948 accesses)
+s1-iq2-sh1-a loadavg 8.89 11.61 10.02 vram_used 27074560 1219145728  start 16:19:19
+s1-iq2-sh1-a rc=0 end 16:19:23 sha e9a68944915f67ad | prefill chunk 8 tokens at 0: 1.450 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1941 accesses)
+s1-iq2-sh0 loadavg 8.42 11.47 9.99 vram_used 27168768 1219403776  start 16:19:23
+s1-iq2-sh0 rc=0 end 16:19:28 sha 39865ce5116dee42 | prefill chunk 8 tokens at 0: 1.442 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1949 accesses)
+s1-iq2-sh1-b loadavg 8.07 11.34 9.95 vram_used 27074560 1220259840  start 16:19:28
+s1-iq2-sh1-b rc=0 end 16:19:32 sha e9a68944915f67ad | prefill chunk 8 tokens at 0: 1.429 s; non-finite logits: 0 over 8 | NVMe miss 100.0% (1941 accesses)
+s1-iq2-sh1-prof loadavg 9.26 11.54 10.02 vram_used 27074560 1219145728  start 16:19:32
+s1-iq2-sh1-prof rc=0 end 16:19:38 sha e9a68944915f67ad | prefill chunk 8 tokens at 0: 1.300 s; non-finite logits: 0 over 8 | NVMe miss 86.5% (1941 accesses)
+kl-q8-pg-prose loadavg 9.40 11.53 10.03 vram_used 27074560 1219145728  start 16:19:38
+kl-q8-pg-prose rc=0 end 16:19:59 sha 8bffa9a968e0221b | prefill chunk 512 tokens at 0: 16.309 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14705 accesses)
+kl-q8-pg-code loadavg 12.67 12.10 10.25 vram_used 27074560 1219145728  start 16:19:59
+kl-q8-pg-code rc=0 end 16:20:19 sha 34d39d4a43c4fdd9 | prefill chunk 512 tokens at 0: 16.392 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14795 accesses)
+kl-q8-pg-chat loadavg 13.78 12.37 10.38 vram_used 27074560 1219145728  start 16:20:19
+kl-q8-pg-chat rc=0 end 16:20:38 sha db4789e27cb178bf | prefill chunk 496 tokens at 0: 15.918 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14306 accesses)
+kl-q8-pg-spanish loadavg 15.62 12.85 10.57 vram_used 27148288 1494228992  start 16:20:38
+kl-q8-pg-spanish rc=0 end 16:22:21 sha d897ea1086342dbb | prefill chunk 469 tokens at 0: 14.271 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (12584 accesses)
+kl-q8-pc-prose loadavg 11.73 11.75 10.38 vram_used 27152384 1470177280  start 16:22:21
+kl-q8-pc-prose rc=0 end 16:23:56 sha 8bffa9a968e0221b | prefill chunk 512 tokens at 0: 16.492 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14705 accesses)
+kl-q8-pc-code loadavg 13.64 12.21 10.66 vram_used 27127808 1436151808  start 16:23:56
+kl-q8-pc-code rc=0 end 16:25:30 sha 34d39d4a43c4fdd9 | prefill chunk 512 tokens at 0: 16.393 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14795 accesses)
+kl-q8-pc-chat loadavg 13.05 12.18 10.79 vram_used 27140096 1501622272  start 16:25:30
+kl-q8-pc-chat rc=0 end 16:27:12 sha db4789e27cb178bf | prefill chunk 496 tokens at 0: 16.126 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14306 accesses)
+kl-q8-pc-spanish loadavg 12.13 11.65 10.72 vram_used 27140096 1541496832  start 16:27:12
+kl-q8-pc-spanish rc=0 end 16:27:37 sha d897ea1086342dbb | prefill chunk 469 tokens at 0: 14.534 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (12584 accesses)
+kl-q8-mx-prose loadavg 12.18 11.69 10.76 vram_used 27131904 1636417536  start 16:27:37
+kl-q8-mx-prose rc=0 end 16:28:50 sha 8bffa9a968e0221b | prefill chunk 512 tokens at 0: 16.258 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14705 accesses)
+kl-q8-mx-code loadavg 11.46 11.22 10.64 vram_used 27140096 1493229568  start 16:28:50
+kl-q8-mx-code rc=0 end 16:29:17 sha 34d39d4a43c4fdd9 | prefill chunk 512 tokens at 0: 16.533 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14795 accesses)
+kl-q8-mx-chat loadavg 13.29 11.70 10.82 vram_used 27144192 1529872384  start 16:29:17
+kl-q8-mx-chat rc=0 end 16:29:44 sha db4789e27cb178bf | prefill chunk 496 tokens at 0: 16.014 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14306 accesses)
+kl-q8-mx-spanish loadavg 15.36 12.29 11.04 vram_used 27131904 1434054656  start 16:29:44
+kl-q8-mx-spanish rc=0 end 16:30:09 sha d897ea1086342dbb | prefill chunk 469 tokens at 0: 14.471 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (12584 accesses)
+kl-q8-pg0-prose loadavg 14.79 12.32 11.08 vram_used 27148288 1530986496  start 16:30:09
+kl-q8-pg0-prose rc=0 end 16:30:36 sha 9a7a197ddbe35c1a | prefill chunk 512 tokens at 0: 16.284 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14697 accesses)
+kl-q8-pg0-code loadavg 11.26 11.68 10.90 vram_used 27144192 1529864192  start 16:30:36
+kl-q8-pg0-code rc=0 end 16:31:06 sha 46c0df0d3bd6d6a1 | prefill chunk 512 tokens at 0: 16.569 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14800 accesses)
+kl-q8-pg0-chat loadavg 11.35 11.66 10.92 vram_used 27136000 1551945728  start 16:31:06
+kl-q8-pg0-chat rc=0 end 16:31:39 sha d285a74f05014614 | prefill chunk 496 tokens at 0: 15.876 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14319 accesses)
+kl-q8-pg0-spanish loadavg 9.97 11.26 10.81 vram_used 27131904 1635426304  start 16:31:39
+kl-q8-pg0-spanish rc=0 end 16:32:41 sha 06453bb6bd7a241a | prefill chunk 469 tokens at 0: 14.467 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (12586 accesses)
+kl-iq2-pg-prose loadavg 7.88 10.24 10.47 vram_used 27136000 1513082880  start 16:32:41
+kl-iq2-pg-prose rc=0 end 16:34:18 sha 0f7f7947f3a64353 | prefill chunk 512 tokens at 0: 9.209 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-pg-code loadavg 12.78 10.71 10.58 vram_used 27140096 1536946176  start 16:34:18
+kl-iq2-pg-code rc=0 end 16:37:07 sha 60f5c515d0af3090 | prefill chunk 512 tokens at 0: 9.371 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-pg-chat loadavg 9.92 10.22 10.41 vram_used 27136000 1434165248  start 16:37:07
+kl-iq2-pg-chat rc=0 end 16:38:38 sha 91612cc2d0e258c3 | prefill chunk 496 tokens at 0: 9.111 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14024 accesses)
+kl-iq2-pg-spanish loadavg 9.06 9.75 10.22 vram_used 27136000 1432068096  start 16:38:38
+kl-iq2-pg-spanish rc=0 end 16:42:29 sha 5d15b51d0866f4ee | prefill chunk 469 tokens at 0: 7.775 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (11841 accesses)
+kl-iq2-pc-prose loadavg 9.95 8.82 9.66 vram_used 27127808 1429716992  start 16:42:29
+kl-iq2-pc-prose rc=0 end 16:46:45 sha 0f7f7947f3a64353 | prefill chunk 512 tokens at 0: 9.368 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-pc-code loadavg 13.43 9.45 9.59 vram_used 27144192 1537306624  start 16:46:45
+kl-iq2-pc-code rc=0 end 16:50:40 sha 60f5c515d0af3090 | prefill chunk 512 tokens at 0: 9.376 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-pc-chat loadavg 10.65 8.92 9.26 vram_used 27148288 1554087936  start 16:50:40
+kl-iq2-pc-chat rc=0 end 16:56:34 sha 91612cc2d0e258c3 | prefill chunk 496 tokens at 0: 9.095 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14024 accesses)
+kl-q8-tok-prose loadavg 9.38 10.09 10.37 vram_used 27140096 14474588160  start 16:37:17
+kl-q8-tok-prose rc=0 end 16:40:55 sha e16bcd8bcb86eb63 |  non-finite logits: 0 over 512 | NVMe miss 34.3% (245760 accesses)
+kl-q8-tok-code loadavg 6.62 8.48 9.68 vram_used 27136000 1528881152  start 16:40:55
+kl-q8-tok-code rc=0 end 16:45:06 sha a7263d7710bc38f9 |  non-finite logits: 0 over 512 | NVMe miss 37.9% (245760 accesses)
+kl-q8-tok-chat loadavg 6.94 8.07 9.25 vram_used 27144192 1539403776  start 16:45:06
+kl-q8-tok-chat rc=0 end 16:49:15 sha 076645a8fabaf894 |  non-finite logits: 0 over 496 | NVMe miss 38.0% (238080 accesses)
+kl-q8-tok-spanish loadavg 7.11 8.27 9.11 vram_used 27140096 1496317952  start 16:49:15
+kl-q8-tok-spanish rc=0 end 16:52:24 sha 12e222355ce7c758 |  non-finite logits: 0 over 469 | NVMe miss 23.1% (225120 accesses)
+kl-iq2-tok-prose loadavg 7.78 8.43 9.04 vram_used 27131904 1701904384  start 16:52:24
+kl-iq2-tok-prose rc=0 end 16:57:07 sha bb5cb51bfc8a48d5 |  non-finite logits: 0 over 512 | NVMe miss 8.8% (245760 accesses)
+kl-iq2-tok-code loadavg 11.54 12.00 10.49 vram_used 27074560 1235513344  start 16:57:07
+kl-iq2-tok-code rc=0 end 16:58:34 sha 36aa4be7bd6ef54d |  non-finite logits: 0 over 512 | NVMe miss 10.3% (245760 accesses)
+kl-iq2-tok-chat loadavg 7.89 10.82 10.21 vram_used 27074560 1237606400  start 16:58:34
+kl-iq2-tok-chat rc=0 end 17:00:13 sha aa2fd3c000584c02 |  non-finite logits: 0 over 496 | NVMe miss 10.4% (238080 accesses)
+kl-iq2-tok-spanish loadavg 7.06 9.75 9.89 vram_used 27181056 1854697472  start 17:00:13
+kl-iq2-tok-spanish rc=0 end 17:02:47 sha 33c2f0767c611f4c |  non-finite logits: 0 over 469 | NVMe miss 6.5% (225120 accesses)
+kl-iq2-pg0-prose loadavg 15.66 11.08 9.91 vram_used 27369472 14966059008  start 16:54:39
+kl-iq2-pg0-prose rc=0 end 16:57:31 sha 5f8d5dbfcf564d5c | prefill chunk 512 tokens at 0: 9.539 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14513 accesses)
+kl-iq2-pg0-code loadavg 10.74 11.78 10.45 vram_used 27140096 1551568896  start 16:57:31
+kl-iq2-pg0-code rc=0 end 16:58:57 sha 1091a41cac216439 | prefill chunk 512 tokens at 0: 9.347 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14535 accesses)
+kl-iq2-pg0-chat loadavg 8.64 10.71 10.18 vram_used 27136000 1582927872  start 16:58:57
+kl-iq2-pg0-chat rc=0 end 17:00:25 sha 79e6f5d1575e1519 | prefill chunk 496 tokens at 0: 9.065 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14034 accesses)
+kl-iq2-pg0-spanish loadavg 7.43 9.74 9.88 vram_used 27172864 1828179968  start 17:00:25
+kl-iq2-pg0-spanish rc=0 end 17:02:58 sha 51e2b3b8310c3240 | prefill chunk 469 tokens at 0: 7.740 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (11832 accesses)
+cset-iq2-l1-ex-c8192 loadavg 7.89 9.09 9.61 vram_used 27168768 1740967936  start 17:02:58
+cset-iq2-l1-ex-c8192 rc=0 end 17:05:10 sha /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/fxw2/eng/cset-iq2-l1-ex-c8192.json 2333 2c5a707838ad1202 nonfinite 0 | prefill chunk 2333 tokens at 0: 16.721 s; non-finite logits: 0 over 2333 | NVMe miss 77.9% (21198 accesses)
+cset-iq2-l1-ex-c64 loadavg 8.06 8.81 9.44 vram_used 27213824 1536163840  start 17:05:10
+cset-iq2-l1-ex-c64 rc=0 end 17:08:15 sha /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/fxw2/eng/cset-iq2-l1-ex-c64.json 2333 2c5a707838ad1202 nonfinite 0 | prefill chunk 64 tokens at 0: 3.584 s;prefill chunk 64 tokens at 64: 2.451 s;prefill chunk 64 tokens at 128: 1.217 s;prefill chunk 64 tokens at 192: 1.511 s;prefill chunk 64 tokens at 256: 1.575 s;prefill chunk 64 tokens at 320: 1.202 s;prefill chunk 64 tokens at 384: 1.163 s;prefill chunk 64 tokens at 448: 1.275 s;prefill chunk 64 tokens at 512: 1.281 s;prefill chunk 64 tokens at 576: 1.246 s;prefill chunk 64 tokens at 640: 1.410 s;prefill chunk 64 tokens at 704: 1.217 s;prefill chunk 64 tokens at 768: 1.783 s;prefill chunk 64 tokens at 832: 1.312 s;prefill chunk 64 tokens at 896: 1.437 s;prefill chunk 64 tokens at 960: 1.139 s;prefill chunk 64 tokens at 1024: 2.533 s;prefill chunk 64 tokens at 1088: 1.118 s;prefill chunk 64 tokens at 1152: 0.878 s;prefill chunk 64 tokens at 1216: 0.840 s;prefill chunk 64 tokens at 1280: 1.089 s;prefill chunk 64 tokens at 1344: 0.830 s;prefill chunk 64 tokens at 1408: 0.741 s;prefill chunk 64 tokens at 1472: 2.569 s;prefill chunk 64 tokens at 1536: 2.918 s;prefill chunk 64 tokens at 1600: 3.165 s;prefill chunk 64 tokens at 1664: 3.354 s;prefill chunk 64 tokens at 1728: 3.639 s;prefill chunk 64 tokens at 1792: 2.476 s;prefill chunk 64 tokens at 1856: 2.808 s;prefill chunk 64 tokens at 1920: 2.813 s;prefill chunk 64 tokens at 1984: 1.205 s;prefill chunk 64 tokens at 2048: 1.025 s;prefill chunk 64 tokens at 2112: 1.026 s;prefill chunk 64 tokens at 2176: 1.420 s;prefill chunk 64 tokens at 2240: 3.465 s;prefill chunk 29 tokens at 2304: 1.571 s; non-finite logits: 0 over 2333 | NVMe miss 39.9% (239799 accesses)
+kl-iq2-pc-spanish loadavg 8.12 8.53 9.20 vram_used 27111424 1538760704  start 17:08:15
+kl-iq2-pc-spanish rc=0 end 17:10:10 sha 5d15b51d0866f4ee | prefill chunk 469 tokens at 0: 7.734 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (11841 accesses)
+kl-iq2-mx-prose loadavg 10.05 8.94 9.26 vram_used 27172864 1743200256  start 17:10:10
+kl-iq2-mx-prose rc=0 end 17:12:17 sha 0f7f7947f3a64353 | prefill chunk 512 tokens at 0: 9.335 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-mx-code loadavg 9.24 9.25 9.36 vram_used 27181056 1785470976  start 17:12:17
+kl-iq2-mx-code rc=0 end 17:14:14 sha 60f5c515d0af3090 | prefill chunk 512 tokens at 0: 9.339 s; non-finite logits: 0 over 512 | NVMe miss 100.0% (14530 accesses)
+kl-iq2-mx-chat loadavg 10.24 9.27 9.33 vram_used 27156480 1532518400  start 17:14:14
+kl-iq2-mx-chat rc=0 end 17:17:00 sha 91612cc2d0e258c3 | prefill chunk 496 tokens at 0: 9.025 s; non-finite logits: 0 over 496 | NVMe miss 100.0% (14024 accesses)
+kl-iq2-mx-spanish loadavg 6.74 8.25 8.95 vram_used 27176960 1912406016  start 17:17:00
+kl-iq2-mx-spanish rc=0 end 17:19:07 sha 5d15b51d0866f4ee | prefill chunk 469 tokens at 0: 7.734 s; non-finite logits: 0 over 469 | NVMe miss 100.0% (11841 accesses)
+plan-rest-done
