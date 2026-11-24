@@ -1,0 +1,29 @@
+prompt pass  ours acc (acc/off)   strata acc (acc/off)  diff     same text
+S1    0     0.6790 ( 55/ 81)     0.5914 ( 55/ 93)    +0.0876  True
+S2    0     0.9579 ( 91/ 95)     0.9674 ( 89/ 92)    -0.0095  True
+P512  0     0.9886 ( 87/ 88)     0.8429 ( 59/ 70)    +0.1458  True
+S1    1     0.8710 ( 81/ 93)     0.8101 ( 64/ 79)    +0.0608  True
+S2    1     0.9579 ( 91/ 95)     0.9263 ( 88/ 95)    +0.0316  True
+P512  1     0.6526 ( 62/ 95)     0.6421 ( 61/ 95)    +0.0105  True
+S1    2     0.8229 ( 79/ 96)     0.7379 ( 76/103)    +0.0851  True
+S2    2     0.9579 ( 91/ 95)     0.9341 ( 85/ 91)    +0.0238  True
+P512  2     0.5854 ( 72/123)     0.6250 ( 75/120)    -0.0396  True
+S1    3     0.8350 ( 86/103)     0.8317 ( 84/101)    +0.0033  True
+S2    3     0.9579 ( 91/ 95)     0.8980 ( 88/ 98)    +0.0599  True
+P512  3     0.6596 ( 62/ 94)     0.6300 ( 63/100)    +0.0296  True
+S1    4     0.9231 ( 84/ 91)     0.8000 ( 76/ 95)    +0.1231  True
+S2    4     0.9579 ( 91/ 95)     0.9348 ( 86/ 92)    +0.0231  True
+P512  4     0.9886 ( 87/ 88)     0.8734 ( 69/ 79)    +0.1152  True
+S1    5     0.7841 ( 69/ 88)     0.7500 ( 69/ 92)    +0.0341  True
+S2    5     0.9485 ( 92/ 97)     0.9053 ( 86/ 95)    +0.0432  True
+P512  5     0.9888 ( 88/ 89)     0.8806 ( 59/ 67)    +0.1082  True
+S1    6     0.9651 ( 83/ 86)     0.9125 ( 73/ 80)    +0.0526  True
+S2    6     0.9485 ( 92/ 97)     0.9158 ( 87/ 95)    +0.0327  True
+P512  6     0.6832 ( 69/101)     0.6698 ( 71/106)    +0.0134  True
+A1 same text in every run: PASS
+A2 S1   teacher-forced on Strata's texts, reps 1-6: ours median 0.8530 vs Strata 0.805 (its reps' median 0.8051), diff +0.0480: PASS
+A2 S2   teacher-forced on Strata's texts, reps 1-6: ours median 0.9579 vs Strata 0.921 (its reps' median 0.9211), diff +0.0369: PASS
+A2 P512 teacher-forced on Strata's texts, reps 1-6: ours median 0.6714 vs Strata 0.656 (its reps' median 0.6560), diff +0.0154: PASS
+A3 mtp-acc-v3.json S1   free-running (own greedy text): acceptance median 0.8750 vs Strata 0.805 (diff +0.0700), decode 15.14 tok/s, n 1
+A3 mtp-acc-v3.json S2   free-running (own greedy text): acceptance median 0.9579 vs Strata 0.921 (diff +0.0369), decode 11.29 tok/s, n 1
+A3 mtp-acc-v3.json P512 free-running (own greedy text): acceptance median 0.6972 vs Strata 0.656 (diff +0.0412), decode 17.12 tok/s, n 1
