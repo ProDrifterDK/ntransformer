@@ -18,6 +18,7 @@
 #include "q4x_hc.h"
 #include "q4x_model.h"
 #include "q4x_moe.h"
+#include "q4x_mtp.h"
 #include "q4x_ple.h"
 #include "q4x_ple_store.h"
 #include "q4x_prefetch.h"
@@ -438,6 +439,8 @@ void EngineOptions::from_env() {
     route_tail_skip = env_int("Q4X_ROUTE_TAIL_SKIP", route_tail_skip, 0, 9);
     route_prior = (float)env_double("Q4X_ROUTE_PRIOR", route_prior);
     hc_q8 = env_int("Q4X_HC_Q8", hc_q8 ? 1 : 0, 0, 1) != 0;
+    if (const char* p = std::getenv("Q4X_MTP_HEAD"); p && *p) mtp_head = p;
+    mtp_min_p = (float)std::min(1.0, std::max(0.0, env_double("Q4X_MTP_MIN_P", mtp_min_p)));
 }
 
 std::string approximate_modes(const EngineOptions& opt) {
@@ -531,7 +534,22 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
         *err = "more layers than the planner holds";
         return false;
     }
-    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx, opt->hc_q8);
+    moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx, opt->hc_q8);
+    // Q4X_MTP_HEAD (Q7c): the head is checked against the model here and its device bytes are the
+    // planner's MTP reservation; a refused head is an error, not a silent MTP off.
+    if (!opt->mtp_head.empty()) {
+        GGUFLoader hl;
+        if (!hl.load(opt->mtp_head)) {
+            *err = "cannot read the MTP head " + opt->mtp_head;
+            return false;
+        }
+        std::string herr;
+        fp.mtp_head = mtp_head_check(hl, cfg, opt->ctx, &herr);
+        if (!fp.mtp_head) {
+            *err = "MTP head " + opt->mtp_head + " refused: " + herr;
+            return false;
+        }
+    }
     for (int l = 0; l < fp.n_layers; ++l) {
         if (fp.pair[l] < 0) {
             *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
@@ -797,6 +815,23 @@ struct Engine::Impl {
         float* logits = nullptr;                   // [kMaxWindow][vocab]
         std::optional<PleHasher> hasher;           // the n-gram hasher before the window
     } win;
+
+    // ---- MTP draft block (Q7c, q4x_mtp.h) ------------------------------------------------------
+    // mtp_rows[r]: the final residual X of the last plain step (r = 0) or of window row r. The
+    // block's cell c pairs R_c with the token at c + 1, so cell c is caught up once that token is
+    // known: at the next step(), or at commit() for the accepted rows. mtp_cells = cells with real
+    // K/V (later cells may hold a draft chain's, overwritten before any read). mtp_last_row: the
+    // row of mtp_rows holding R at n_past - 1, -1 when it is gone (n_keep 0, or a window opened
+    // without a draft before it).
+    std::unique_ptr<GGUFLoader> mtp_ld;
+    std::unique_ptr<MtpBlock> mtp;
+    MtpEnv menv;
+    float* mtp_rows = nullptr;
+    int mtp_cells = 0, mtp_last_row = -1, mtp_slot = 0;
+    static constexpr int kMtpEmbSlots = 8;   // embeddings staged between two syncs (<= kMaxWindow + 1)
+    float *h_memb = nullptr, *memb_d = nullptr;
+    uint8_t *h_mrow = nullptr, *mrow_d = nullptr;
+    int32_t* h_mout = nullptr;   // pinned: the draft's id and its probability's bits
 
     // stats
     EngineStats st;
@@ -1358,6 +1393,35 @@ struct Engine::Impl {
             pmail.host = dev;
             pmail.counter = dalloc<int32_t>(1);
             pf.init(pmail_h, n_used, cfg.n_expert);
+        }
+
+        // ---- MTP head (Q7c): loaded only when the plan keeps MTP ----
+        if (!opt.mtp_head.empty() && opt.plan.mtp_depth > 0) {
+            mtp_ld = std::make_unique<GGUFLoader>();
+            if (!mtp_ld->load(opt.mtp_head)) throw std::runtime_error("qwen4exp: cannot read the MTP head " + opt.mtp_head);
+            mtp = std::make_unique<MtpBlock>(*mtp_ld, cfg, opt.ctx);
+            dev_bytes += mtp->device_bytes();
+            menv.s = s;
+            menv.act = &actx;
+            menv.hd = hd;
+            menv.hcs = hcs;
+            menv.ashape = ashape;
+            menv.rp = rp;
+            menv.w_out = w_out;
+            menv.vocab = cfg.vocab_size;
+            mtp_rows = dalloc<float>((size_t)Engine::kMaxWindow * HD, false);
+            h_memb = halloc<float>((size_t)kMtpEmbSlots * H);
+            memb_d = dalloc<float>((size_t)kMtpEmbSlots * H, false);
+            if (tok_type != GGMLType::Q8_0) {
+                h_mrow = halloc<uint8_t>((size_t)kMtpEmbSlots * tok_row_bytes);
+                mrow_d = dalloc<uint8_t>((size_t)kMtpEmbSlots * tok_row_bytes, false);
+            }
+            h_mout = halloc<int32_t>(2);
+            if (opt.verbose)
+                fprintf(stderr, "qwen4exp: MTP head %s: %.3f GB in VRAM, depth %d, min-p %.2f\n", opt.mtp_head.c_str(),
+                        mtp->device_bytes() / 1e9, opt.plan.mtp_depth, (double)opt.mtp_min_p);
+        } else if (!opt.mtp_head.empty() && opt.verbose) {
+            fprintf(stderr, "qwen4exp: MTP head given, MTP off by the plan (Q4X_MTP_DEPTH forces it)\n");
         }
 
         // ---- PLE store and hash ----
@@ -2410,6 +2474,12 @@ struct Engine::Impl {
                 for (int j = 0; j < 32; ++j) h_emb[b * 32 + j] = (float)q[j] * d;
             }
         }
+        // MTP: cell n_past - 1 pairs the last step's residual with this token (Q7c). Window rows
+        // never do this: their cells are caught up at commit().
+        if (mtp && win.t < 0 && n_past > 0 && mtp_last_row == 0 && mtp_cells == n_past - 1) {
+            mtp->front(n_past - 1, mtp_rows, mtp_embed(token), menv);
+            mtp_cells = n_past;
+        }
         int32_t pos = n_past;
         attn_text_positions(&pos, 1, h_pos4);
         ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
@@ -2508,6 +2578,12 @@ struct Engine::Impl {
             D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
         }
         seg_end();
+        if (mtp) {   // this position's final residual, for the block's cell n_past (Q7c)
+            ck(cudaMemcpyAsync(mtp_rows + (size_t)std::max(win.t, 0) * HD, X, (size_t)HD * sizeof(float),
+                               cudaMemcpyDeviceToDevice, s),
+               "MTP residual row");
+            if (win.t < 0) mtp_last_row = 0;
+        }
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
         // Window boundary (I7 rule 2, Q9's cadence): this step's token is committed; each multiple
@@ -2680,6 +2756,17 @@ struct Engine::Impl {
             verify_gdn_commit(ca, da, n_keep, win.conv, win.out, s);
         }
         if (!cfg.ple_layers.empty()) verify_ple_commit(pd, ple_conv, win.ple_saved, win.ple_normed, n_keep, s);
+        if (mtp) {   // the accepted rows' cells whose next token is now known (Q7c)
+            if (n_keep >= 1 && mtp_cells == win.p0) {
+                for (int t = 0; t + 1 < n_keep; ++t)
+                    mtp->front(win.p0 + t, mtp_rows + (size_t)t * cfg.hc_mult * cfg.hidden, mtp_embed(win.tokens[t + 1]),
+                               menv);
+                mtp_cells = win.p0 + n_keep - 1;
+                mtp_last_row = n_keep - 1;
+            } else {
+                mtp_last_row = -1;   // R at the new n_past - 1 is not kept: no draft until reset()
+            }
+        }
         *hasher = *win.hasher;
         if (n_keep > 0) {
             std::vector<int32_t> rows((size_t)n_keep * hasher->params().n_heads());
@@ -2717,6 +2804,72 @@ struct Engine::Impl {
         ck(cudaStreamSynchronize(s), "reset sync");
         hasher->reset();
         n_past = 0;
+        mtp_cells = 0;
+        mtp_last_row = -1;
+    }
+
+    // ---- MTP (Q7c) -----------------------------------------------------------------------------
+    // The token's embedding row on the device (as step() makes it), in its own staging slot: the
+    // slots cycle, and fewer than kMtpEmbSlots are in flight between two syncs.
+    const float* mtp_embed(int32_t token) {
+        if (token < 0 || token >= cfg.vocab_size) throw std::runtime_error("qwen4exp: MTP token id out of range");
+        const int H = cfg.hidden, k = mtp_slot;
+        mtp_slot = (mtp_slot + 1) % kMtpEmbSlots;
+        float* dst = memb_d + (size_t)k * H;
+        const uint8_t* row = tok_embd_host + (size_t)token * tok_row_bytes;
+        if (tok_type != GGMLType::Q8_0) {
+            uint8_t* hr = h_mrow + (size_t)k * tok_row_bytes;
+            std::memcpy(hr, row, tok_row_bytes);
+            ck(cudaMemcpyAsync(mrow_d + (size_t)k * tok_row_bytes, hr, tok_row_bytes, cudaMemcpyHostToDevice, s),
+               "MTP embd row H2D");
+            launch_dequant_rows_f32(tok_type, mrow_d + (size_t)k * tok_row_bytes, H, 1.0f, dst, s);
+            return dst;
+        }
+        float* he = h_memb + (size_t)k * H;
+        for (int b = 0; b < H / 32; ++b) {
+            const uint8_t* blk = row + (size_t)b * 34;
+            uint16_t dbits;
+            std::memcpy(&dbits, blk, 2);
+            const float d = fp16_to_fp32_host(dbits);
+            const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
+            for (int j = 0; j < 32; ++j) he[b * 32 + j] = (float)q[j] * d;
+        }
+        ck(cudaMemcpyAsync(dst, he, (size_t)H * sizeof(float), cudaMemcpyHostToDevice, s), "MTP embd H2D");
+        return dst;
+    }
+
+    int mtp_draft(int32_t next, int max_n, int32_t* drafts, float* probs) {
+        if (!mtp) throw std::logic_error("qwen4exp: mtp_draft without a loaded MTP head");
+        if (win.T > 0) throw std::logic_error("qwen4exp: mtp_draft while a verify window is open");
+        if (n_past < 1 || mtp_last_row < 0 || mtp_cells != n_past - 1)
+            throw std::logic_error("qwen4exp: mtp_draft: the block is not caught up to n_past - 1");
+        const auto t0 = Clock::now();
+        const int HD = cfg.hc_mult * cfg.hidden;
+        int n = 0;
+        int32_t tok = next;
+        for (int j = 0; j < max_n && n_past - 1 + j < opt.ctx; ++j) {
+            const int cell = n_past - 1 + j;
+            mtp->front(cell, j == 0 ? mtp_rows + (size_t)mtp_last_row * HD : mtp->R(), mtp_embed(tok), menv);
+            mtp->rest(cell, menv);
+            ck(cudaMemcpyAsync(h_mout, mtp->out_id(), sizeof(int32_t), cudaMemcpyDeviceToHost, s), "MTP id D2H");
+            ck(cudaMemcpyAsync(h_mout + 1, mtp->out_prob(), sizeof(float), cudaMemcpyDeviceToHost, s), "MTP prob D2H");
+            ck(cudaStreamSynchronize(s), "MTP draft sync");
+            if (j == 0) mtp_cells = n_past;   // cell n_past - 1 is real; later cells are the chain's
+            const int32_t id = h_mout[0];
+            float p;
+            std::memcpy(&p, h_mout + 1, sizeof p);
+            // Strata's window rule (spec/window_rule.hpp choose_window): a draft is offered while its
+            // probability is >= min-p; the first one below ends the chain and is not offered.
+            if (id < 0 || id >= cfg.vocab_size || p < opt.mtp_min_p) break;
+            drafts[n] = id;
+            if (probs) probs[n] = p;
+            ++n;
+            tok = id;
+        }
+        st.mtp_rounds++;
+        st.mtp_steps += (uint64_t)n;
+        st.mtp_seconds += secs_since(t0);
+        return n;
     }
 };
 
@@ -2732,6 +2885,10 @@ int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
 void Engine::window(const int32_t* tokens, int T, int32_t* ids) { impl_->window(tokens, T, ids); }
 void Engine::commit(int n_keep) { impl_->commit(n_keep); }
+int Engine::mtp_depth() const { return impl_->mtp ? impl_->opt.plan.mtp_depth : 0; }
+int Engine::mtp_draft(int32_t next, int max_n, int32_t* drafts, float* probs) {
+    return impl_->mtp_draft(next, max_n, drafts, probs);
+}
 
 void Engine::window_logits(int t, float* host) const {
     if (t < 0 || t >= kMaxWindow || !impl_->win.alloc) throw std::invalid_argument("qwen4exp: window row");
@@ -2811,6 +2968,8 @@ void Engine::mark_stats() {
     I.st.swap_seconds = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st.tail_skipped = 0;
+    I.st.mtp_rounds = I.st.mtp_steps = 0;
+    I.st.mtp_seconds = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
     I.pf_base = I.pf.stats();
@@ -2874,7 +3033,15 @@ std::string Engine::stats_line() const {
                  (double)e.tail_skipped / nt, e.hc_q8_tensors);
         apx = "approximate: " + apx + b + " | ";
     }
-    char buf[3200];
+    // Q7c: the MTP draft chains (host time outside step_seconds).
+    char mts[256] = "";
+    if (impl_->mtp)
+        snprintf(mts, sizeof mts, "mtp: depth %d, %llu chains, %.2f drafts/chain, draft %.2f ms/chain | ",
+                 impl_->opt.plan.mtp_depth, (unsigned long long)e.mtp_rounds,
+                 e.mtp_rounds ? (double)e.mtp_steps / (double)e.mtp_rounds : 0.0,
+                 e.mtp_rounds ? e.mtp_seconds / (double)e.mtp_rounds * 1e3 : 0.0);
+    apx = mts + apx;
+    char buf[3400];
     snprintf(buf, sizeof(buf),
              "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s%s%s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "

@@ -64,6 +64,15 @@
 //   Q4X_VERIFY_TEST=<depth>[:<ids file>] (CLI, greedy; test hook of Q7b) decode through verify
 //                    windows (Engine::window / commit) with forced drafts; the logits and ids must be
 //                    plain decode's (docs/QWEN4EXP.md, "Verify windows and commit")
+//   Q4X_MTP_HEAD=<gguf>  (CLI --mtp-head) Strata's qwen4exp-mtp head (docs/QWEN4EXP_MTP.md): checked
+//                    against the model and reserved by the planner; loaded only when the plan keeps
+//                    MTP (moe/planner.h: on in R0/R1, off in R2 unless Q4X_MTP_DEPTH forces it).
+//                    No head: MTP off, nothing allocated
+//   Q4X_MTP_DEPTH    0-4 drafts per window (planner default 3; 0 = off)
+//   Q4X_MTP_MIN_P    0-1: a draft is offered while its probability is >= it; the first one below
+//                    ends the chain unoffered (default 0.5, Strata's --spec-min-p and window rule)
+//   Q4X_MTP_TEST=wrong  (CLI test hook, Q7c) every MTP window gets one forced-wrong draft; the ids
+//                    and logits must stay plain greedy's
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
 //                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does;
@@ -127,6 +136,7 @@ struct GenOptions {
 
     std::vector<int> token_ids;
     std::string dump_logits;
+    std::string mtp_head;   // --mtp-head (overrides Q4X_MTP_HEAD)
     bool inspect = false;   // --inspect: print hparams and tensor inventory, then exit
     bool plan = false;      // --plan: print the placement plan (plan_moe) and exit without loading
     // --bench <prompts.json>: one engine, a warm-up pass over the prompts (discarded), then
@@ -171,6 +181,8 @@ struct EngineOptions {
     int    route_tail_skip = 0;        // Q4X_ROUTE_TAIL_SKIP (approximate; 0 off)
     float  route_prior = 0.0f;         // Q4X_ROUTE_PRIOR (approximate; 0 off)
     bool   hc_q8 = false;              // Q4X_HC_Q8 (approximate)
+    std::string mtp_head;              // Q4X_MTP_HEAD (empty: MTP off)
+    float  mtp_min_p = 0.5f;           // Q4X_MTP_MIN_P
     bool   verbose = true;
 
     // Fills the fields above from the environment variables listed at the top of this file (the
@@ -229,6 +241,9 @@ struct EngineStats {
     size_t   vram_tier_slots = 0, ram_tier_slots = 0;
     uint64_t tail_skipped = 0;          // Q4X_ROUTE_TAIL_SKIP: routed entries dropped
     size_t   hc_q8_tensors = 0;         // Q4X_HC_Q8: BF16 projections quantized at load
+    // MTP (Q7c): draft chains run, draft steps, host time in mtp_draft (not in step_seconds).
+    uint64_t mtp_rounds = 0, mtp_steps = 0;
+    double   mtp_seconds = 0;
 };
 
 class Engine {
@@ -262,6 +277,16 @@ public:
     void commit(int n_keep);
     // Copies row t (< T) of the open or last window's logits (vocab floats) to host memory.
     void window_logits(int t, float* host) const;
+    // MTP self-speculation (DESIGN-v2b 5, task Q7c). mtp_depth(): the planner's depth when the head
+    // is loaded, else 0. The block's K/V follows the committed context: every step() and every
+    // commit() catches up the cells whose next token became known, so after step() or
+    // commit(n_keep >= 1) mtp_draft(next, ...) drafts from the last position's residual and next
+    // (the argmax there): up to max_n tokens for positions n_past() + 1 ..., each while its own
+    // probability is >= Q4X_MTP_MIN_P (Strata's window rule; may be 0 drafts). Returns the count;
+    // probs (optional) gets each draft's probability. Drafts never change the output: the caller
+    // verifies them with window() / commit().
+    int mtp_depth() const;
+    int mtp_draft(int32_t next, int max_n, int32_t* drafts, float* probs);
     // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
     // tiers, the PLE row cache and the counters are kept.
     void reset();
