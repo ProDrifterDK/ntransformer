@@ -53,11 +53,16 @@ PrefillOptions PrefillOptions::from_env() {
         else
             o.cpu_share = d;
     }
+    o.exact = env_long("Q4X_PREFILL_EXACT", 0, 0, 1) != 0;
+    if (o.exact) o.cpu_share = 0.0;   // the share's lanes follow the chunk's routing counts
     return o;
 }
 
-PrefillGemm::PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n)
-    : s_(s), wh_(wh), xh_(xh), wh_n_(wh_n), xh_n_(xh_n) {
+PrefillGemm::PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n, int tile, void* xpad,
+                         size_t xpad_bytes, float* ypad, size_t ypad_n)
+    : s_(s), wh_(wh), xh_(xh), wh_n_(wh_n), xh_n_(xh_n), tile_(tile), xpad_(xpad), xpad_bytes_(xpad_bytes),
+      ypad_(ypad), ypad_n_(ypad_n) {
+    need(tile <= 0 || (xpad && ypad), "exact GEMM tile without scratch");
     BlasHandle h{};
 #if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
     need(blas_ok(hipblasCreate(&h)), "hipblasCreate");
@@ -81,13 +86,56 @@ PrefillGemm::~PrefillGemm() {
 #endif
 }
 
-// C (column-major rows x T, ldc = ldy) = op_T(A: W viewed column-major cols x rows) * B (cols x T):
-// the convention test_blas_gemm checks bitwise (B4).
+// Exact mode: calls of exactly tile_ tokens, so the library's kernel choice (by shape) and thus a
+// token's bits do not depend on the chunk. Full tiles read x and write y in place; a partial last
+// tile copies its n input rows into xpad (the rest of the tile is stale and only feeds output columns
+// that are dropped) and copies n output rows back from ypad (same ldy, so the same call).
+template <class X, class Call>
+void PrefillGemm::tiled(const X* x, float* y, int rows, int cols, int T, int ldy, Call call) {
+    for (int t0 = 0; t0 < T; t0 += tile_) {
+        const int n = std::min(tile_, T - t0);
+        const X* xt = x + (size_t)t0 * cols;
+        if (n == tile_) {
+            call(xt, y + (size_t)t0 * ldy);
+            continue;
+        }
+        need((size_t)tile_ * cols * sizeof(X) <= xpad_bytes_, "exact GEMM input wider than its scratch");
+        need((size_t)tile_ * ldy <= ypad_n_, "exact GEMM output wider than its scratch");
+        need(cudaMemcpyAsync(xpad_, xt, (size_t)n * cols * sizeof(X), cudaMemcpyDeviceToDevice, s_) == cudaSuccess,
+             "exact GEMM input copy");
+        call(static_cast<const X*>(xpad_), ypad_);
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+        const bool ok = hipMemcpy2DAsync(y + (size_t)t0 * ldy, (size_t)ldy * sizeof(float), ypad_, (size_t)ldy * sizeof(float),
+                                         (size_t)rows * sizeof(float), (size_t)n, hipMemcpyDeviceToDevice, s_) == hipSuccess;
+#else
+        const bool ok = cudaMemcpy2DAsync(y + (size_t)t0 * ldy, (size_t)ldy * sizeof(float), ypad_, (size_t)ldy * sizeof(float),
+                                          (size_t)rows * sizeof(float), (size_t)n, cudaMemcpyDeviceToDevice, s_) == cudaSuccess;
+#endif
+        need(ok, "exact GEMM output copy");
+    }
+}
+
 void PrefillGemm::f16(const __half* W, const __half* x, float* y, int rows, int cols, int T, int ldy) {
     if (T <= 0) return;
     need(W && x && y && rows > 0 && cols > 0, "f16 GEMM arguments");
     if (ldy <= 0) ldy = rows;
     need(ldy >= rows, "f16 GEMM ldy < rows");
+    if (tile_ <= 0) return f16_call(W, x, y, rows, cols, T, ldy);
+    tiled(x, y, rows, cols, T, ldy, [&](const __half* xt, float* yt) { f16_call(W, xt, yt, rows, cols, tile_, ldy); });
+}
+
+void PrefillGemm::f32(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy) {
+    if (T <= 0) return;
+    need(W && x && y && rows > 0 && cols > 0, "f32 GEMM arguments");
+    if (ldy <= 0) ldy = rows;
+    need(ldy >= rows, "f32 GEMM ldy < rows");
+    if (tile_ <= 0) return f32_call(W, x, y, rows, cols, T, ldy);
+    tiled(x, y, rows, cols, T, ldy, [&](const float* xt, float* yt) { f32_call(W, xt, yt, rows, cols, tile_, ldy); });
+}
+
+// C (column-major rows x T, ldc = ldy) = op_T(A: W viewed column-major cols x rows) * B (cols x T):
+// the convention test_blas_gemm checks bitwise (B4).
+void PrefillGemm::f16_call(const __half* W, const __half* x, float* y, int rows, int cols, int T, int ldy) {
     const float alpha = 1.0f, beta = 0.0f;
     BlasHandle h = static_cast<BlasHandle>(h_);
 #if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
@@ -101,11 +149,7 @@ void PrefillGemm::f16(const __half* W, const __half* x, float* y, int rows, int 
 #endif
 }
 
-void PrefillGemm::f32(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy) {
-    if (T <= 0) return;
-    need(W && x && y && rows > 0 && cols > 0, "f32 GEMM arguments");
-    if (ldy <= 0) ldy = rows;
-    need(ldy >= rows, "f32 GEMM ldy < rows");
+void PrefillGemm::f32_call(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy) {
     const float alpha = 1.0f, beta = 0.0f;
     BlasHandle h = static_cast<BlasHandle>(h_);
 #if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)

@@ -52,6 +52,12 @@
 //                        oracle's). 0 restores the all-GPU prefill bits. Measured on the 9070 XT box
 //                        (docs/benchmarks/9070xt-2026-11-24-q8b): IQ2_XS P512 1.5x faster, Q8_0 P76 ~5 %,
 //                        and the GPU-lane uploads it avoids no longer evict the decode-hot VRAM set.
+//   Q4X_PREFILL_EXACT    0 (default) / 1: chunk-invariant bits (C-set, DESIGN-v2 I6): every GEMM runs in
+//                        column tiles of kPrefillExactTile tokens (a partial last tile through padded
+//                        scratch), so the BLAS library sees one shape per call site whatever the chunk
+//                        (it picks its kernel by shape), and the CPU share is 0 (its lanes follow the
+//                        chunk's routing counts). Q4X_PREFILL_CHUNK 1 / 3 / 64 / 2048 / 8192 then give
+//                        bitwise-equal logits (docs/benchmarks/parity/).
 
 #include "q4x_attn.h"
 #include "q4x_dense.h"
@@ -89,8 +95,12 @@ struct PrefillOptions {
     int    chunk = 512;        // moe::prefill_chunk_for: the prompt, at most Q4X_PREFILL_CHUNK
     size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
     double cpu_share = 1.0;    // Q4X_PREFILL_CPU_SHARE (measured faster on both files, Q8b)
+    bool   exact = false;      // Q4X_PREFILL_EXACT (forces cpu_share 0)
     static PrefillOptions from_env();
 };
+
+// Q4X_PREFILL_EXACT: tokens per GEMM call (the BLAS N), whatever the chunk.
+constexpr int kPrefillExactTile = 32;
 
 // The CPU share takes only experts that at most this many of a chunk's tokens route to (Strata's
 // MAXT): wider experts cost more host work and row uploads than their dequant saves the GPU.
@@ -126,7 +136,10 @@ void launch_prefill_moe_combine(const float* w, const float* Y, const int32_t* p
 class PrefillGemm {
 public:
     // wh: FP16 weight scratch of wh_n halves; xh: FP16 activation scratch of xh_n halves.
-    PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n);
+    // tile > 0 (Q4X_PREFILL_EXACT): calls of exactly `tile` tokens; a partial last tile copies its
+    // input rows into xpad (xpad_bytes) and its output through ypad (ypad_n floats, tile x ldy).
+    PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n, int tile = 0,
+                void* xpad = nullptr, size_t xpad_bytes = 0, float* ypad = nullptr, size_t ypad_n = 0);
     ~PrefillGemm();
     PrefillGemm(const PrefillGemm&) = delete;
     PrefillGemm& operator=(const PrefillGemm&) = delete;
@@ -138,10 +151,19 @@ public:
     void f32(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy = 0);
 
 private:
+    void f16_call(const __half* W, const __half* x, float* y, int rows, int cols, int T, int ldy);
+    void f32_call(const float* W, const float* x, float* y, int rows, int cols, int T, int ldy);
+    template <class X, class Call>
+    void tiled(const X* x, float* y, int rows, int cols, int T, int ldy, Call call);
     cudaStream_t s_;
     void* h_ = nullptr;
     __half *wh_, *xh_;
     size_t wh_n_, xh_n_;
+    int tile_ = 0;
+    void* xpad_ = nullptr;
+    size_t xpad_bytes_ = 0;
+    float* ypad_ = nullptr;
+    size_t ypad_n_ = 0;
 };
 
 // Device and pinned buffers of one chunk of C tokens (prefill_alloc).
@@ -321,7 +343,20 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     const size_t xmax = C * std::max({(size_t)HD, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H});
     __half* wh = I.template dalloc<__half>(wmax, false);
     __half* xh = I.template dalloc<__half>(xmax, false);
-    P->gemm = std::make_unique<PrefillGemm>(I.s, wh, wmax, xh, xmax);
+    if (P->opt.exact) {   // one partial tile: input rows of the widest GEMM, output tile x the widest ldy
+        const int tile = kPrefillExactTile;
+        const size_t cmax = std::max({(size_t)HD, (size_t)lr, (size_t)H, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs,
+                                      (size_t)ff, (size_t)ed});
+        const size_t rmax = std::max({(size_t)HD, (size_t)(lr + hc), (size_t)kGdnConvDim, (size_t)kGdnValueDim,
+                                      (size_t)2 * nq, (size_t)idn, (size_t)cfg.n_expert, (size_t)ffs, (size_t)2 * ff,
+                                      (size_t)H, (size_t)I.pd.hc_dim()});
+        float* xpad = I.template dalloc<float>(tile * cmax, false);
+        float* ypad = I.template dalloc<float>(tile * rmax, false);
+        P->gemm = std::make_unique<PrefillGemm>(I.s, wh, wmax, xh, xmax, tile, xpad, tile * cmax * sizeof(float), ypad,
+                                                tile * rmax);
+    } else {
+        P->gemm = std::make_unique<PrefillGemm>(I.s, wh, wmax, xh, xmax);
+    }
     P->h_eids = I.template halloc<int32_t>(C * nu);
     P->h_pos4 = I.template halloc<int32_t>(4 * C);
     P->h_rows = I.template halloc<int32_t>(C * nu);
@@ -337,11 +372,11 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     P->dev_bytes = I.dev_bytes - before;
     if (I.opt.verbose)
         fprintf(stderr, "qwen4exp: prefill: chunk %d tokens (prompt %d, at most %d), %.2f GB of device scratch, "
-                        "next-layer stream %.0f MB, CPU share %.2f of the non-VRAM experts of <= %d tokens "
-                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_CPU_SHARE)\n",
+                        "next-layer stream %.0f MB, CPU share %.2f of the non-VRAM experts of <= %d tokens, exact %d "
+                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_CPU_SHARE, Q4X_PREFILL_EXACT)\n",
                 P->C, I.opt.prefill_tokens,
                 I.opt.plan.prefill_chunk > 0 ? I.opt.plan.prefill_chunk : moe::kPrefillChunkMax, P->dev_bytes / 1e9,
-                P->opt.ring_bytes / 1048576.0, P->opt.cpu_share, kPrefillCpuMaxTokens);
+                P->opt.ring_bytes / 1048576.0, P->opt.cpu_share, kPrefillCpuMaxTokens, (int)P->opt.exact);
     return P;
 }
 
