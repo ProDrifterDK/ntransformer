@@ -1,0 +1,98 @@
+{
+ "3:560": {
+  "layer": 3,
+  "pool": 560,
+  "best_element": 47,
+  "delta": -0.0002433139619476398,
+  "delta_f16_ulps": -0.9966139881375327,
+  "relative_residual": 0.0024326620022576168,
+  "second_best": [
+   0.6669415601539744,
+   118
+  ],
+  "key_oracle_f16": 0.27197265625,
+  "key_pre_round_f32": 0.2718505859375,
+  "pre_round_offset_from_midpoint_ulps": 0.0,
+  "max_abs_delta": 4.9591064453125e-05
+ },
+ "7:294": {
+  "layer": 7,
+  "pool": 294,
+  "best_element": 18,
+  "delta": -0.00024424333080597945,
+  "delta_f16_ulps": -1.0004206829812918,
+  "relative_residual": 7.894148511125336e-05,
+  "second_best": [
+   0.14743920170910282,
+   47
+  ],
+  "key_oracle_f16": 0.45458984375,
+  "key_pre_round_f32": 0.4544677734375,
+  "pre_round_offset_from_midpoint_ulps": 0.0,
+  "max_abs_delta": 0.00011920928955078125
+ },
+ "15:126": {
+  "layer": 15,
+  "pool": 126,
+  "best_element": 12,
+  "delta": 6.122440441258753e-05,
+  "delta_f16_ulps": 1.0031006418958341,
+  "relative_residual": 0.0073368376668361945,
+  "second_best": [
+   0.20818695964354184,
+   15
+  ],
+  "key_oracle_f16": -0.11846923828125,
+  "key_pre_round_f32": -0.1184387281537056,
+  "pre_round_offset_from_midpoint_ulps": -0.0001220703125,
+  "max_abs_delta": 2.1457672119140625e-05
+ },
+ "23:237": {
+  "layer": 23,
+  "pool": 237,
+  "best_element": 11,
+  "delta": 6.040886630064746e-05,
+  "delta_f16_ulps": 0.9897388654698079,
+  "relative_residual": 0.011013810075959458,
+  "second_best": [
+   0.25700116138950196,
+   45
+  ],
+  "key_oracle_f16": 0.11517333984375,
+  "key_pre_round_f32": 0.1152038425207138,
+  "pre_round_offset_from_midpoint_ulps": -0.000244140625,
+  "max_abs_delta": 2.002716064453125e-05
+ },
+ "27:132": {
+  "layer": 27,
+  "pool": 132,
+  "best_element": 1,
+  "delta": 0.0002425792063010538,
+  "delta_f16_ulps": 0.9936044290091164,
+  "relative_residual": 0.005559602238371072,
+  "second_best": [
+   0.9807903312733766,
+   65
+  ],
+  "key_oracle_f16": -0.38330078125,
+  "key_pre_round_f32": -0.3831787109375,
+  "pre_round_offset_from_midpoint_ulps": 0.0,
+  "max_abs_delta": 3.147125244140625e-05
+ },
+ "43:579": {
+  "layer": 43,
+  "pool": 579,
+  "best_element": 42,
+  "delta": 0.0002428013130415113,
+  "delta_f16_ulps": 0.9945141782180302,
+  "relative_residual": 0.004025708220812807,
+  "second_best": [
+   0.08914368595555028,
+   12
+  ],
+  "key_oracle_f16": 0.25146484375,
+  "key_pre_round_f32": 0.2515869140625,
+  "pre_round_offset_from_midpoint_ulps": 0.0,
+  "max_abs_delta": 4.1961669921875e-05
+ }
+}
