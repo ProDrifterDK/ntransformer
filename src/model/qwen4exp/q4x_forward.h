@@ -78,7 +78,9 @@
 //
 // Approximate modes (task A1, Strata's definitions, docs/DETAILS.md:1143-1172 and :1203 of v0.2.19).
 // Default off; any of them on changes the output and is named after "approximate:" in --plan, the
-// stats line and the bench JSON. Each is still repeatable (it depends only on VRAM residency).
+// stats line and the bench JSON. HC_Q8 is repeatable like exact mode; the two routing modes depend
+// on VRAM residency, so they repeat only at an equal VRAM tier (slot count), docs/benchmarks/
+// 9070xt-2026-11-24-a1.
 //   Q4X_ROUTE_TAIL_SKIP=R  rank 1-9 (0 off): a routed expert outside VRAM at top-k rank >= R
 //                    (0-based, the router's order) is neither read nor computed; its weight
 //                    is dropped without renormalising the others. Off when the VRAM tier holds
