@@ -4,6 +4,7 @@
 
 #include <cerrno>
 #include <cinttypes>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -116,6 +117,27 @@ double gib(uint64_t b) { return (double) b / kGiB; }
 
 } // namespace
 
+double predict_moe_step(const MoeFootprint& fp, const Plan& p, const platform::HwProbe& hw, const SplitConfig& sc) {
+    if (p.regime == Regime::AllVram || p.n_expert <= 0) return 0.0;
+    double t = 0.0;
+    for (int l = 0; l < fp.n_layers; ++l) {
+        const double b = (double) fp.expert_bytes[l];
+        const double cv = (double) p.vram_slots[l] / p.n_expert;
+        const double cvr = (double) (p.vram_slots[l] + p.ram_slots[l]) / p.n_expert;
+        const double m = fp.n_used * (1.0 - std::pow(cv, kMissSkewAlpha));      // non-VRAM experts
+        const double m_ssd = fp.n_used * (1.0 - std::pow(cvr, kMissSkewAlpha));  // of which SSD reads
+        const double r = hw.cpu_rate[fp.pair[l]] * kGB;
+        const double share = p.regime == Regime::CpuExperts ? 0.0 : start_share(sc, hw.h2d, hw.cpu_rate[fp.pair[l]]);
+        const double n_pcie = m * share, n_cpu = m - n_pcie;
+        const double gpu_own = (fp.n_used - n_cpu) * b / (kGpuExpertGBs * kGB);
+        const double ssd = hw.nvme_rd > 0.0 ? m_ssd * b / (hw.nvme_rd * kGB) : 0.0;
+        const double pcie = hw.h2d > 0.0 ? std::max(0.0, n_pcie * b / (hw.h2d * kGB) - ssd) : 0.0;
+        const double cpu = n_cpu > 0.0 ? (r > 0.0 ? kCpuLaneFixedS + n_cpu * b / r : 1.0) : 0.0;
+        t += gpu_own + std::max(pcie, cpu - gpu_own);
+    }
+    return t;
+}
+
 const char* regime_name(Regime r) {
     switch (r) {
         case Regime::AllVram: return "R0 all experts in VRAM";
@@ -208,8 +230,25 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
             p.ple_in_ram ? "in RAM" : "by direct reads", gib(spare));
     }
 
-    // Step 6: miss split.
+    // Step 6: miss split. Predicted critical path of each mode (hybrid with the given share mode, or
+    // fixed); unset Q4X_MISS_SPLIT -> the shortest, ties to gpu, then hybrid.
+    SplitConfig cand[3];
+    cand[(int) SplitMode::Hybrid] = ov.split.mode == SplitMode::Hybrid ? ov.split : SplitConfig{};
+    cand[(int) SplitMode::Gpu].mode = SplitMode::Gpu;
+    cand[(int) SplitMode::Cpu].mode = SplitMode::Cpu;
+    for (int m = 0; m < 3; ++m) p.step_s[m] = predict_moe_step(fp, p, hw, cand[m]);
     p.split = ov.split;
+    if (ov.split_auto && p.regime != Regime::CpuExperts) {
+        const SplitMode order[3] = {SplitMode::Gpu, SplitMode::Hybrid, SplitMode::Cpu};
+        SplitMode best = order[0];
+        for (SplitMode m : order)
+            if (p.step_s[(int) m] < p.step_s[(int) best]) best = m;
+        p.split = cand[(int) best];
+        p.split_chosen = true;
+        why(&p, "split %s chosen: predicted MoE critical path per decode token gpu %.1f, hybrid %.1f, cpu %.1f ms "
+                "(Q4X_MISS_SPLIT overrides)", split_name(p.split), p.step_s[(int) SplitMode::Gpu] * 1e3,
+            p.step_s[(int) SplitMode::Hybrid] * 1e3, p.step_s[(int) SplitMode::Cpu] * 1e3);
+    }
     if (p.regime == Regime::CpuExperts && p.split.mode != SplitMode::Cpu) {
         why(&p, "split %s -> cpu: no VRAM slots to upload misses into", split_name(p.split));
         p.split.mode = SplitMode::Cpu;
@@ -279,6 +318,8 @@ bool overrides_from_env(Overrides* out, std::string* err) {
         *err = "Q4X_MISS_SPLIT / Q4X_MISS_SHARE: expected cpu|gpu|hybrid and fixed|auto|<0..1>";
         return false;
     }
+    const char* ms = std::getenv("Q4X_MISS_SPLIT");
+    o.split_auto = ms == nullptr || ms[0] == 0;
     if (!env_double("Q4X_VRAM_GB", &o.vram_gb, err) || !env_double("Q4X_RAM_GB", &o.ram_gib, err) ||
         !env_double("Q4X_DEVICE_RESERVE_GB", &o.reserve_gb, err) ||
         !env_int("Q4X_RAM_PROFILE_PCT", 0, 100, &o.ram_profile_pct, err) ||
@@ -330,7 +371,8 @@ std::string format_plan(const Plan& p, const MoeFootprint& fp, const platform::H
         l = e + 1;
     }
     // The three split modes; the effective one marked with '*'.
-    line(&s, "  miss split (Q4X_MISS_SPLIT), PCIe share of the misses per expert pair (link %.2f GB/s):", hw.h2d);
+    line(&s, "  miss split (Q4X_MISS_SPLIT %s), PCIe share of the misses per expert pair (link %.2f GB/s), predicted "
+             "MoE critical path per decode token:", p.split_chosen ? "unset: the plan picks the shortest" : "given", hw.h2d);
     SplitConfig modes[3];
     modes[0].mode = SplitMode::Cpu;
     modes[1].mode = SplitMode::Gpu;
@@ -346,8 +388,8 @@ std::string format_plan(const Plan& p, const MoeFootprint& fp, const platform::H
             row += b;
         }
         const bool eff = modes[m].mode == p.split.mode;
-        line(&s, "   %c %-13s%s; %s%s", eff ? '*' : ' ', split_name(modes[m]), row.c_str(), what[m],
-             repeatable(modes[m]) ? "" : "; not repeatable");
+        line(&s, "   %c %-13s%s; %.1f ms; %s%s", eff ? '*' : ' ', split_name(modes[m]), row.c_str(),
+             p.step_s[(int) modes[m].mode] * 1e3, what[m], repeatable(modes[m]) ? "" : "; not repeatable");
     }
     line(&s, "  CPU pool workers %d; repeatable (I7) %s", p.pool_workers, p.repeatable ? "yes" : "no");
     line(&s, "  MTP: %s", p.mtp_depth > 0 ? (std::string("depth ") + std::to_string(p.mtp_depth)).c_str() : "off");

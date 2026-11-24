@@ -38,9 +38,10 @@
 //   Q4X_GRAPHS       1 (default): each dense segment (the launches between two MoE sections, minus
 //                    the position-dependent attention/QSA kernels) is captured once per window size
 //                    T and replayed as one graph; 0: launched kernel by kernel. Same bits either way
-//   Q4X_MISS_SPLIT   cpu | gpu | hybrid (default): where the routed experts that miss VRAM (in
-//                    the RAM arena or on the SSD) are computed, moe/miss_split.h; gpu is the
-//                    Phase 2 behaviour (no CPU pool)
+//   Q4X_MISS_SPLIT   cpu | gpu | hybrid: where the routed experts that miss VRAM (in the RAM arena
+//                    or on the SSD) are computed, moe/miss_split.h; gpu is the Phase 2 behaviour
+//                    (no CPU pool). Unset: plan_moe() picks the mode with the shortest predicted
+//                    MoE critical path (moe/planner.h predict_moe_step)
 //   Q4X_MISS_SHARE   fixed (default: from the hardware probe cache, measured once when absent) |
 //                    auto (refined online, not repeatable) | <0..1>: hybrid's PCIe share
 //   Q4X_CPU_WORKERS  CPU lane pool workers besides the caller (default physical cores - 1)

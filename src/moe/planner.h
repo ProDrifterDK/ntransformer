@@ -15,9 +15,11 @@
 //      the decode path); else R2 with the same per-layer fill and the rest on the SSD (O_DIRECT reads,
 //      next-layer prefetch, SLRU admission over the arena's non-profile part).
 //   5. PLE table in RAM only if the arena leaves table + 8 GiB (Strata's rule); else direct reads.
-//   6. Miss split (miss_split.h, Q4X_MISS_SPLIT / Q4X_MISS_SHARE): the share of every expert type pair
-//      present, from the probe's H2D rate and CPU rate. R3 has no VRAM slots, so its misses run on the
-//      CPU whatever the mode.
+//   6. Miss split (miss_split.h, Q4X_MISS_SPLIT / Q4X_MISS_SHARE): Q4X_MISS_SPLIT, when set, is taken as
+//      given. Unset, the plan picks the mode (cpu, gpu or hybrid fixed) with the shortest predicted MoE
+//      critical path per decode token (predict_moe_step below). The share of every expert type pair
+//      present comes from the probe's H2D rate and CPU rate. R3 has no VRAM slots, so its misses run on
+//      the CPU whatever the mode. Every mode is exact and repeatable except hybrid auto.
 //   7. Prefill chunk and ring: prompt-sized, set by Q8b; here only Q4X_PREFILL_CHUNK passes through.
 // Units: GB = 1e9 B (Q4X_VRAM_GB, Q4X_DEVICE_RESERVE_GB), GiB = 2^30 B (Q4X_RAM_GB), as the engine's
 // existing variables (q4x_forward.h).
@@ -39,6 +41,27 @@ inline constexpr int kReadersDefault = 6;                        // T2.3 sweep
 inline constexpr int kMtpDepthDefault = 3;                       // v2b 8: depth by planner <= 3
 inline constexpr int kRamProfilePctDefault = 0;                  // SIM recommendation
 
+// Split-mode prediction (predict_moe_step). Per layer and decode token (T = 1), with m expected
+// non-VRAM experts of which the share goes over PCIe:
+//   GPU own work  (n_used - n_cpu) experts at kGpuExpertGBs (S4's decode-shape expert bandwidth)
+//   PCIe lane     n_pcie * bytes / H2D. The uploads are copy-engine DMA queued at classify time: they
+//                 overlap the GPU's work and the layer's SSD wait, so only the part beyond the SSD
+//                 read time counts (in R2 the SSD-tier misses take n_ssd * bytes / SSD rate).
+//   CPU lane      kCpuLaneFixedS + n_cpu * bytes / R. It runs on the host thread between the router
+//                 readback and the ordered sum, and the next layer's dense segment needs its output,
+//                 so it is on the critical path except where the layer's GPU expert work covers it.
+//   step = GPU own + max(exposed PCIe, CPU lane - GPU own).
+// Expected misses: m = n_used (1 - c^kMissSkewAlpha), c = the tier's share of the layer's experts
+// (VRAM for misses, VRAM + RAM for SSD reads). Routing is skewed, so the hit rate is far above c: the
+// measured VRAM hit rates on Box A (Q4, Strata's budgets, gpu split) fit c^0.12-0.24 (IQ2_XS 0.774-0.919
+// at c = 0.236, Q8_0 0.511-0.572 at c = 0.059; Strata's IQ2_XS 0.831 at c = 0.281 gives 0.15).
+inline constexpr double kMissSkewAlpha = 0.15;
+inline constexpr double kGpuExpertGBs = 370.0;   // S4: IQ2_S/IQ1_M decode-shape experts, 368-370 GB/s
+// The CPU lane's cost per layer that does not scale with bytes: pool dispatch and join, the pinned
+// output upload and its wait. Box A, idle, IQ2_XS S1 hybrid (fx2): CPU lane 8.83 ms per token for 96
+// CPU experts = 184 us per layer for 2.0 experts, of which the probe's rates explain about 150 us.
+inline constexpr double kCpuLaneFixedS = 35e-6;
+
 // File-side inputs (Q1 builds them from the GGUF) plus the context-dependent GPU bytes.
 struct MoeFootprint {
     uint64_t dense_gpu = 0;          // weights read every token on the GPU (dense trunk, shared expert, head)
@@ -56,7 +79,8 @@ struct Overrides {
     double ram_gib = -1.0;      // Q4X_RAM_GB: pinned RAM arena, GiB
     double reserve_gb = -1.0;   // Q4X_DEVICE_RESERVE_GB: device memory left free, GB
     int ram_profile_pct = -1;   // Q4X_RAM_PROFILE_PCT 0-100
-    SplitConfig split;          // Q4X_MISS_SPLIT, Q4X_MISS_SHARE (default hybrid fixed)
+    SplitConfig split;          // Q4X_MISS_SPLIT, Q4X_MISS_SHARE
+    bool split_auto = false;    // the plan picks split.mode (overrides_from_env: Q4X_MISS_SPLIT unset)
     int workers = -1;           // Q4X_CPU_WORKERS
     int readers = -1;           // Q4X_READERS
     int prefetch = -1;          // Q4X_PREFETCH 0/1
@@ -81,6 +105,9 @@ struct Plan {
     uint64_t routed_bytes = 0;         // every routed expert
     int ram_profile_pct = 0;           // profile-ranked share of the arena; the rest is SLRU admission
     SplitConfig split;                 // effective (R3 forces cpu)
+    bool split_chosen = false;         // true: the plan picked split.mode (Q4X_MISS_SPLIT unset)
+    double step_s[3] = {};             // predicted MoE critical path per decode token, by SplitMode
+                                       // (Hybrid fixed, Gpu, Cpu); see predict_moe_step
     bool pair_present[platform::kExpertPairs] = {};
     double share[platform::kExpertPairs] = {};   // PCIe share of the misses per expert type pair
     bool repeatable = true;            // false only in hybrid auto (breaks I7)
@@ -97,6 +124,10 @@ struct Plan {
 
 // Pure: the result depends only on the arguments; no heap allocation, no I/O.
 Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrides& ov);
+
+// Predicted MoE critical path of one decode token (seconds) for split `sc` on the placement in p (see
+// the constants above). Pure.
+double predict_moe_step(const MoeFootprint& fp, const Plan& p, const platform::HwProbe& hw, const SplitConfig& sc);
 
 // Reads the Q4X_* variables above. False with *err naming the variable on a malformed value.
 bool overrides_from_env(Overrides* out, std::string* err);

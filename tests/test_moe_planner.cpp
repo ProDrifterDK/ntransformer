@@ -17,6 +17,10 @@
 //   F9  not pure (same inputs, different plans), allocates, or takes >= 1 ms
 //   F10 S1's probe JSON not accepted, so the plan runs on zeros
 //   F11 GGUF footprint wrong: expert bytes of layer 0 only, dense counts the PLE table or experts
+//   F12 split-mode choice: Q4X_MISS_SPLIT set but the plan picks another mode; unset but the plan keeps
+//       hybrid; the pick is not the shortest predicted critical path; on Box A the pick is not the mode
+//       measured faster (gpu on both files: IQ2_XS fx2 gate, Q8_0 Q4 bench work part); a CPU lane
+//       predicted free (fixed cost or byte time dropped); R3 not forced to cpu
 //
 // Usage: test_moe_planner                     table tests (CTest)
 //        test_moe_planner --plan <hwprobe.json> <model.gguf | fixture:q8_0 | fixture:iq2_xs> [mtp_head_bytes]
@@ -466,13 +470,58 @@ void test_split_modes(const platform::HwProbe& a) {
           "plan text modes:\n%s", t.c_str());
 }
 
+// Split-mode choice from the predicted MoE critical path (F12).
+void test_split_choice(const platform::HwProbe& a, const platform::HwProbe& b) {
+    struct C { const char* name; const platform::HwProbe* hw; bool q8; double ram_gib; SplitMode measured; bool known; };
+    const C cs[] = {{"A Q8_0 10 GiB", &a, true, 10.0, SplitMode::Gpu, true},
+                    {"A IQ2_XS 10 GiB", &a, false, 10.0, SplitMode::Gpu, true},
+                    {"B Q8_0", &b, true, -1.0, SplitMode::Gpu, false},
+                    {"B IQ2_XS", &b, false, -1.0, SplitMode::Gpu, false}};
+    for (const C& c : cs) {
+        const MoeFootprint fp = c.q8 ? fixture_q8_0() : fixture_iq2_xs();
+        Overrides ov;
+        ov.ram_gib = c.ram_gib;
+        ov.split_auto = true;
+        const Plan p = plan_moe(fp, *c.hw, ov);
+        check_invariants(c.name, fp, p, ov);
+        const double g = p.step_s[(int) SplitMode::Gpu], h = p.step_s[(int) SplitMode::Hybrid],
+                     u = p.step_s[(int) SplitMode::Cpu];
+        const SplitMode best = g <= h && g <= u ? SplitMode::Gpu : h <= u ? SplitMode::Hybrid : SplitMode::Cpu;
+        CHECK(p.split_chosen && p.split.mode == best && p.repeatable && has_reason(p, "chosen"),
+              "%s: picked %s, predicted gpu %.2f hybrid %.2f cpu %.2f ms", c.name, split_name(p.split), g * 1e3, h * 1e3,
+              u * 1e3);
+        CHECK(g > 0.0 && h > 0.0 && u > h, "%s: predictions gpu %.3f hybrid %.3f cpu %.3f ms", c.name, g * 1e3, h * 1e3,
+              u * 1e3);
+        if (c.known) CHECK(p.split.mode == c.measured, "%s: picked %s, measured faster %s", c.name, split_name(p.split),
+                           split_name(SplitConfig{c.measured}));
+        std::printf("split choice %-16s gpu %6.2f  hybrid %6.2f  cpu %6.2f ms/token -> %s%s\n", c.name, g * 1e3, h * 1e3,
+                    u * 1e3, split_name(p.split), c.known ? " (measured faster: gpu)" : " (no measurement on this box)");
+        // Given modes are kept.
+        for (SplitMode m : {SplitMode::Cpu, SplitMode::Gpu, SplitMode::Hybrid}) {
+            Overrides o2;
+            o2.ram_gib = c.ram_gib;
+            o2.split.mode = m;
+            const Plan q = plan_moe(fp, *c.hw, o2);
+            CHECK(q.split.mode == m && !q.split_chosen, "%s: given %s became %s", c.name, split_name(o2.split),
+                  split_name(q.split));
+        }
+    }
+    // R3: no VRAM slots, cpu whatever the prediction.
+    platform::HwProbe z = a;
+    z.vram_free = 1000;
+    Overrides ov;
+    ov.split_auto = true;
+    const Plan r3 = plan_moe(fixture_iq2_xs(), z, ov);
+    CHECK(r3.regime == Regime::CpuExperts && r3.split.mode == SplitMode::Cpu, "R3 split %s", split_name(r3.split));
+}
+
 // Q4X_* parsing and units (F4, F5, F7).
 void test_overrides(const platform::HwProbe& a, const platform::HwProbe& b) {
     clear_env();
     Overrides ov;
     std::string err;
     CHECK(overrides_from_env(&ov, &err) && ov.vram_gb < 0 && ov.ram_gib < 0 && ov.mtp_depth < 0 &&
-              ov.split.mode == SplitMode::Hybrid && ov.split.share_mode == ShareMode::Fixed,
+              ov.split.mode == SplitMode::Hybrid && ov.split.share_mode == ShareMode::Fixed && ov.split_auto,
           "defaults: %s", err.c_str());
     set_env("Q4X_RAM_GB", "1");
     set_env("Q4X_VRAM_GB", "1");
@@ -492,7 +541,7 @@ void test_overrides(const platform::HwProbe& a, const platform::HwProbe& b) {
     CHECK(p.pool_workers == 3 && p.readers == 4 && !p.prefetch && p.ram_profile_pct == 40 && p.prefill_chunk == 512,
           "overrides: pool %d readers %d prefetch %d pct %d chunk %d", p.pool_workers, p.readers, (int) p.prefetch,
           p.ram_profile_pct, p.prefill_chunk);
-    CHECK(p.split.mode == SplitMode::Cpu && p.share[0] == 0.0, "Q4X_MISS_SPLIT=cpu");
+    CHECK(p.split.mode == SplitMode::Cpu && p.share[0] == 0.0 && !ov.split_auto && !p.split_chosen, "Q4X_MISS_SPLIT=cpu");
 
     set_env("Q4X_VRAM_GB", "1000");   // more than fits: capped to what the budget leaves
     CHECK(overrides_from_env(&ov, &err), "%s", err.c_str());
@@ -648,6 +697,7 @@ int main(int argc, char** argv) {
     test_reach();
     test_table(a, b);
     test_split_modes(a);
+    test_split_choice(a, b);
     test_overrides(a, b);
     test_pure(a);
     test_inputs(a, b);
