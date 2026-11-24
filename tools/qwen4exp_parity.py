@@ -2,7 +2,8 @@
 """qwen4exp token parity report (DESIGN.md section 5.2, S set).
 
     qwen4exp_parity.py --out REPORT.json --run NAME:ORACLE_DIR:LOGITS.f32[:LOGITS_RERUN.f32] ...
-                       [--mode LABEL] [--first-equal 16] [--late-margin 0.05]
+                       --engine-sha SHA [--mode LABEL] [--first-equal 16] [--late-margin 0.05]
+                       [--profile auto|q8_0|iq2_xs]
 
 ORACLE_DIR is a qwen4exp_dump output (tokens.json, logits_top5.json, manifest.json) made with
 --n-gen N. LOGITS.f32 is our engine's --dump-logits file of the same prompt run greedily for the
@@ -13,6 +14,16 @@ and the oracle do) of row prompt_len - 1 + k, so the file alone fixes our token 
 Acceptance per prompt: the first --first-equal generated tokens equal the oracle's, and the first
 divergence after them sits where the oracle's top-2 logit margin is below --late-margin. With a
 rerun logits file, both runs must be byte-identical (determinism).
+
+--profile applies the DESIGN-v2b 7.2 S-set row with the per-file oracle self-disagreement floor of
+qwen4exp_compare.PROFILES instead (auto: by the oracle manifest's model file): prompt argmax equal
+at every position except where the oracle's own top-2 margin is within the floor, and a first
+generated divergence only where the oracle margin is within the floor (below it for q8_0, at most
+it for files whose floor was measured as the oracle's own disagreement, iq2_xs; prompt flips are
+allowed only by such a profile).
+
+--engine-sha records the commit of the engine build that produced the logits (the dump's producer,
+not this checkout); without it ntransformer_sha is null and tool_sha is this checkout's HEAD.
 
 Standard library only.
 """
@@ -66,7 +77,7 @@ def git_sha(path):
         return None
 
 
-def one(name, oracle_dir, logits, rerun, vocab, first_equal, late_margin):
+def one(name, oracle_dir, logits, rerun, vocab, first_equal, late_margin, profile=None):
     with open(os.path.join(oracle_dir, "tokens.json")) as f:
         tok = json.load(f)
     with open(os.path.join(oracle_dir, "logits_top5.json")) as f:
@@ -97,7 +108,15 @@ def one(name, oracle_dir, logits, rerun, vocab, first_equal, late_margin):
         t = otop[P - 1 + first_div]["top"]
         margin = t[0][1] - t[1][1]
     prompt_argmax_equal = all(positions[i]["ours_top5"][0][0] == otop[i]["top"][0][0] for i in range(P))
-    ok = first_div is None or (first_div >= first_equal and margin < late_margin)
+    flips = [{"pos": i, "oracle_margin": otop[i]["top"][0][1] - otop[i]["top"][1][1]}
+             for i in range(P) if positions[i]["ours_top5"][0][0] != otop[i]["top"][0][0]]
+    if profile is None:
+        ok = first_div is None or (first_div >= first_equal and margin < late_margin)
+    else:
+        floor, incl = profile["sset_floor"], profile["sset_floor_inclusive"]
+        within = (lambda v: v <= floor) if incl else (lambda v: v < floor)
+        flips_ok = all(within(f["oracle_margin"]) for f in flips) if profile["sset_prompt_flips"] else not flips
+        ok = flips_ok and (first_div is None or within(margin))
 
     det = None
     if rerun:
@@ -114,6 +133,7 @@ def one(name, oracle_dir, logits, rerun, vocab, first_equal, late_margin):
         "ours_at_divergence": None if first_div is None else positions[P - 1 + first_div]["ours_top5"][:2],
         "oracle_at_divergence": None if first_div is None else otop[P - 1 + first_div]["top"][:2],
         "prompt_argmax_equal": prompt_argmax_equal,
+        "prompt_argmax_flips": flips,
         "acceptance": ok,
         "determinism": det,
         "oracle_dir": oracle_dir,
@@ -209,7 +229,13 @@ def main():
     ap.add_argument("--first-equal", type=int, default=16)
     ap.add_argument("--late-margin", type=float, default=0.05)
     ap.add_argument("--repo", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap.add_argument("--engine-sha", help="commit of the engine build that produced the logits")
+    ap.add_argument("--profile", help="per-file S-set rule from qwen4exp_compare.PROFILES (auto: by the oracle "
+                                      "manifest's model file)")
     args = ap.parse_args()
+    tool_sha = git_sha(args.repo)
+    if not args.engine_sha:
+        print("warning: no --engine-sha: ntransformer_sha is recorded as null", file=sys.stderr)
 
     if args.update:
         with open(args.update) as f:
@@ -233,7 +259,7 @@ def main():
                 r = json.load(f)
             modes[r["mode"] or os.path.basename(path)] = r
         merged = {"format": "qwen4exp-parity-v1-merged",
-                  "ntransformer_sha": git_sha(args.repo),
+                  "ntransformer_sha": args.engine_sha, "tool_sha": tool_sha,
                   "all_accepted": {k: v["all_accepted"] for k, v in modes.items()},
                   "oracle_self_agreement": oracle_self(args.oracle_self),
                   "modes": modes}
@@ -246,19 +272,34 @@ def main():
         ap.error("--run is required unless --merge is given")
 
     results = []
+    prof_name, prof = None, None
     for spec in args.run:
         parts = spec.split(":")
         if len(parts) not in (3, 4):
             print(f"error: bad --run {spec}", file=sys.stderr)
             return 2
+        if args.profile:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import qwen4exp_compare
+            prof_name, prof = qwen4exp_compare.profile_for(parts[1], args.profile)
         results.append(one(parts[0], parts[1], parts[2], parts[3] if len(parts) == 4 else None, args.vocab,
-                           args.first_equal, args.late_margin))
+                           args.first_equal, args.late_margin, prof))
+    if prof is None:
+        rule = (f"first {args.first_equal} generated tokens equal; a later first divergence only "
+                f"where the oracle's top-2 margin < {args.late_margin}; reruns byte-identical")
+    else:
+        rel = "<=" if prof["sset_floor_inclusive"] else "<"
+        flips = (f"prompt argmax equal except where the oracle margin {rel} {prof['sset_floor']}"
+                 if prof["sset_prompt_flips"] else "prompt argmax equal at every position")
+        rule = (f"7.2 S-set row, profile {prof_name}: {flips}; a first generated divergence only where the oracle margin {rel} "
+                f"{prof['sset_floor']} (the oracle's self-disagreement floor on this file); reruns byte-identical")
     report = {
         "format": "qwen4exp-parity-v1",
         "mode": args.mode,
-        "acceptance_rule": f"first {args.first_equal} generated tokens equal; a later first divergence only "
-                           f"where the oracle's top-2 margin < {args.late_margin}; reruns byte-identical",
-        "ntransformer_sha": git_sha(args.repo),
+        "acceptance_rule": rule,
+        "profile": prof_name,
+        "ntransformer_sha": args.engine_sha,
+        "tool_sha": tool_sha,
         "oracle_sha": sorted({r["oracle_sha"] for r in results}),
         "all_accepted": all(r["acceptance"] for r in results),
         "prompts": results,

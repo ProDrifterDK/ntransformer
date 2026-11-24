@@ -135,6 +135,31 @@ so each tensor checks one op); "free-running" means no forcing (`--free`).
   diagnostic; they are exact in the parity mode.
 - Re-scored T2.2 S1 runs: `docs/benchmarks/parity/2026-11-22/README.md`, "Re-scored".
 
+### Per-file floors (ruling of 2026-11-23)
+
+The constants above were measured on the Q8_0 file. Main's ruling for the other supported file:
+**IQ2_XS parity passes when our deviations stay within llama.cpp CPU's own disagreement on the same
+file**, measured the way Phase 2 measured it on Q8_0: S1, 32 generated tokens, the oracle at
+`-ub 512` against the oracle at `-ub 1`, both through `oracle-run.sh` (`--device none -t 6`), compared
+with `tools/qwen4exp_compare.py --act-q8 --free --rechunk` and `tools/qwen4exp_parity.py`'s
+`oracle_self` / `self_floor`. No tolerance code beyond this: the measured numbers are a per-file
+profile in `tools/qwen4exp_compare.py` (`PROFILES`, keyed by the GGUF file name in the reference dump's
+manifest; `--profile` picks one by name), and `qwen4exp_parity.py --profile` reads the S-set floor from
+it. The Q8_0 profile is the table above, unchanged.
+
+| Row | Q8_0 (table above) | IQ2_XS: the oracle's own disagreement on the file (measured) |
+|---|---|---|
+| Single GEMV, forced inputs, `Q4X_ACT_Q8=1` | rel-L2 <= 1e-4 | rel-L2 <= 5.457e-3: the oracle's largest GEMV-class rel-L2 against itself at layer 1, the first layer whose inputs differ (input `l_last-0` rel-L2 3.588e-7; `ffn_shexp_gated-1`) |
+| Router top-10, forced | 100 % | 100 % (unchanged) |
+| Router top-10, free-running | misses only where p10 - p11 < 1e-3 | at most 3 (token, layer) misses outside the 1e-3 escape and a set match >= 293/384, the oracle's own counts (their gaps 1.199e-3, 1.320e-3 and 1.602e-3) |
+| `l_last-47` / logits, free-running | <= 1.25x 8.080e-2 / 6.058e-2 | <= 1.25x 5.134e-2 / 4.406e-2 (the oracle's own drift on this file) |
+| S-set tokens | prompt argmax equal; first divergence only below the floor 0.685 | prompt argmax flips and the first divergence only where the oracle's top-2 margin is at most 0.14778, the largest margin at which the two oracle runs disagree on S1 (prompt position 0; their first generated divergence is at step 6, margin 0.04572) |
+| `l_last`, logits, forced | `l_last` <= 1e-3, logits argmax equal and <= 5e-3 | same |
+
+Q2's S1 artifact rescored under this profile (engine commit 95bff22, the Q2 build that produced
+`s1-iq2-q2-fq1` and `s1-iq2-q2-fr1`, logits sha256 6016aeec...): see "IQ2_XS rescore" in
+`docs/benchmarks/parity/2026-11-23-iq2xs/README.md`.
+
 ## Reproduce
 
 ```bash
@@ -160,7 +185,7 @@ In the terms of DESIGN-v2b section 8. "Exact" means no approximation and repeata
 
 | Variable | Values | Default (exact) | Breaks I7? |
 |---|---|---|---|
-| `Q4X_MISS_SPLIT` | `cpu`, `gpu`, `hybrid` | `hybrid` | no |
+| `Q4X_MISS_SPLIT` | `cpu`, `gpu`, `hybrid` | unset: the plan picks the mode (below); `gpu` on Box A for both files | no |
 | `Q4X_MISS_SHARE` | `fixed`, `auto`, `<0..1>` (used by `hybrid` only) | `fixed` (probe share) | `auto` does |
 
 - `cpu`: every miss is computed by the CPU pool, from the arena or from the read buffer once an
@@ -197,6 +222,36 @@ Rules:
   `Q4X_MISS_SHARE` is checked even when `cpu` or `gpu` ignores it. The v2b-only
   `Q4X_MISS_SPLIT=fixed|auto|<0..1>` spellings are refused. They are now `Q4X_MISS_SHARE`
   values under `hybrid`.
+
+### Split-mode choice (fx2)
+
+Measured on Box A, `gpu` beat `hybrid` (Q4: IQ2_XS S1 19.25 vs 13.20 tok/s) because the CPU lane sits on
+the critical path: it runs on the host thread between the router readback and the ordered sum, and the
+next layer's dense segment needs its output, while the PCIe lane's uploads are copy-engine DMA that
+overlap the GPU's work and the SSD wait. With `Q4X_MISS_SPLIT` unset, `plan_moe()` now predicts each
+mode's MoE critical path per decode token on its own placement (`predict_moe_step`, `src/moe/planner.h`)
+and takes the shortest (ties: gpu, then hybrid). Per layer, with m expected non-VRAM experts of which
+the share goes over PCIe:
+
+- GPU own work: the experts the GPU computes, at S4's decode-shape bandwidth (370 GB/s).
+- PCIe lane: n_pcie x bytes / H2D, minus the layer's SSD read time (R2), never below 0.
+- CPU lane: 35 us fixed (pool dispatch and join, pinned output upload and its wait; Box A idle: 184 us
+  per layer for 2.0 CPU experts, 150 us of it explained by the probe's rates) + n_cpu x bytes / R,
+  counted where it exceeds the GPU's own expert work.
+- Expected misses m = 10 (1 - c^0.15), c = the VRAM share of the layer's experts (SSD reads: the VRAM
+  + RAM share). The exponent fits the measured VRAM hit rates (c^0.12-0.24 on Box A for both files).
+
+`Q4X_MISS_SPLIT` stays the override and is taken as given. `--plan` prints the three predictions and
+the reason line. Every mode is exact and repeatable (I7); only `hybrid` with `Q4X_MISS_SHARE=auto` is
+not, and the plan picks hybrid's share mode only from `Q4X_MISS_SHARE`. Picks and evidence (table test
+`test_moe_planner`, `test_split_choice`; fixtures are the real files' footprints):
+
+| Box, file | predicted gpu / hybrid / cpu (ms per token) | pick | measured |
+|---|---|---|---|
+| A (9070 XT), IQ2_XS, 10 GiB | 1.87 / 5.56 / 8.20 | gpu | gpu faster: fx2 gate, idle box, 6 interleaved runs: 24.03 / 16.92 / 29.32 vs 18.61 / 14.17 / 19.13 tok/s, work 30.9 vs 43.6 ms (S1) |
+| A, Q8_0, 10 GiB | 6.78 / 17.45 / 20.23 | gpu | gpu's work part smaller on all three prompts (Q4: 77.8 / 122.1 / 90.9 vs 138.0 / 137.7 / 139.2 ms); tok/s 3.41 / 2.13 / 3.40 vs 3.24 / 2.69 / 3.00 (loaded box, ranges overlap) |
+| B (3090, upstream numbers: H2D 13.5, R 16 / 37.5 GB/s, SSD 3.4), IQ2_XS, R1 | 6.59 / 3.95 / 5.66 | hybrid fixed | not measured: R1 has no SSD wait to hide the uploads under, so the model expects the CPU lane to pay |
+| B, Q8_0, R2 | 6.78 / 16.45 / 19.05 | gpu | not measured |
 
 Fixed shares on the RX 9070 XT box with the probe of 2026-11-23. The probe measures `R` for every
 pair on the CPU lane itself (`moe::lane_rate`: S5's `CpuExperts` on the engine's default pool, one
@@ -263,6 +318,23 @@ shape. An empty kernel of the same grid takes about 4.9 us to launch, and the de
 -> grid-gather chain over 3 short iterations per row (2560 cols = 10 blocks) sets the time. About
 15 bit-preserving variants (LDS grids, rows per warp, persistent CTAs) stay within 5 %. llama.cpp's
 own HIP `mul_mat_vec_q` is 1.9-2.5x slower at 4096 x 14336.
+
+### S4's bar per window size (ruling of 2026-11-23)
+
+S4 measured its expert kernels at the real shapes (10 routed experts per token, gate/up [2560 -> 640],
+Q2_0 down [640 -> 2560], weights rotated over > 512 MB; `test_moe_kernels --bench`). At the
+single-token decode shape (T = 1) IQ2_S, IQ2_XXS and IQ1_M reach 367.9 / 319.4 / 369.7 GB/s, below
+the 384 GB/s bar (60 % of 640). The verify windows (T >= 2 distinct experts: 409-483 GB/s) and the MTP
+fused Q2_0 instance (413.8 at T = 1) pass. The whole MoE section is about 4 ms of a decode token
+(rocprofv3, IQ2_XS S1). **Ruling: the bar applies per window size. T = 1 decode is recorded as the
+measured ceiling (the values above); T >= 2 windows and the MTP instance are gated at 384 GB/s.** The
+fused single-launch gate_up + down is left as a later optimization, to be done only if a profile shows
+the expert kernels dominating the token (they do not: 3.6 ms of 20.6 ms GPU busy after fx2, see
+"Work part" in `docs/benchmarks/9070xt-2026-11-23-fx2/README.md`).
+
+One S4 bench cell was corrupted: MTP fused Q2_0, "window T=4 distinct", both_us 298.845 (185 GB/s)
+against its own gate_up 67.7 + down 36.3 us and chain 127.6 us. The cell is dropped; fx2's re-runs ran
+while another process held the GPU and are not a value of record either (same README).
 
 ## CPU lane swiglu: `Q4X_CPU_SILU`
 

@@ -59,11 +59,12 @@ uint64_t next_u64() {   // splitmix64
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
     return z ^ (z >> 31);
 }
-// Mixed signs and magnitudes over ~2^12, so that any reordering changes the rounding.
+// Mixed signs and magnitudes over ~2^12, so that any reordering changes the rounding. 24-bit
+// mantissas, so a bf16 x f32 product is not exact in f32 and an fma differs from mul + add.
 float rnd_value() {
     const uint64_t r = next_u64();
-    const float m = (float)(int)(r & 0xFFFF) / 65536.0f - 0.5f;
-    return std::ldexp(m, (int)((r >> 16) % 13) - 6);
+    const float m = (float)(int)(r & 0xFFFFFF) / 16777216.0f - 0.5f;
+    return std::ldexp(m, (int)((r >> 24) % 13) - 6);
 }
 uint16_t to_bf16(float v) {   // truncation is enough: any bf16 is a valid weight
     uint32_t u;

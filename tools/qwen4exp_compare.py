@@ -89,6 +89,60 @@ FREE_DRIFT_FACTOR = 1.25  # DESIGN-v2b 7.2: free-running l_last / logits <= 1.25
 # The oracle's own drift (-ub 512 vs -ub 1, S1, T2.2) used when no --self-drift report is given.
 S1_SELF_DRIFT = {"l_last-47": 8.080e-2, "result_output": 6.058e-2}
 
+# Per-file parity profiles (docs/QWEN4EXP.md "Parity tolerances", ruling of 2026-11-23). The 7.2
+# constants were measured on the Q8_0 file. On another file, parity passes when our deviations stay
+# within llama.cpp CPU's own disagreement on that file, measured the way Phase 2 did it: S1, -ub 512
+# vs -ub 1, through oracle-run.sh (this tool with --act-q8 --free --rechunk on the two dumps, and
+# qwen4exp_parity.py's oracle_self / self_floor). Keyed by a substring of the GGUF file name in the
+# reference dump's manifest ("model"); --profile picks one by name.
+PROFILES = {
+    "q8_0": {
+        "file": "Qwen3.8-Flash-Next-Q8_0-*.gguf (unsloth, abliterated-v2)",
+        "match": "-Q8_0-",
+        "gemv_forced_rel_l2": 1e-4,              # single Q8 rounding flips, measured <= 6.3e-5
+        "router_free": {"max_outside_escape": 0, "min_set_match": 0.0},
+        "self_drift": S1_SELF_DRIFT,
+        "sset_floor": 0.685,                     # P1: S1 CPU vs Vulkan, token 4 (-ub alone: 0.610)
+        "sset_floor_inclusive": False,
+        "sset_prompt_flips": False,               # prompt argmax equal at every position
+        "measured": "T2.2 / P1 (docs/benchmarks/parity/2026-11-22)",
+    },
+    "iq2_xs": {
+        "file": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-*.gguf (ISTA)",
+        "match": "IQ2_XS",
+        # The oracle's largest GEMV-class rel-L2 against itself at layer 1, the first layer whose
+        # inputs differ between its -ub 512 and -ub 1 runs (input l_last-0 rel-L2 3.588e-7):
+        # ffn_shexp_gated-1 5.457e-3. A forced GEMV sees our ~1e-7 input rounding at most.
+        "gemv_forced_rel_l2": 5.457e-3,
+        # Free-running router: no more (token, layer) misses outside the 1e-3 escape than the
+        # oracle's own 3 (gaps 1.199e-3 / 1.320e-3 / 1.602e-3), and a set match no lower than its 293/384.
+        "router_free": {"max_outside_escape": 3, "min_set_match": 293 / 384},
+        "self_drift": {"l_last-47": 5.134e-2, "result_output": 4.406e-2},
+        # Largest oracle (-ub 512) top-2 margin where the two runs disagree: prompt position 0
+        # (0.14778); the first generated divergence is at step 6 (margin 0.04572).
+        "sset_floor": 0.14778,
+        "sset_floor_inclusive": True,            # "within" the oracle's own disagreement
+        "sset_prompt_flips": True,               # the oracle flips prompt position 0 against itself
+        "measured": "Q2's oracle dumps s1-iq2xs-oracle-cpu-g32x (-ub 512) and s1-iq2xs-oracle-cpu-ub1 (-ub 1), both "
+                    "oracle-run.sh --device none -t 6; numbers measured by fx2 2026-11-23",
+    },
+}
+
+
+def profile_for(ref_dir, name="auto"):
+    """The parity profile by name, or by the reference dump's model file (default: q8_0)."""
+    if name != "auto":
+        return name, PROFILES[name]
+    try:
+        with open(os.path.join(ref_dir, "manifest.json")) as f:
+            model = os.path.basename(json.load(f).get("model", ""))
+    except (OSError, ValueError):
+        model = ""
+    for k, p in PROFILES.items():
+        if p["match"] in model:
+            return k, p
+    return "q8_0", PROFILES["q8_0"]
+
 
 def is_full_attn_layer(il):
     return il >= 0 and (il + 1) % 4 == 0
@@ -104,8 +158,9 @@ def op_class(entry):
     return NAME_CLASS.get(name, INFO)
 
 
-def tolerance(cls, il, act_q8, free=False, key="", self_drift=None):
-    """Returns a dict of bounds; keys present are checked (DESIGN-v2b 7.2)."""
+def tolerance(cls, il, act_q8, free=False, key="", self_drift=None, profile=None):
+    """Returns a dict of bounds; keys present are checked (DESIGN-v2b 7.2, per-file profile)."""
+    profile = profile or PROFILES["q8_0"]
     if free:
         # Free-running: per-op rows need forced inputs; only the router, l_last and logits
         # rows apply, and only in the parity mode.
@@ -116,7 +171,7 @@ def tolerance(cls, il, act_q8, free=False, key="", self_drift=None):
         if cls == LOGITS or (cls == L_LAST and il == N_LAYER - 1):
             # the last layer's l_last and the logits; earlier l_last layers are reported only
             # (their oracle self-drift falls to f32 noise, 7e-8 at layer 1)
-            drift = (self_drift if self_drift is not None else S1_SELF_DRIFT).get(key)
+            drift = (self_drift if self_drift is not None else profile["self_drift"]).get(key)
             return {} if drift is None else {"rel_l2": FREE_DRIFT_FACTOR * drift}
         return {}
     if cls == ELEMENTWISE:
@@ -124,7 +179,7 @@ def tolerance(cls, il, act_q8, free=False, key="", self_drift=None):
     if cls == GEMV:
         # parity mode: covers single Q8 activation rounding flips (measured <= 6.3e-5);
         # default: the oracle's own Q8_0 activation quantization reaches 3.04e-2 on S1
-        return {"rel_l2": 1e-4} if act_q8 else {"rel_l2": 5e-2, "cos": 0.999}
+        return {"rel_l2": profile["gemv_forced_rel_l2"]} if act_q8 else {"rel_l2": 5e-2, "cos": 0.999}
     if cls == GDN:
         return {"rel_l2": 1e-5}
     if cls == ROUTER:
@@ -298,13 +353,15 @@ def metrics(r, t):
 
 
 class Ctx:
-    def __init__(self, ref_dir, test_dir, rents, tents, act_q8, rechunk=False, free=False, self_drift=None):
+    def __init__(self, ref_dir, test_dir, rents, tents, act_q8, rechunk=False, free=False, self_drift=None,
+                 profile=None):
         self.ref_dir, self.test_dir = ref_dir, test_dir
         self.rents, self.tents = rents, tents
         self.act_q8 = act_q8
         self.rechunk = rechunk
         self.free = free
         self.self_drift = self_drift
+        self.profile = profile or PROFILES["q8_0"]
         self.ref_toks = chunk_tokens(rents)
         self.test_toks = chunk_tokens(tents)
         self.router_rows = 0
@@ -361,13 +418,16 @@ def router_check(ctx, re, r, te, t, res, fails):
             ctx.router_bad.extend((re["key"], m["row"], m["gap_p10_p11"]) for m in uncovered)
         gaps = ", ".join(f"row {m['row']} gap {'n/a' if m['gap_p10_p11'] is None else format(m['gap_p10_p11'], '.2e')}"
                          for m in uncovered[:4])
+        res["outside_escape"] = gaps
+        if ctx.free and ctx.profile["router_free"]["max_outside_escape"] > 0:
+            return                               # counted over all (token, layer) in main()
         fails.append(f"top-{k} set differs outside the near-tie escape ({gaps})")
 
 
 def compare_entry(ctx, re, te):
     act_q8 = ctx.act_q8
     cls = op_class(re)
-    tol = tolerance(cls, re["layer"], act_q8, ctx.free, re["key"], ctx.self_drift)
+    tol = tolerance(cls, re["layer"], act_q8, ctx.free, re["key"], ctx.self_drift, ctx.profile)
     res = {"key": re["key"], "name": re["name"], "layer": re["layer"], "class": cls, "tol": tol}
     filtered = re["name"] in ("indexer_k", "indexer_score")
     rechunked = chunk_shapes(re) != chunk_shapes(te)
@@ -449,7 +509,10 @@ def main():
                     help="TEST is free-running (no Q4X_FORCE): only router, l_last and logits rows apply")
     ap.add_argument("--self-drift", metavar="JSON",
                     help="with --free: a --json report of two oracle runs; l_last/logits bound = 1.25x its rel_l2")
+    ap.add_argument("--profile", default="auto", choices=["auto"] + sorted(PROFILES),
+                    help="per-file parity profile (default: from the REF manifest's model file)")
     args = ap.parse_args()
+    prof_name, prof = profile_for(args.ref, args.profile)
 
     try:
         rm, rents = load_manifest(args.ref)
@@ -462,7 +525,7 @@ def main():
         print(f"error: {e}", file=sys.stderr)
         return 2
 
-    ctx = Ctx(args.ref, args.test, rents, tents, args.act_q8, args.rechunk, args.free, self_drift)
+    ctx = Ctx(args.ref, args.test, rents, tents, args.act_q8, args.rechunk, args.free, self_drift, prof)
     results, missing = [], []
     for re in rm["tensors"]:   # the manifest lists tensors in graph order of first appearance
         te = tents.get(re["key"])
@@ -486,6 +549,17 @@ def main():
             results.append({"key": "router(all layers)", "name": "router", "layer": -1, "class": ROUTER,
                             "ok": False, "why": f"top-10 set match {frac:.4f} < {ROUTER_MIN_MATCH} over all "
                                                 f"(token, layer)"})
+        rf = prof["router_free"]
+        if args.act_q8 and args.free and rf["max_outside_escape"] > 0:
+            # per-file rule: within the oracle's own disagreement on the file, over all (token, layer)
+            why = []
+            if len(ctx.router_bad) > rf["max_outside_escape"]:
+                why.append(f"{len(ctx.router_bad)} misses outside the escape > {rf['max_outside_escape']}")
+            if frac < rf["min_set_match"]:
+                why.append(f"set match {frac:.4f} < {rf['min_set_match']:.4f}")
+            if why:
+                results.append({"key": "router(all layers)", "name": "router", "layer": -1, "class": ROUTER,
+                                "ok": False, "why": f"profile {prof_name}: " + "; ".join(why)})
 
     first_fail = next((r for r in results if not r["ok"]), None)
     n_fail = sum(1 for r in results if not r["ok"])
@@ -501,6 +575,10 @@ def main():
     for k in missing:
         print(f"{k:32s} missing in TEST")
     print()
+    print(f"profile {prof_name} ({prof['file']}): forced GEMV rel-L2 <= {prof['gemv_forced_rel_l2']:.3e} "
+          f"(parity column), free router <= {prof['router_free']['max_outside_escape']} misses outside the escape "
+          f"and set match >= {prof['router_free']['min_set_match']:.4f}, self drift "
+          f"{'--self-drift' if self_drift is not None else prof['self_drift']}")
     print(f"compared {len(results)} tensors, {n_fail} failing, {len(missing)} missing in TEST, "
           f"{len(extra)} only in TEST")
     if router:
@@ -524,7 +602,8 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump({"ref": args.ref, "test": args.test, "act_q8": args.act_q8, "free": args.free,
-                       "self_drift": args.self_drift, "status": status,
+                       "self_drift": args.self_drift, "profile": prof_name, "profile_values": prof,
+                       "status": status,
                        "first_failing_tensor": first_fail["key"] if first_fail else None,
                        "router": router, "missing_in_test": missing, "only_in_test": extra,
                        "results": results}, f, indent=1)

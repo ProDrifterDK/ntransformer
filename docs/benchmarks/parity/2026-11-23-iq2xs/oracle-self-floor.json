@@ -1,0 +1,69 @@
+{
+ "oracle_self_agreement": [
+  {
+   "prompt": "s1",
+   "label": "ub512-vs-ub1",
+   "ref": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/s1-iq2xs-oracle-cpu-g32x",
+   "other": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/s1-iq2xs-oracle-cpu-ub1",
+   "first_divergence": 6,
+   "ref_margin_there": 0.045718200000001374,
+   "other_margin_there": 0.012404400000001203,
+   "ref_top2_there": [
+    [
+     13,
+     14.5865822
+    ],
+    [
+     15,
+     14.540864
+    ]
+   ],
+   "other_top2_there": [
+    [
+     15,
+     14.5230007
+    ],
+    [
+     13,
+     14.5105963
+    ]
+   ],
+   "ref_gap_to_other_choice": 0.045718200000001374,
+   "min_ref_margin_agreed": 0.28821090000000105,
+   "prompt_argmax_flips": [
+    {
+     "pos": 0,
+     "ref_top2": [
+      [
+       20438,
+       11.8484774
+      ],
+      [
+       220,
+       11.7006979
+      ]
+     ],
+     "other_top2": [
+      [
+       220,
+       11.9266567
+      ],
+      [
+       20438,
+       11.6138592
+      ]
+     ],
+     "ref_margin": 0.1477795000000004
+    }
+   ],
+   "prompt_logits_rel_l2": 0.0440609949689346
+  }
+ ],
+ "self_disagreement_floor": {
+  "rule": "largest oracle (ref) top-2 margin at a first generated-token divergence or a prompt argmax flip between two oracle runs of an S-set prompt",
+  "by_label": {
+   "ub512-vs-ub1": 0.1477795000000004
+  },
+  "value": 0.1477795000000004
+ }
+}
