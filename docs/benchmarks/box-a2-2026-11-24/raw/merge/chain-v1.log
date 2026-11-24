@@ -1,0 +1,73 @@
+par-q8 start 15:14:06 loadavg 2.08 2.42 3.15
+stage m0-v1-par-q8 rc=0
+--- amdgpu kernel lines since 2026-11-24 15:14:06:
+par-q8 rc=0 end 15:14:26
+par-q8-mtp start 15:14:26 loadavg 6.81 3.48 3.48
+stage m0-v1-par-q8-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:14:26:
+par-q8-mtp rc=0 end 15:14:43
+par-q8-mtp-wrong start 15:14:43 loadavg 7.94 3.89 3.62
+stage m0-v1-par-q8-mtp-wrong rc=0
+--- amdgpu kernel lines since 2026-11-24 15:14:43:
+par-q8-mtp-wrong rc=0 end 15:15:03
+par-iq2 start 15:15:03 loadavg 7.53 4.06 3.68
+stage m0-v1-par-iq2 rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:03:
+par-iq2 rc=0 end 15:15:12
+par-iq2-mtp start 15:15:12 loadavg 7.21 4.11 3.70
+stage m0-v1-par-iq2-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:12:
+par-iq2-mtp rc=0 end 15:15:21
+par-iq2-mtp-wrong start 15:15:21 loadavg 6.63 4.09 3.70
+stage m0-v1-par-iq2-mtp-wrong rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:21:
+par-iq2-mtp-wrong rc=0 end 15:15:32
+tok start 15:15:32 loadavg 6.39 4.12 3.71
+stage m0-v1-tok rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:32:
+tok rc=0 end 15:15:39
+tok-mtp start 15:15:39 loadavg 6.28 4.14 3.72
+stage m0-v1-tok-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:39:
+tok-mtp rc=0 end 15:15:46
+tok-mtp-wrong start 15:15:46 loadavg 5.78 4.10 3.71
+stage m0-v1-tok-mtp-wrong rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:46:
+tok-mtp-wrong rc=0 end 15:15:55
+b start 15:15:55 loadavg 5.63 4.10 3.71
+stage m0-v1-b rc=0
+--- amdgpu kernel lines since 2026-11-24 15:15:55:
+b rc=0 end 15:16:02
+b-mtp start 15:16:02 loadavg 5.84 4.19 3.75
+stage m0-v1-b-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:02:
+b-mtp rc=0 end 15:16:08
+b-mtp-wrong start 15:16:08 loadavg 7.05 4.47 3.84
+stage m0-v1-b-mtp-wrong rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:08:
+b-mtp-wrong rc=0 end 15:16:17
+par-q8 12429824f2e34af5 
+par-q8-mtp 12429824f2e34af5 mtp: 14 windows, 39 rows, 31 committed, drafts offered 25, accepted 17, acceptance 0.6800 (depth 3, min-p 0.50)
+par-q8-mtp-wrong 12429824f2e34af5 mtp: 23 windows, 69 rows, 31 committed, drafts offered 46, accepted 8, acceptance 0.1739 (depth 3, min-p 0.50, 19 forced-wrong drafts)
+par-iq2 6016aeec93501ea8 
+par-iq2-mtp 6016aeec93501ea8 mtp: 22 windows, 34 rows, 31 committed, drafts offered 12, accepted 9, acceptance 0.7500 (depth 3, min-p 0.50)
+par-iq2-mtp-wrong 6016aeec93501ea8 mtp: 28 windows, 41 rows, 31 committed, drafts offered 13, accepted 3, acceptance 0.2308 (depth 3, min-p 0.50, 8 forced-wrong drafts)
+tok 53cb28b3d00dbe34 
+tok-mtp 53cb28b3d00dbe34 mtp: 21 windows, 33 rows, 31 committed, drafts offered 12, accepted 10, acceptance 0.8333 (depth 3, min-p 0.50)
+tok-mtp-wrong 53cb28b3d00dbe34 mtp: 29 windows, 43 rows, 31 committed, drafts offered 14, accepted 2, acceptance 0.1429 (depth 3, min-p 0.50, 10 forced-wrong drafts)
+b 41473df51153cd29 
+b-mtp 41473df51153cd29 mtp: 15 windows, 34 rows, 31 committed, drafts offered 19, accepted 16, acceptance 0.8421 (depth 3, min-p 0.50)
+b-mtp-wrong 41473df51153cd29 mtp: 25 windows, 55 rows, 31 committed, drafts offered 30, accepted 6, acceptance 0.2000 (depth 3, min-p 0.50, 14 forced-wrong drafts)
+m0-v1-cset-c19 loadavg 6.73 4.49 3.85 start 15:16:17
+stage p3-m0-v1-cset-c19 rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:17:
+m0-v1-cset-c19 rc=0 end 15:16:23 /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/p3/m0-v1-cset-c19.json 20 1e8f4458e97939d5 nonfinite 0
+m0-v1-cset-c3 loadavg 6.91 4.56 3.88 start 15:16:23
+stage p3-m0-v1-cset-c3 rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:23:
+m0-v1-cset-c3 rc=0 end 15:16:29 /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/p3/m0-v1-cset-c3.json 20 1e8f4458e97939d5 nonfinite 0
+m0-v1-cset-c1 loadavg 6.76 4.57 3.89 start 15:16:29
+stage p3-m0-v1-cset-c1 rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:29:
+m0-v1-cset-c1 rc=0 end 15:16:36 /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/p3/m0-v1-cset-c1.json 20 1e8f4458e97939d5 nonfinite 0
+chain done 15:16:36

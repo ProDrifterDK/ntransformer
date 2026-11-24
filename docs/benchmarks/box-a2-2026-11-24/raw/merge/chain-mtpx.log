@@ -1,0 +1,17 @@
+p512-x-c512-mtp start 15:29:54 loadavg 7.34 7.31 5.79
+stage m0-v1-p512-x-c512-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:29:54:
+p512-x-c512-mtp rc=0 end 15:30:09
+p512-x-c1-mtp start 15:30:09 loadavg 6.74 7.18 5.77
+stage m0-v1-p512-x-c1-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:30:26:
+p512-x-c1-mtp rc=0 end 15:31:29
+p512-x-c512-mtp 56917c98f901f157 mtp: 13 windows, 36 rows, 31 committed, drafts offered 23, accepted 18, acceptance 0.7826 (depth 3, min-p 0.50)
+p512-x-c1-mtp 56917c98f901f157 mtp: 13 windows, 36 rows, 31 committed, drafts offered 23, accepted 18, acceptance 0.7826 (depth 3, min-p 0.50)
+chain done 15:31:30
+p512-x-c512-mtp start 15:31:30 loadavg 7.80 7.63 6.07
+stage m0-mut-p512-x-c512-mtp rc=0
+--- amdgpu kernel lines since 2026-11-24 15:31:46:
+p512-x-c512-mtp rc=0 end 15:32:01
+p512-x-c512-mtp 56917c98f901f157 mtp: 16 windows, 36 rows, 31 committed, drafts offered 20, accepted 15, acceptance 0.7500 (depth 3, min-p 0.50)
+chain done 15:32:01

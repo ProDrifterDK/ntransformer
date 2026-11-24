@@ -259,6 +259,10 @@ not, and the plan picks hybrid's share mode only from `Q4X_MISS_SHARE`. Picks an
 | B (3090, upstream numbers: H2D 13.5, R 16 / 37.5 GB/s, SSD 3.4), IQ2_XS, R1 | 6.59 / 3.95 / 5.66 | hybrid fixed | not measured: R1 has no SSD wait to hide the uploads under, so the model expects the CPU lane to pay |
 | B, Q8_0, R2 | 6.78 / 16.45 / 19.05 | gpu | not measured |
 
+Since 2026-11-24 the box is Box A2: a Ryzen 9 9950X, the card on PCIe 5.0 x16 and the models on a PC801.
+Its probe, the planner fixture, the shares (0.20 / 0.25 / 0.20 / 0.25) and the split pick (gpu on both
+files) are in `docs/benchmarks/box-a2-2026-11-24/README.md`. The table below is Box A history.
+
 Fixed shares on the RX 9070 XT box with the probe of 2026-11-23. The probe measures `R` for every
 pair on the CPU lane itself (`moe::lane_rate`: S5's `CpuExperts` on the engine's default pool, one
 token, 10 experts per layer, about 96 MB of synthetic experts so the weights come from DRAM, median

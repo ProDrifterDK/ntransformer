@@ -1,0 +1,10 @@
+forced start 15:16:53 loadavg 5.36 4.43 3.86
+stage m0-v1-forced rc=0
+--- amdgpu kernel lines since 2026-11-24 15:16:53:
+nov 24 15:19:02.762619 pop-os kernel: workqueue: amdgpu_amdkfd_restore_userptr_worker [amdgpu] hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
+nov 24 15:19:05.868613 pop-os kernel: workqueue: amdgpu_amdkfd_restore_userptr_worker [amdgpu] hogged CPU for >10000us 5 times, consider switching to WQ_UNBOUND
+nov 24 15:19:58.239612 pop-os kernel: workqueue: amdgpu_amdkfd_restore_userptr_worker [amdgpu] hogged CPU for >10000us 7 times, consider switching to WQ_UNBOUND
+nov 24 15:23:33.768614 pop-os kernel: workqueue: amdgpu_amdkfd_restore_userptr_worker [amdgpu] hogged CPU for >10000us 11 times, consider switching to WQ_UNBOUND
+nov 24 15:24:07.044612 pop-os kernel: workqueue: amdgpu_amdkfd_restore_userptr_worker [amdgpu] hogged CPU for >10000us 19 times, consider switching to WQ_UNBOUND
+forced rc=0 end 15:27:55
+chain done 15:27:55

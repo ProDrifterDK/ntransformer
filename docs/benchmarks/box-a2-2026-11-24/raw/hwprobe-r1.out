@@ -1,0 +1,20 @@
+probe: 5.45 s; cpu 'AMD Ryzen 9 9950X 16-Core Processor' logical 32 phys 16 smt 2 workers 15 avx2 1 avx512 1 quota 0.00
+probe: gpu 'AMD Radeon RX 9070 XT' 0000:03:00.0 vram free 15.92 / 17.10 GB; H2D 28.39 GB/s, D2H 28.08 GB/s
+probe: RAM read 153.10 GB/s alone, 127.87 GB/s with H2D running (H2D 25.48 GB/s meanwhile)
+probe: RAM total 30.51 GiB, available 14.78 GiB, cgroup 12.00 GiB, budget 9.52 GiB
+probe: SSD nvme2n1 direct 1, nvme_rd 4.14 GB/s
+probe:    1740800 B QD 1: 2.345 GB/s, 742 us/request
+probe:    1740800 B QD 3: 4.045 GB/s, 1291 us/request
+probe:    1740800 B QD 6: 4.136 GB/s, 2525 us/request
+probe:    5222400 B QD 1: 3.283 GB/s, 1591 us/request
+probe:    5222400 B QD 3: 4.084 GB/s, 3836 us/request
+probe:    5222400 B QD 6: 4.039 GB/s, 7758 us/request
+probe: CPU expert rate q8_0_q8_0     64.17 GB/s (measured)
+probe: CPU expert rate iq2_s_q2_0    58.22 GB/s (measured)
+probe: CPU expert rate iq2_xxs_q2_0  50.55 GB/s (measured)
+probe: CPU expert rate iq1_m_q2_0    44.53 GB/s (measured)
+probe: wall 5.45 s (incl. GPU runtime init)
+probe: cached reload 0.001 s
+probe: forced re-probe kept 4 of 4 CPU rates within the 35 % band
+probe: wrote /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/box-a2-2026-11-24/raw/hwprobe-r1.json
+test_hwprobe: ok

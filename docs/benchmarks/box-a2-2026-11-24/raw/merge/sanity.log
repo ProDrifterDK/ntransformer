@@ -1,0 +1,16 @@
+m0-sanity-iq2-plan loadavg 11.53 9.33 6.98 vram_used_dgpu 1169670144 disk_nvme2n1 5417834157 64 start 15:34:22
+m0-sanity-iq2-plan rc=0 end 15:35:12 loadavg 8.62 8.94 6.98
+m0-sanity-iq2-gpu loadavg 8.62 8.94 6.98 vram_used_dgpu 1174339584 disk_nvme2n1 5475146780 64 start 15:35:12
+m0-sanity-iq2-gpu rc=0 end 15:36:03 loadavg 8.33 8.90 7.07
+m0-sanity-iq2-hybrid loadavg 8.33 8.90 7.07 vram_used_dgpu 1191907328 disk_nvme2n1 5528485371 64 start 15:36:03
+m0-sanity-iq2-hybrid rc=0 end 15:36:58 loadavg 14.95 10.40 7.68
+m0-sanity-iq2-cpu loadavg 14.95 10.40 7.68 vram_used_dgpu 1191890944 disk_nvme2n1 5586205337 64 start 15:36:58
+m0-sanity-iq2-cpu rc=0 end 15:38:04 loadavg 16.36 11.49 8.23
+m0-sanity-q8-plan loadavg 16.36 11.49 8.23 vram_used_dgpu 1188831232 disk_nvme2n1 5676066773 64 start 15:38:04
+m0-sanity-q8-plan rc=0 end 15:40:24 loadavg 8.34 10.41 8.32
+m0-sanity-q8-gpu loadavg 8.34 10.41 8.32 vram_used_dgpu 1187704832 disk_nvme2n1 6390931676 64 start 15:40:24
+m0-sanity-q8-gpu rc=0 end 15:42:45 loadavg 10.26 10.46 8.64
+m0-sanity-q8-hybrid loadavg 10.26 10.46 8.64 vram_used_dgpu 1188814848 disk_nvme2n1 7105779371 64 start 15:42:45
+m0-sanity-q8-hybrid rc=0 end 15:45:08 loadavg 21.44 15.01 10.61
+m0-sanity-q8-cpu loadavg 21.44 15.01 10.61 vram_used_dgpu 1187700736 disk_nvme2n1 7779521905 64 start 15:45:08
+m0-sanity-q8-cpu rc=0 end 15:48:06 loadavg 22.02 18.07 12.56

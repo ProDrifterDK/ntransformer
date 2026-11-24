@@ -1,0 +1,7 @@
+{"bench":"setup","workers":15,"pinned":true,"probe_workers":7,"phys_cores":8,"spin_us":2000,"isa":"avx2","silu":"avx512","loadavg1":20.16}
+{"bench":"dispatch_join_per_layer_us","dispatches":2,"items":64,"hot_median":3.36,"hot_p90":3.59,"parked_median":16.67,"parked_p90":4173.93,"c2_trigger_us":30}
+{"bench":"rate","file":"Q8_0","experts_per_layer":10,"gbps_median":50.99,"gbps_min":44.27,"gbps_max":54.42,"target":40}
+{"bench":"rate","file":"IQ2_XS mix","experts_per_layer":10,"gbps_median":43.77,"gbps_min":43.48,"gbps_max":45.42,"target":17,"iq2_s_q2_0":47.85,"iq2_xxs_q2_0":37.67,"iq1_m_q2_0":31.51}
+{"bench":"rate","file":"Q8_0","experts_per_layer":4,"gbps_median":54.34,"gbps_min":54.08,"gbps_max":54.79,"target":40}
+{"bench":"rate","file":"IQ2_XS mix","experts_per_layer":4,"gbps_median":44.06,"gbps_min":42.62,"gbps_max":44.49,"target":17,"iq2_s_q2_0":47.87,"iq2_xxs_q2_0":36.69,"iq1_m_q2_0":30.46}
+{"bench":"idle_cores","value":0.0000,"limit":0.1}

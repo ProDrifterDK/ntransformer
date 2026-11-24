@@ -1,0 +1,174 @@
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+indexer_k_raw-3                  gemv         9.075e-08  1.000000000  1.431e-06  5.618e+00  ok
+indexer_q-3                      elementwise  9.725e-08  1.000000000  1.431e-06  5.321e+00  ok
+indexer_score-3                  elementwise  1.317e-07  1.000000000  4.959e-05  1.344e+01  ok
+indexer_k_raw-7                  gemv         9.490e-08  1.000000000  9.537e-07  8.544e+00  ok
+indexer_q-7                      elementwise  1.015e-07  1.000000000  9.537e-07  5.172e+00  ok
+indexer_score-7                  elementwise  3.818e-07  1.000000000  1.192e-04  1.596e+01  ok
+indexer_k_raw-11                 gemv         9.085e-08  1.000000000  9.537e-07  9.382e+00  ok
+indexer_q-11                     elementwise  9.954e-08  1.000000000  9.537e-07  4.767e+00  ok
+indexer_score-11                 elementwise  1.133e-07  1.000000000  5.722e-06  1.532e+01  ok
+indexer_k_raw-15                 gemv         9.731e-08  1.000000000  9.537e-07  5.660e+00  ok
+indexer_q-15                     elementwise  1.029e-07  1.000000000  9.537e-07  4.731e+00  ok
+indexer_score-15                 elementwise  1.098e-07  1.000000000  2.384e-05  1.897e+01  ok
+indexer_k_raw-19                 gemv         9.588e-08  1.000000000  2.384e-06  9.125e+00  ok
+indexer_q-19                     elementwise  1.021e-07  1.000000000  1.431e-06  4.946e+00  ok
+indexer_score-19                 elementwise  1.073e-07  1.000000000  6.676e-06  1.796e+01  ok
+indexer_k_raw-23                 gemv         1.095e-07  1.000000000  2.861e-06  8.289e+00  ok
+indexer_q-23                     elementwise  1.043e-07  1.000000000  1.431e-06  5.062e+00  ok
+indexer_score-23                 elementwise  1.122e-07  1.000000000  2.098e-05  1.683e+01  ok
+indexer_k_raw-27                 gemv         9.914e-08  1.000000000  3.815e-06  1.144e+01  ok
+indexer_q-27                     elementwise  1.016e-07  1.000000000  9.537e-07  4.672e+00  ok
+indexer_score-27                 elementwise  1.276e-07  1.000000000  4.053e-05  1.832e+01  ok
+indexer_k_raw-31                 gemv         1.026e-07  1.000000000  9.537e-07  3.927e+00  ok
+indexer_q-31                     elementwise  1.012e-07  1.000000000  9.537e-07  4.906e+00  ok
+indexer_score-31                 elementwise  1.106e-07  1.000000000  5.722e-06  1.950e+01  ok
+indexer_k_raw-35                 gemv         1.060e-07  1.000000000  1.669e-06  5.875e+00  ok
+indexer_q-35                     elementwise  9.994e-08  1.000000000  9.537e-07  5.252e+00  ok
+indexer_score-35                 elementwise  1.082e-07  1.000000000  5.245e-06  1.607e+01  ok
+indexer_k_raw-39                 gemv         1.093e-07  1.000000000  3.338e-06  1.142e+01  ok
+indexer_q-39                     elementwise  9.980e-08  1.000000000  1.192e-06  5.265e+00  ok
+indexer_score-39                 elementwise  1.034e-07  1.000000000  4.768e-06  1.693e+01  ok
+indexer_k_raw-43                 gemv         1.096e-07  1.000000000  7.153e-07  5.550e+00  ok
+indexer_q-43                     elementwise  1.048e-07  1.000000000  1.907e-06  5.308e+00  ok
+indexer_score-43                 elementwise  1.081e-07  1.000000000  4.196e-05  1.655e+01  ok
+indexer_k_raw-47                 gemv         1.121e-07  1.000000000  1.907e-06  9.424e+00  ok
+indexer_q-47                     elementwise  1.022e-07  1.000000000  9.537e-07  5.880e+00  ok
+indexer_score-47                 elementwise  1.275e-07  1.000000000  5.722e-06  1.582e+01  ok
+hc_mixed-3                       missing in TEST
+Qcur_full-3                      missing in TEST
+Qcur-3                           missing in TEST
+Vcur-3                           missing in TEST
+Vcur-3.dup1                      missing in TEST
+Kcur-3                           missing in TEST
+Kcur-3.dup1                      missing in TEST
+attn_pregate-3                   missing in TEST
+attn_gated-3                     missing in TEST
+attn_output-3                    missing in TEST
+hc_mixed-3.dup1                  missing in TEST
+hc_mixed-7                       missing in TEST
+Qcur_full-7                      missing in TEST
+Qcur-7                           missing in TEST
+Vcur-7                           missing in TEST
+Vcur-7.dup1                      missing in TEST
+Kcur-7                           missing in TEST
+Kcur-7.dup1                      missing in TEST
+attn_pregate-7                   missing in TEST
+attn_gated-7                     missing in TEST
+attn_output-7                    missing in TEST
+hc_mixed-7.dup1                  missing in TEST
+hc_mixed-11                      missing in TEST
+Qcur_full-11                     missing in TEST
+Qcur-11                          missing in TEST
+Vcur-11                          missing in TEST
+Vcur-11.dup1                     missing in TEST
+Kcur-11                          missing in TEST
+Kcur-11.dup1                     missing in TEST
+attn_pregate-11                  missing in TEST
+attn_gated-11                    missing in TEST
+attn_output-11                   missing in TEST
+hc_mixed-11.dup1                 missing in TEST
+hc_mixed-15                      missing in TEST
+Qcur_full-15                     missing in TEST
+Qcur-15                          missing in TEST
+Vcur-15                          missing in TEST
+Vcur-15.dup1                     missing in TEST
+Kcur-15                          missing in TEST
+Kcur-15.dup1                     missing in TEST
+attn_pregate-15                  missing in TEST
+attn_gated-15                    missing in TEST
+attn_output-15                   missing in TEST
+hc_mixed-15.dup1                 missing in TEST
+hc_mixed-19                      missing in TEST
+Qcur_full-19                     missing in TEST
+Qcur-19                          missing in TEST
+Vcur-19                          missing in TEST
+Vcur-19.dup1                     missing in TEST
+Kcur-19                          missing in TEST
+Kcur-19.dup1                     missing in TEST
+attn_pregate-19                  missing in TEST
+attn_gated-19                    missing in TEST
+attn_output-19                   missing in TEST
+hc_mixed-19.dup1                 missing in TEST
+hc_mixed-23                      missing in TEST
+Qcur_full-23                     missing in TEST
+Qcur-23                          missing in TEST
+Vcur-23                          missing in TEST
+Vcur-23.dup1                     missing in TEST
+Kcur-23                          missing in TEST
+Kcur-23.dup1                     missing in TEST
+attn_pregate-23                  missing in TEST
+attn_gated-23                    missing in TEST
+attn_output-23                   missing in TEST
+hc_mixed-23.dup1                 missing in TEST
+hc_mixed-27                      missing in TEST
+Qcur_full-27                     missing in TEST
+Qcur-27                          missing in TEST
+Vcur-27                          missing in TEST
+Vcur-27.dup1                     missing in TEST
+Kcur-27                          missing in TEST
+Kcur-27.dup1                     missing in TEST
+attn_pregate-27                  missing in TEST
+attn_gated-27                    missing in TEST
+attn_output-27                   missing in TEST
+hc_mixed-27.dup1                 missing in TEST
+hc_mixed-31                      missing in TEST
+Qcur_full-31                     missing in TEST
+Qcur-31                          missing in TEST
+Vcur-31                          missing in TEST
+Vcur-31.dup1                     missing in TEST
+Kcur-31                          missing in TEST
+Kcur-31.dup1                     missing in TEST
+attn_pregate-31                  missing in TEST
+attn_gated-31                    missing in TEST
+attn_output-31                   missing in TEST
+hc_mixed-31.dup1                 missing in TEST
+hc_mixed-35                      missing in TEST
+Qcur_full-35                     missing in TEST
+Qcur-35                          missing in TEST
+Vcur-35                          missing in TEST
+Vcur-35.dup1                     missing in TEST
+Kcur-35                          missing in TEST
+Kcur-35.dup1                     missing in TEST
+attn_pregate-35                  missing in TEST
+attn_gated-35                    missing in TEST
+attn_output-35                   missing in TEST
+hc_mixed-35.dup1                 missing in TEST
+hc_mixed-39                      missing in TEST
+Qcur_full-39                     missing in TEST
+Qcur-39                          missing in TEST
+Vcur-39                          missing in TEST
+Vcur-39.dup1                     missing in TEST
+Kcur-39                          missing in TEST
+Kcur-39.dup1                     missing in TEST
+attn_pregate-39                  missing in TEST
+attn_gated-39                    missing in TEST
+attn_output-39                   missing in TEST
+hc_mixed-39.dup1                 missing in TEST
+hc_mixed-43                      missing in TEST
+Qcur_full-43                     missing in TEST
+Qcur-43                          missing in TEST
+Vcur-43                          missing in TEST
+Vcur-43.dup1                     missing in TEST
+Kcur-43                          missing in TEST
+Kcur-43.dup1                     missing in TEST
+attn_pregate-43                  missing in TEST
+attn_gated-43                    missing in TEST
+attn_output-43                   missing in TEST
+hc_mixed-43.dup1                 missing in TEST
+hc_mixed-47                      missing in TEST
+Qcur_full-47                     missing in TEST
+Qcur-47                          missing in TEST
+Vcur-47                          missing in TEST
+Vcur-47.dup1                     missing in TEST
+Kcur-47                          missing in TEST
+Kcur-47.dup1                     missing in TEST
+attn_pregate-47                  missing in TEST
+attn_gated-47                    missing in TEST
+attn_output-47                   missing in TEST
+hc_mixed-47.dup1                 missing in TEST
+
+profile q8_0 (Qwen3.8-Flash-Next-Q8_0-*.gguf (unsloth, abliterated-v2)): forced GEMV rel-L2 <= 1.000e-04 (parity column), free router <= 0 misses outside the escape and set match >= 0.0000, self drift {'l_last-47': 0.0808, 'result_output': 0.06058}
+compared 36 tensors, 0 failing, 132 missing in TEST, 0 only in TEST
+QSA top-512 pool sets: 3384/3384 (position, layer) equal over 12 layers; 0 differences outside the near-tie escape
+first failing tensor: none

@@ -1,0 +1,1 @@
+{"mode":"expert_slice","threads":6,"queue_depth":12,"read_bytes_each":532480,"useful_bytes_each":524800,"seconds":8.002,"reads":42642,"device_GBps":2.586,"useful_GBps":2.564,"lat_ms_p50":2.23,"lat_ms_p99":3.21,"busy_s":47.97,"tensors":144}

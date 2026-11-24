@@ -1,0 +1,58 @@
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+Tokenizer: 248320 tokens, 247587 merges, BOS=248044, EOS=248046, pre=qwen35, encoding=GPT2-BPE(merges)
+plan_moe: R2 VRAM + RAM + SSD
+  model: 48 layers x 512 experts, 10 used; routed 128.65 GB; dense GPU 4.79 GB; KV/state/scratch 0.49 GB; MTP head 0.00 GB; PLE table 54.40 GB
+  hardware: AMD Ryzen 9 9950X 16-Core Processor | AMD Radeon RX 9070 XT; VRAM free 15.26 GB; H2D 28.54 GB/s; SSD 4.12 GB/s; RAM read 140.9 GB/s; workers 15; avx2 avx512
+  VRAM: budget 13.26 GB; expert cache 7.97 GB = 1523 experts (6.2 %)
+  RAM:  arena budget 10.00 GiB; arena 10.00 GiB = 2051 experts (8.3 %); profile part 0 %, admission part 100 %
+  SSD:  109.94 GB = 21002 experts (85.5 %); decode readers 6; prefetch on
+  PLE table: direct reads
+  layers  0-34 (q8_0_q8_0, 5234688 B/expert): VRAM 32, RAM 43, SSD 437
+  layers 35-47 (q8_0_q8_0, 5234688 B/expert): VRAM 31, RAM 42, SSD 439
+  miss split (Q4X_MISS_SPLIT given), PCIe share of the misses per expert pair (link 28.54 GB/s), predicted MoE critical path per decode token:
+     cpu           q8_0_q8_0 0.00 (R 62.7); 15.4 ms; every miss on the CPU pool
+   * gpu           q8_0_q8_0 1.00 (R 62.7); 6.8 ms; every miss uploaded and computed on the GPU
+     hybrid fixed  q8_0_q8_0 0.20 (R 62.7); 12.6 ms; leading share over PCIe, rest on the CPU
+  CPU pool workers 0; repeatable (I7) yes
+  MTP: off
+  prefill: chunk = the prompt, at most 512 tokens
+  reasons:
+  - VRAM budget 13.26 GB = free 15.26 - reserve 2.00 (2.0 GB-free rule); dense 4.79 + KV/state/scratch 0.49 GB
+  - RAM arena budget 10.00 GiB (Q4X_RAM_GB)
+  - MTP off: no head
+  - Q4X_VRAM_GB 9.95 GB asked, cache 7.97 GB placed
+  - 109.94 GB stay on the SSD: O_DIRECT demand reads, next-layer prefetch, SLRU admission
+  - arena: 0 % profile-ranked, 100 % SLRU admission of SSD reads (SIM default)
+  - PLE table 54.40 GB by direct reads (arena spare 0.00 GiB, needs table + 8 GiB)
+  - no CPU pool: every miss over PCIe
+  - Q4X_DEVICE_MAX_GB 14.45: VRAM free counted as 15.26 GB (device used 1.19 GB)
+  - probe rates from the cache
+  - no expert profile: the arena fills from reads
+  - swaps every 16 committed tokens (one per forward step), at most 96 per round
+  - learned profile not written (Q4X_PROFILE_OUT=none)
+  - next-layer prefetch off (Q4X_PREFETCH=1 turns it on; Q10 measured it below 5 %)
+  - exact: no approximate mode
+qwen4exp: resident layers 0..7 uploaded (0.72 GB, 0.3 s)
+qwen4exp: resident layers 0..15 uploaded (1.41 GB, 0.5 s)
+qwen4exp: resident layers 0..23 uploaded (2.09 GB, 0.8 s)
+qwen4exp: resident layers 0..31 uploaded (2.78 GB, 1.0 s)
+qwen4exp: resident layers 0..39 uploaded (3.46 GB, 1.2 s)
+qwen4exp: resident layers 0..47 uploaded (4.15 GB, 1.4 s)
+qwen4exp: resident weights 4.832 GB in 1.6 s
+qwen4exp: prefill: chunk 8 tokens (prompt 8, at most 512), 0.10 GB of device scratch, next-layer stream 1024 MB, CPU share 1.00 of the non-VRAM experts of <= 8 tokens, exact 0 (Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_CPU_SHARE, Q4X_PREFILL_EXACT)
+qwen4exp: VRAM tier cut from the plan's 7.95 GB to 7.45 GB (device memory left now)
+qwen4exp: expert tiers (R2 VRAM + RAM + SSD): VRAM 1426 slots = 7.45 GB (SLRU protected 75%), pinned RAM 2051 slots = 10.00 GiB (profile part 0%, admission protected 50%); device used before tier 7.00 GB; engine allocated 5.16 GB before the tier (planned dense + KV/state/scratch 5.29 GB); 6 readers, read chunk 0 KiB (0 = whole matrix), adaptive chunks >= 0 KiB (0 = off), next-layer prefetch off
+qwen4exp: prefill chunk 8 tokens at 0: 2.511 s (3.2 tok/s), union 40.6 experts/layer in 48 batches, router sync 0.056 s, SSD wait 1.926 s, next-layer prefetch 0 experts, CPU share 1948 experts 0.294 s
+qwen4exp: bench S1 pass 0: prompt 2.51 s, decode 4.79 tok/s (work 51.8 ms, SSD wait 156.5 ms)
+qwen4exp: prefill chunk 8 tokens at 0: 1.639 s (4.9 tok/s), union 40.8 experts/layer in 48 batches, router sync 0.059 s, SSD wait 1.302 s, next-layer prefetch 0 experts, CPU share 1740 experts 0.241 s
+qwen4exp: bench S1 pass 1: prompt 1.64 s, decode 4.75 tok/s (work 55.6 ms, SSD wait 154.4 ms)
+qwen4exp: prefill chunk 8 tokens at 0: 1.512 s (5.3 tok/s), union 40.8 experts/layer in 48 batches, router sync 0.058 s, SSD wait 1.200 s, next-layer prefetch 0 experts, CPU share 1665 experts 0.216 s
+qwen4exp: bench S1 pass 2: prompt 1.51 s, decode 4.87 tok/s (work 54.8 ms, SSD wait 150.1 ms)
+qwen4exp: prefill chunk 8 tokens at 0: 1.531 s (5.2 tok/s), union 40.6 experts/layer in 48 batches, router sync 0.058 s, SSD wait 1.218 s, next-layer prefetch 0 experts, CPU share 1611 experts 0.214 s
+qwen4exp: bench S1 pass 3: prompt 1.53 s, decode 4.88 tok/s (work 53.1 ms, SSD wait 151.5 ms)
+qwen4exp: bench JSON written to /home/prodrifterdk/Documentos/projects/ntransformer-q4x/docs/benchmarks/box-a2-2026-11-24/raw/sanity/q8-gpu.json
