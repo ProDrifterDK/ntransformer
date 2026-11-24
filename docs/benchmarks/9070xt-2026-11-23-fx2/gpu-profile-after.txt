@@ -1,0 +1,46 @@
+dumps/fx2/prof-v3/run_kernel_trace.csv: 31 decode tokens (steps 8..38), 2432 kernels/token, GPU busy 20.62 ms/token; GPU-timeline step wall median 101.62 ms, idle median 80.97 ms
+    3.827 ms/token   180.0/token     21.3 us  nt::quant::k_gemv_q8_1<nt::quant::FmtIQ4_XS, 1, 1, 1>
+    2.730 ms/token   265.0/token     10.3 us  nt::q4x::k_bf16_gemv_staged<2>
+    1.879 ms/token    99.0/token     19.0 us  nt::q4x::k_bf16_gemv_staged<4>
+    1.778 ms/token   116.9/token     15.2 us  nt::moe::k_gate_up_q8_1<nt::quant::FmtIQ2_S, 1, 1, 1>
+    1.717 ms/token   120.0/token     14.3 us  nt::q4x::k_f32_gemv_staged<2>
+    1.341 ms/token   503.1/token      2.7 us  nt::quant::k_quantize_q8_1
+    1.115 ms/token   161.1/token      6.9 us  nt::moe::k_down_q8_1<nt::quant::FmtQ2_0, 1, 1, 4>
+    0.807 ms/token    97.0/token      8.3 us  nt::q4x::k_hc_rmsnorm
+    0.774 ms/token    48.0/token     16.1 us  nt::q4x::k_router_topk
+    0.674 ms/token    44.0/token     15.3 us  nt::quant::k_gemv_q8_1<nt::quant::FmtIQ3_S, 1, 1, 2>
+    0.607 ms/token    34.8/token     17.5 us  nt::moe::k_gate_up_q8_1<nt::quant::FmtIQ2_XXS, 1, 3, 1>
+    0.474 ms/token    36.0/token     13.2 us  nt::q4x::k_gdn_delta<true>
+    0.424 ms/token   100.0/token      4.2 us  __amd_rocclr_copyBuffer
+    0.329 ms/token    29.0/token     11.3 us  nt::quant::k_gemv_q8_1<nt::quant::FmtQ6_K, 1, 2, 1>
+    0.277 ms/token    97.0/token      2.9 us  nt::q4x::k_hc_gated_mean
+    0.230 ms/token    48.0/token      4.8 us  nt::q4x::k_weighted_sum
+    0.224 ms/token    36.0/token      6.2 us  nt::quant::k_gemv_q8_1<nt::quant::FmtIQ4_NL, 1, 3, 1>
+    0.223 ms/token    96.0/token      2.3 us  nt::q4x::k_hc_combine
+    0.188 ms/token    97.0/token      1.9 us  nt::q4x::k_hc_split
+    0.150 ms/token    36.0/token      4.2 us  nt::q4x::k_gdn_conv<true>
+    0.123 ms/token     9.4/token     13.1 us  nt::moe::k_gate_up_q8_1<nt::quant::FmtIQ1_M, 1, 3, 1>
+    0.121 ms/token    48.0/token      2.5 us  nt::q4x::k_silu_glu
+    0.114 ms/token    12.0/token      9.5 us  nt::q4x::k_attn<1>
+    0.110 ms/token    48.0/token      2.3 us  nt::q4x::k_shared_gate_add
+    0.091 ms/token     7.0/token     12.9 us  nt::ds41::detail::q8_cooperative<false>
+    0.070 ms/token    12.0/token      5.9 us  nt::q4x::k_qsa_query
+    0.061 ms/token    12.0/token      5.1 us  nt::q4x::k_qk_norm_rope
+    0.034 ms/token     5.0/token      6.9 us  nt::quant::k_gemv_q8_1<nt::quant::FmtQ2_0, 1, 3, 1>
+    0.033 ms/token    12.0/token      2.8 us  nt::q4x::k_kv_append
+    0.032 ms/token    12.0/token      2.7 us  nt::q4x::k_qsa_ring
+    0.022 ms/token     2.7/token      8.0 us  nt::q4x::k_qsa_pool
+    0.018 ms/token     1.0/token     17.6 us  nt::q4x::k_ple_gate_norm
+    0.008 ms/token     1.0/token      8.4 us  nt::q4x::k_argmax_partial
+    0.005 ms/token     1.0/token      4.9 us  nt::q4x::k_ple_state_update
+    0.004 ms/token     1.0/token      3.9 us  nt::q4x::k_ple_conv_add
+    0.003 ms/token     1.0/token      3.1 us  nt::q4x::k_deq_rows<nt::quant::FmtIQ4_XS>
+    0.003 ms/token     1.0/token      2.9 us  nt::q4x::k_argmax_final
+    0.002 ms/token     1.0/token      2.1 us  nt::q4x::k_hc_init
+    0.002 ms/token     1.0/token      2.0 us  nt::q4x::k_deq_rows<nt::quant::FmtIQ4_NL>
+BF16 GEMV by kernel and output rows (ms/token, calls/token, mean us):
+  rows  20480:  1.851 ms/token   98.0/token    18.9 us  nt::q4x::k_bf16_gemv_staged<4>
+  rows   1280:  1.498 ms/token   97.0/token    15.4 us  nt::q4x::k_bf16_gemv_staged<2>
+  rows     16:  0.931 ms/token   96.0/token     9.7 us  nt::q4x::k_bf16_gemv_staged<2>
+  rows    192:  0.302 ms/token   72.0/token     4.2 us  nt::q4x::k_bf16_gemv_staged<2>
+  rows   5120:  0.028 ms/token    1.0/token    27.6 us  nt::q4x::k_bf16_gemv_staged<4>

@@ -22,6 +22,12 @@ run interleaved.
   slots at 15.0 GB of device use.
 - `Q4X_PROFILE` = Strata's `terminal/data/expert-profile.bin`, the profile its runs used. With the default
   `Q4X_RAM_PROFILE_PCT=0` it seeds the arena's SLRU admission part. Normal I/O priority. Context 4096.
+- Slot bytes (erratum, fx2): the planner and the arena budget one expert as the store's arena slot, each part's
+  worst-case O_DIRECT span (`dio_span_max`: the part rounded up to 4 KiB plus one 4 KiB page for an unaligned start,
+  so up to 8 KiB above each part). For IQ2_S that is 2 x 532,480 + 466,944 = 1,531,904 B per expert against the
+  file's 1,510,400 B: +21,504 B, about 1.4 % (the lane report said 4 KiB per part and 0.8 %, which is wrong). The
+  arena therefore never outgrows `Q4X_RAM_GB` (7,334 experts = 10.00 GiB); `--plan`'s routed total is that much
+  larger than the file's.
 - Q8_0 gpu and cpu ran S1+S2 and P512 in separate processes (`*-s1s2.json`, `*-p512.json`), each with a warm-up
   pass and 6 measured passes, to fit the time box. Q8_0 hybrid (the default) ran all three prompts in one process.
 - The box was not idle. Other agents' work held the load average at 6.5-19.5 throughout, which slows the CPU lane
