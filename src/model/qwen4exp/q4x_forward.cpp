@@ -22,6 +22,7 @@
 #include "q4x_ple.h"
 #include "q4x_ple_store.h"
 #include "q4x_prefetch.h"
+#include "q4x_prefill.h"
 #include "q4x_qsa.h"
 #include "q4x_verify.h"
 #include "model/loader.h"
@@ -833,6 +834,8 @@ struct Engine::Impl {
     uint8_t *h_mrow = nullptr, *mrow_d = nullptr;
     int32_t* h_mout = nullptr;   // pinned: the draft's id and its probability's bits
 
+    std::unique_ptr<PrefillState> pfill;      // batched prefill (q4x_prefill.h); null with Q4X_PREFILL=0
+
     // stats
     EngineStats st;
     StoreStats st_base;
@@ -849,6 +852,7 @@ struct Engine::Impl {
         if (s) (void)cudaStreamSynchronize(s);
         for (cudaGraphExec_t g : gexec)
             if (g) (void)cudaGraphExecDestroy(g);
+        pfill.reset();
         cpux.reset();
         pool.reset();
         streamer.reset();
@@ -1444,6 +1448,8 @@ struct Engine::Impl {
             hasher = std::make_unique<PleHasher>(hp);
             hasher->reset();
         }
+
+        pfill = prefill_alloc(*this);   // before the expert tier, which is sized with it in place
 
         // ---- expert streamer ----
         {
@@ -2881,6 +2887,9 @@ Engine::Engine(const GGUFLoader& loader, const Config& cfg, const Inventory& inv
 Engine::~Engine() = default;
 
 void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
+void Engine::prefill(const int32_t* ids, int n, float* logits_all, bool dump) {
+    prefill_run(*impl_, ids, n, logits_all, dump);
+}
 int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
 void Engine::window(const int32_t* tokens, int T, int32_t* ids) { impl_->window(tokens, T, ids); }

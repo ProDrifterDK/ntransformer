@@ -1,0 +1,93 @@
+{
+ "layers": {
+  "3": {
+   "rows": 282,
+   "equal_sets": 130,
+   "mean_diff_pools": 0.6773049645390071,
+   "max_diff_pools": 3,
+   "score_rel_l2": 0.008415973714559651
+  },
+  "7": {
+   "rows": 282,
+   "equal_sets": 84,
+   "mean_diff_pools": 1.124113475177305,
+   "max_diff_pools": 5,
+   "score_rel_l2": 0.014835140510228946
+  },
+  "11": {
+   "rows": 282,
+   "equal_sets": 44,
+   "mean_diff_pools": 1.6312056737588652,
+   "max_diff_pools": 5,
+   "score_rel_l2": 0.016832964717910102
+  },
+  "15": {
+   "rows": 282,
+   "equal_sets": 30,
+   "mean_diff_pools": 2.25177304964539,
+   "max_diff_pools": 10,
+   "score_rel_l2": 0.017404793516968154
+  },
+  "19": {
+   "rows": 282,
+   "equal_sets": 25,
+   "mean_diff_pools": 2.1560283687943262,
+   "max_diff_pools": 7,
+   "score_rel_l2": 0.021792882033218986
+  },
+  "23": {
+   "rows": 282,
+   "equal_sets": 20,
+   "mean_diff_pools": 2.5531914893617023,
+   "max_diff_pools": 12,
+   "score_rel_l2": 0.024308467590156407
+  },
+  "27": {
+   "rows": 282,
+   "equal_sets": 28,
+   "mean_diff_pools": 2.75531914893617,
+   "max_diff_pools": 10,
+   "score_rel_l2": 0.032116080279541555
+  },
+  "31": {
+   "rows": 282,
+   "equal_sets": 14,
+   "mean_diff_pools": 3.9645390070921986,
+   "max_diff_pools": 13,
+   "score_rel_l2": 0.04025105565121198
+  },
+  "35": {
+   "rows": 282,
+   "equal_sets": 15,
+   "mean_diff_pools": 4.446808510638298,
+   "max_diff_pools": 28,
+   "score_rel_l2": 0.05888619517734281
+  },
+  "39": {
+   "rows": 282,
+   "equal_sets": 16,
+   "mean_diff_pools": 4.932624113475177,
+   "max_diff_pools": 46,
+   "score_rel_l2": 0.05917961776889992
+  },
+  "43": {
+   "rows": 282,
+   "equal_sets": 8,
+   "mean_diff_pools": 5.113475177304965,
+   "max_diff_pools": 26,
+   "score_rel_l2": 0.05774737870314904
+  },
+  "47": {
+   "rows": 282,
+   "equal_sets": 8,
+   "mean_diff_pools": 4.8120567375886525,
+   "max_diff_pools": 20,
+   "score_rel_l2": 0.044554769344773884
+  }
+ },
+ "nonfinite": 0,
+ "mask_errors": 0,
+ "equal_total": 422,
+ "rows_total": 3384,
+ "missing": 0
+}

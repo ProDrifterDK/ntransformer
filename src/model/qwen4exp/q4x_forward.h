@@ -156,6 +156,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt);
 
 struct EngineOptions {
     int    ctx = 4096;                 // KV / QSA capacity in tokens
+    int    prefill_tokens = 0;         // longest prompt prefilled at once (0: unknown); sizes the prefill chunk
     int    vram_protected_percent = 75;
     int    ram_protected_percent = 50;
     int    readers = 6;                // load and decode readers (Q4X_READERS)
@@ -259,6 +260,10 @@ public:
     // Runs the forward for `token` at position n_past() and advances it. The logits stay on
     // the device until logits()/argmax(). dump selects whether this token goes to Q4X_DUMP.
     void step(int32_t token, bool dump);
+    // Runs the prompt ids[0..n) from n_past() (q4x_prefill.h): layer-major chunks in the default
+    // arithmetic, else step(id, dump) per token (Q4X_ACT_Q8, Q4X_DUMP, Q4X_TRACE, Q4X_PREFILL=0). The
+    // last position's logits stay on the device; logits_all (host, n * vocab floats) gets every one.
+    void prefill(const int32_t* ids, int n, float* logits_all, bool dump);
     int  n_past() const;
 
     // Verify window (DESIGN-v2 5, task Q7b). Runs tokens[0, T) (1 <= T <= kMaxWindow: the last

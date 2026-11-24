@@ -1,7 +1,8 @@
 // qwen4exp CLI entry. Owner: T2.1.
 //
 // ntransformer -m <first split> --token-ids <ids> -n <N> [-t 0] [-c ctx] [--dump-logits <file>]
-// The prompt is fed token by token (batched prefill is Phase 3). Generation is greedy when
+// The prompt goes through Engine::prefill (batched, q4x_prefill.h; token by token in the parity
+// and dump modes or with Q4X_PREFILL=0). Generation is greedy when
 // the temperature is <= 0 or top-k is 1 (device argmax, ties to the lower id); otherwise it
 // samples on the host with temperature, top-k, top-p and the repeat penalty.
 // --dump-logits writes raw little-endian f32 [positions][vocab]: every prompt position and
@@ -262,7 +263,7 @@ BenchRun bench_request(Engine& eng, const BenchPrompt& p, int n_gen, int pass, s
     r.pass = pass;
     eng.reset();
     const auto t0 = std::chrono::steady_clock::now();
-    for (int id : p.ids) eng.step(id, false);
+    eng.prefill(p.ids.data(), (int)p.ids.size(), nullptr, false);
     r.prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     eng.mark_stats();
     const auto t1 = std::chrono::steady_clock::now();
@@ -551,6 +552,10 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         if (opt.verbose) fprintf(stderr, "%s", plan_text.c_str());
     }
     if (!opt.bench_prompts.empty()) {
+        // the prefill chunk is sized to the longest prompt of the file (run_bench reports a bad file)
+        std::vector<BenchPrompt> bp;
+        if (read_bench_prompts(opt.bench_prompts, &bp, &err))
+            for (const BenchPrompt& p : bp) eo.prefill_tokens = std::max(eo.prefill_tokens, (int)p.ids.size());
         try {
             Engine eng(ld, cfg, inv, eo);
             const int rc = run_bench(eng, tok, opt, eo, model_path);
@@ -588,6 +593,7 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     // Q4X_IGNORE_EOS=1 keeps generating past EOS, like the oracle dump tool's --n-gen.
     const char* ie = std::getenv("Q4X_IGNORE_EOS");
     const bool ignore_eos = ie && *ie && std::string(ie) != "0";
+    eo.prefill_tokens = (int)prompt.size();
 
     try {
         Engine eng(ld, cfg, inv, eo);
@@ -613,12 +619,19 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
         fprintf(stderr, "qwen4exp: prompt %zu tokens, generating %d (%s)\n", prompt.size(), n_gen,
                 greedy ? "greedy" : "sampled");
         const auto t_prompt = std::chrono::steady_clock::now();
-        for (size_t i = 0; i < prompt.size(); ++i) {
-            eng.step(prompt[i], true);
-            after_step();
-            if (opt.verbose)
-                fprintf(stderr, "qwen4exp: prompt token %zu/%zu done (%.2f s)\n", i + 1, prompt.size(),
-                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prompt).count());
+        // Engine::prefill: batched chunks, or token by token in the parity/dump modes. Every position's
+        // logits only when --dump-logits wants them; otherwise the last one is checked.
+        {
+            std::vector<float> all(dl ? prompt.size() * (size_t)V : 0);
+            eng.prefill(prompt.data(), (int)prompt.size(), dl ? all.data() : nullptr, true);
+            for (size_t i = 0; dl && i < prompt.size(); ++i) {
+                std::copy(all.begin() + (long)(i * V), all.begin() + (long)((i + 1) * V), logits.begin());
+                nonfinite += count_nonfinite(logits);
+                positions++;
+                if (fwrite(logits.data(), sizeof(float), logits.size(), dl) != logits.size())
+                    throw std::runtime_error("qwen4exp: short write to --dump-logits");
+            }
+            if (!dl && !prompt.empty()) after_step();
         }
         eng.dump_end_chunk();
         const double prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_prompt).count();

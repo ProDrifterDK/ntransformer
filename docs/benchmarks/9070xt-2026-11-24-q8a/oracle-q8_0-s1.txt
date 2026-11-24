@@ -1,0 +1,4 @@
+reference /home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/s1-oracle-cpu-ub1/result_output.bin, 8 positions
+oracle-ub512                 relL2 mean 5.528e-02 max 7.845e-02 | KL mean 1.520e-03 max 6.439e-03 | argmax 8/8
+prefill-v2                   relL2 mean 6.099e-02 max 8.848e-02 | KL mean 1.639e-03 max 4.600e-03 | argmax 8/8
+tbt-default                  relL2 mean 6.085e-02 max 8.148e-02 | KL mean 1.549e-03 max 4.016e-03 | argmax 8/8

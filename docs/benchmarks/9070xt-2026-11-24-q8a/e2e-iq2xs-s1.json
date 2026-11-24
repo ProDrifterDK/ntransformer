@@ -1,0 +1,29 @@
+{
+ "oracle_self": {
+  "max_rel_l2": 0.05809408504906815,
+  "mean_kl": 0.002055454283239527
+ },
+ "F1_prefill_vs_oracle": {
+  "pass": true,
+  "max_rel_l2": 0.06727199890523414,
+  "bound_rel_l2": 0.07261760631133518,
+  "mean_kl": 0.0019064224802098958,
+  "bound_kl": 0.0025693178540494087
+ },
+ "F4_finite": {
+  "pass": true,
+  "values": 3724800
+ },
+ "F2_repeatable": {
+  "pass": true,
+  "sha256": [
+   "900a0c7bc818fb9c",
+   "900a0c7bc818fb9c"
+  ]
+ },
+ "F3_chunk3_vs_oracle": {
+  "pass": true,
+  "max_rel_l2": 0.06726015791230919,
+  "mean_kl": 0.0018913385157144288
+ }
+}
