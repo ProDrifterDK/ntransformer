@@ -361,3 +361,23 @@ the oracle the box is compared with. The dots need no such switch because the or
 AVX2 order on both boxes. The consequence is that CPU-lane bits on Box A and Box B differ in swiglu,
 each matching its own oracle. To compare the two boxes bit for bit, set `Q4X_CPU_SILU=avx2` on
 Box A. The GPU lane's `k_silu_glu` (`q4x_moe.cu`) matches neither form; that belongs to Q3/Q5.
+
+## Approximate modes (task A1, DESIGN-v2b 8)
+
+Three opt-in modes copy Strata v0.2.19's definitions. All are off by default. With any of them on, `--plan`,
+the stats line and the bench JSON say "approximate: <list>". The measurements are in
+`docs/benchmarks/9070xt-2026-11-24-a1/README.md` (loaded box, interleaved A/B, IQ2_XS at Strata's budgets).
+
+| Variable | What it does | IQ2_XS KL vs exact (S1 / S2 / P512) | IQ2_XS decode vs exact (S1 / S2 / P512) |
+|---|---|---|---|
+| `Q4X_ROUTE_TAIL_SKIP=R` (1-9) | a routed expert outside VRAM at top-k rank >= R is neither read nor computed, its weight dropped (no renormalisation); off when VRAM holds >= 90 % of the experts | R = 7: 0.0125 / 0.0018 / 0.0103 | 1.13 / 1.09 / 0.90 (noisy) |
+| `Q4X_ROUTE_PRIOR=L` | top-k picked on logit + L for experts in VRAM at the step's start; weights from the unbiased softmax, renormalised | L = 1.5: 0.141 / 0.010 / 0.100 | 1.91 / 2.89 / 1.55 |
+| `Q4X_HC_Q8=1` | BF16 hyper-connection down/up projections quantized to Q8_0 at load (ggml reference rounding), f32 activations; inject and head mixer as stored; no-op on Q8_0 files | 0.0025 / 0.0006 / 0.0022 | 1.08 / 1.15 / 0.68 (noisy) |
+
+KL is forced-token KL(exact || mode) over 128 continuation positions. For scale, the exact engine's own
+parity mode (`Q4X_ACT_Q8=1`) differs from its default by 0.0034 / 0.0008 / 0.0028. `HC_Q8` is repeatable
+like exact mode. The two routing modes depend on VRAM residency, so they repeat only at an equal VRAM tier
+size (slot count), which moves by a few slots between processes on a box with a desktop. On Q8_0 the
+routing modes change much more (S1: TAIL KL 0.136, PRIOR 0.488) and gain more (TAIL 1.62-1.84x, PRIOR
+2.2-4.6x), because the Q8_0 VRAM tier holds only ~1,400 experts at these budgets.
+
