@@ -72,6 +72,24 @@ passes.
 | S2 | 17.88 | **24.24** | 1.36 | | | 0.929 |
 | P512 | 17.00 | **21.50** | 1.26 | | | 0.957 |
 
+#### With total pinned memory at or below 10 GiB (`Q4X_RAM_GB=9.87`)
+
+The runs above pin 10.12 GiB: the 10 GiB arena, Strata's `--resident-budget-gib 10`, plus staging. This
+run brings the total to 9.99 GiB, with the desktop at 2.0 GB of VRAM (it had grown from 1.22 GB).
+
+| prompt | plain | MTP | MTP / plain | vs Strata (a) |
+|---|---|---|---|---|
+| S1 | 23.29 | **28.24** | 1.21 | 1.31 |
+| S2 | 17.58 | **23.14** | 1.32 | 1.88 |
+| P512 | 17.13 | **21.65** | 1.26 | 1.33 |
+
+These are the medians of 3 cycles x 2 passes (`pinned10-v3-summary.json`). The cycles are `ab4-v3-c2`,
+`ab5-v3-c1` and `ab5-v3-c2`. `ab4-v3-c1` is excluded: before it the desktop services held 7.0-7.5 GB of
+VRAM (sysfs), and the tier came out at 730 / 1,515 slots.
+
+One MTP process (`ab5-v3-c1`) peaked at 14.534 GB in sysfs: the desktop's share moved during the run.
+Every other process peaked at or below 14.47 GB.
+
 Where the time goes, per committed token, in `ab2-v3`:
 
 - Work part (step time minus SSD wait): MTP 15.4 / 14.4 / 18.0 ms, plain 25.7 / 27.7 / 30.2 ms. It
