@@ -364,10 +364,91 @@ void launch_q8_gemv_act(const uint8_t* W, const float* x, float* y, int rows, in
     launch_q8q8_gemv(W, Q8Act{act.qs, act.d}, y, rows, cols, act.mode.order, stream);
 }
 
+// K3 for f32 weights at DRAM bandwidth, bit-equal to k_dense_gemv<float>: lane l's fma chain over
+// c = l, l + 32, ... in increasing c, then the same shfl_down tree. All 256 threads stage chunks of
+// RB rows and of x into LDS with 16-byte loads (next chunk prefetched into registers) and warp
+// w < RB runs row w's lane chains from LDS; chunks start at multiples of 32 columns, so the order
+// is the warp-per-row order (same scheme as q4x_dense.cu's BF16 kernel). Needs W and x 16-byte
+// aligned and cols % 4 == 0; launch_f32_gemv falls back to k_dense_gemv<float> otherwise.
+constexpr int kF32StageElems = 1024;   // f32 elements of W staged per chunk (4 KiB)
+
+template<int RB>
+__global__ void __launch_bounds__(kThreads) k_f32_gemv_staged(const float* __restrict__ W,
+                                                             const float* __restrict__ x,
+                                                             float* __restrict__ y, int rows, int cols) {
+    constexpr int KC = kF32StageElems / RB;   // columns per chunk
+    constexpr int WP = RB * KC / 4;           // 16-byte W pieces per chunk
+    constexpr int XP = KC / 4;
+    constexpr int NW = (WP + kThreads - 1) / kThreads;
+    constexpr int NX = (XP + kThreads - 1) / kThreads;
+    static_assert(KC % 32 == 0, "chunks must keep the lane order");
+    __shared__ __align__(16) float sw[RB * KC];
+    __shared__ __align__(16) float sx[KC];
+
+    const int t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    const int r0 = blockIdx.x * RB;
+    const int nr = min(RB, rows - r0);
+    float4 pw[NW] = {};
+    float4 px[NX] = {};
+    auto fetch = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 4), j = idx % (KC / 4);
+            if (idx < WP && r < nr && j * 4 < kn)
+                pw[i] = *reinterpret_cast<const float4*>(W + (size_t)(r0 + r) * cols + k0 + j * 4);
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads;
+            if (idx < XP && idx * 4 < kn) px[i] = *reinterpret_cast<const float4*>(x + k0 + idx * 4);
+        }
+    };
+    auto store = [&](int k0) {
+        const int kn = min(KC, cols - k0);
+#pragma unroll
+        for (int i = 0; i < NW; ++i) {
+            const int idx = t + i * kThreads, r = idx / (KC / 4), j = idx % (KC / 4);
+            if (idx < WP && r < nr && j * 4 < kn) *reinterpret_cast<float4*>(&sw[r * KC + j * 4]) = pw[i];
+        }
+#pragma unroll
+        for (int i = 0; i < NX; ++i) {
+            const int idx = t + i * kThreads;
+            if (idx < XP && idx * 4 < kn) *reinterpret_cast<float4*>(&sx[idx * 4]) = px[i];
+        }
+    };
+
+    float acc = 0.0f;
+    fetch(0);
+    for (int k0 = 0; k0 < cols; k0 += KC) {
+        store(k0);
+        __syncthreads();
+        if (k0 + KC < cols) fetch(k0 + KC);
+        if (warp < nr) {
+            const int kn = min(KC, cols - k0);
+            const float* w = sw + warp * KC;
+#pragma unroll 8
+            for (int c = lane; c < kn; c += 32) acc = __fmaf_rn(w[c], sx[c], acc);
+        }
+        __syncthreads();
+    }
+    if (warp >= nr) return;   // whole warps
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, o);
+    if (lane == 0) y[r0 + warp] = acc;
+}
+
 void launch_f32_gemv(const float* W, const float* x, float* y, int rows, int cols,
                      cudaStream_t stream) {
     require(rows > 0 && cols > 0, "f32 gemv: empty shape");
-    k_dense_gemv<float><<<(rows + kWarps - 1) / kWarps, kThreads, 0, stream>>>(W, x, y, rows, cols);
+    const bool vec = cols % 4 == 0 && (reinterpret_cast<uintptr_t>(W) & 15) == 0 &&
+                     (reinterpret_cast<uintptr_t>(x) & 15) == 0;
+    if (!vec)
+        k_dense_gemv<float><<<(rows + kWarps - 1) / kWarps, kThreads, 0, stream>>>(W, x, y, rows, cols);
+    else if (rows >= 2048)
+        k_f32_gemv_staged<4><<<(rows + 3) / 4, kThreads, 0, stream>>>(W, x, y, rows, cols);
+    else
+        k_f32_gemv_staged<2><<<(rows + 1) / 2, kThreads, 0, stream>>>(W, x, y, rows, cols);
 }
 
 void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int cols,

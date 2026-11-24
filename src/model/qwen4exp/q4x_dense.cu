@@ -57,9 +57,10 @@ __global__ void __launch_bounds__(kThreads) k_bf16_gemv(const uint16_t* __restri
 // (the 8 x 10240 inject GEMV ran 80 us in one CTA). Here all 256 threads stage a chunk of RB rows
 // and of x into LDS with 16-byte loads, prefetching the next chunk into registers while warp w < RB
 // runs row w's 32 lane chains over the chunk from LDS. Chunks start at multiples of KC (a multiple
-// of 32), so every lane sees its columns in the same increasing order. RB = 1 (one row per CTA) for
-// few rows, RB = 8 for many. Needs W and x 16-byte aligned and cols % 8 == 0 (callers check).
-constexpr int kBf16StageElems = 4096;   // bf16 elements of W staged per chunk (8 KiB)
+// of 32), so every lane sees its columns in the same increasing order. RB = 2 rows per CTA below
+// 2048 rows, 4 above (a scratch sweep of RB 1-8 and stages of 1-8 Ki elements at the model shapes:
+// the small stage keeps more CTAs per CU). Needs W and x 16-byte aligned and cols % 8 == 0.
+constexpr int kBf16StageElems = 2048;   // bf16 elements of W staged per chunk (4 KiB)
 
 template<int RB>
 __global__ void __launch_bounds__(kThreads) k_bf16_gemv_staged(const uint16_t* __restrict__ W,
@@ -133,9 +134,9 @@ void launch_bf16_gemv(const uint16_t* W, const float* x, float* y, int rows, int
     if (!vec) {
         k_bf16_gemv<<<blocks_for(rows, kWarps), kThreads, 0, s>>>(W, x, y, rows, cols);
     } else if (rows >= 2048) {
-        k_bf16_gemv_staged<8><<<blocks_for(rows, 8), kThreads, 0, s>>>(W, x, y, rows, cols);
+        k_bf16_gemv_staged<4><<<blocks_for(rows, 4), kThreads, 0, s>>>(W, x, y, rows, cols);
     } else {
-        k_bf16_gemv_staged<1><<<(unsigned)rows, kThreads, 0, s>>>(W, x, y, rows, cols);
+        k_bf16_gemv_staged<2><<<blocks_for(rows, 2), kThreads, 0, s>>>(W, x, y, rows, cols);
     }
 }
 
