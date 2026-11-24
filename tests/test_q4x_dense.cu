@@ -33,6 +33,8 @@
 //   - the pair launch (hc down + inject) for NC columns, both block shapes and the fallback
 //   - S3 formats (Q2_0 here): the q8_1 columns prepared once and the strided per-column path must
 //     match launch_dense_gemv per column
+//   - f32 (launch_f32_gemv_cols: router 512 x 2560, shared gate 1 x 2560, indexer rows, strided):
+//     every column must be ref_row_f32's value (the same failure modes as BF16, shfl_down tree)
 //
 // Built in MOE_TEST_SOURCES (precise math), so the host reference keeps IEEE order. All checks are
 // bitwise. Exit 0 pass, 1 fail, 77 skip (no GPU).
@@ -358,6 +360,50 @@ void run_cols(int rows, int cols, int nc, int ldy, int w_off, const char* what, 
     }
 }
 
+// launch_f32_gemv_cols: nc columns, output column j at y + j * ldy; every column ref_row_f32's value,
+// the gaps and the tail keep their canaries, x carries a NaN guard after its last column.
+void run_cols_f32(int rows, int cols, int nc, int ldy, int w_off, const char* what) {
+    std::vector<float> hw((size_t)rows * cols), hx((size_t)nc * cols);
+    for (auto& v : hw) v = rnd_value();
+    for (auto& v : hx) v = rnd_value();
+    std::vector<float> wbuf(w_off + hw.size() + kGuard, std::nanf("")), xbuf(hx.size() + kGuard, std::nanf(""));
+    std::memcpy(wbuf.data() + w_off, hw.data(), hw.size() * 4);
+    std::memcpy(xbuf.data(), hx.data(), hx.size() * 4);
+    std::vector<uint32_t> ybuf((size_t)nc * ldy + kGuard, kCanary);
+    void *dw = nullptr, *dx = nullptr, *dy = nullptr;
+    check(cudaMalloc(&dw, wbuf.size() * 4), "malloc w");
+    check(cudaMalloc(&dx, xbuf.size() * 4), "malloc x");
+    check(cudaMalloc(&dy, ybuf.size() * 4), "malloc y");
+    check(cudaMemcpy(dw, wbuf.data(), wbuf.size() * 4, cudaMemcpyHostToDevice), "H2D w");
+    check(cudaMemcpy(dx, xbuf.data(), xbuf.size() * 4, cudaMemcpyHostToDevice), "H2D x");
+    check(cudaMemcpy(dy, ybuf.data(), ybuf.size() * 4, cudaMemcpyHostToDevice), "H2D y");
+    launch_f32_gemv_cols(static_cast<float*>(dw) + w_off, static_cast<float*>(dx), static_cast<float*>(dy), rows, cols,
+                         nc, ldy, nullptr);
+    check(cudaGetLastError(), "launch");
+    check(cudaDeviceSynchronize(), "sync");
+    check(cudaMemcpy(ybuf.data(), dy, ybuf.size() * 4, cudaMemcpyDeviceToHost), "D2H y");
+    for (void* p : {dw, dx, dy}) (void)cudaFree(p);
+    int bad = 0, canary_bad = 0;
+    for (int j = 0; j < nc; ++j) {
+        for (int r = 0; r < rows; ++r) {
+            const float want = ref_row_f32(&hw[(size_t)r * cols], &hx[(size_t)j * cols], cols);
+            uint32_t wb;
+            std::memcpy(&wb, &want, 4);
+            bad += wb != ybuf[(size_t)j * ldy + r];
+        }
+        for (int r = rows; r < ldy; ++r) canary_bad += ybuf[(size_t)j * ldy + r] != kCanary;
+    }
+    for (int i = 0; i < kGuard; ++i) canary_bad += ybuf[(size_t)nc * ldy + i] != kCanary;
+    ++g_checks;
+    if (bad || canary_bad) {
+        ++g_failures;
+        std::printf("FAIL cols f32 %s rows=%d cols=%d nc=%d ldy=%d w_off=%d: %d values differ, %d canaries overwritten\n",
+                    what, rows, cols, nc, ldy, w_off, bad, canary_bad);
+    } else {
+        std::printf("ok   cols f32 %s rows=%d cols=%d nc=%d ldy=%d w_off=%d\n", what, rows, cols, nc, ldy, w_off);
+    }
+}
+
 // S3 format (Q2_0: 64 weights per 18-byte block, fp16 d then 2-bit codes): launch_dense_gemv_cols
 // (one q8_1 prepare of nc columns, strided or not) against launch_dense_gemv per column.
 void run_cols_q2(int rows, int cols, int nc, int ldy, const char* what) {
@@ -472,6 +518,13 @@ int main() {
         for (int nc = 2; nc <= 8; ++nc) run_cols_q2(37, 2560, nc, 37, "contiguous");
         run_cols_q2(320, 2560, 5, 324, "strided");
         run_cols_q2(2560, 6144, 5, 2560, "ssm_out-like 2560 x 6144");
+        for (int nc = 1; nc <= 8; ++nc) run_cols_f32(3, 1028, nc, 5, 0, "tiny, strided, partial lane tail");
+        for (int nc = 2; nc <= 5; ++nc) run_cols_f32(512, 2560, nc, 512, 0, "router 512 x 2560");
+        run_cols_f32(1, 2560, 5, 1, 0, "shared gate 1 x 2560");
+        run_cols_f32(128, 2560, 4, 128, 0, "indexer k 128 x 2560");
+        run_cols_f32(2049, 516, 3, 2051, 0, "four-row block, strided");
+        run_cols_f32(9, 1030, 3, 9, 0, "fallback cols % 4");
+        run_cols_f32(256, 2560, 4, 256, 1, "fallback W+4B");
     } catch (const std::exception& e) {
         std::printf("FAIL: exception: %s\n", e.what());
         return 1;

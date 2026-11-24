@@ -829,8 +829,9 @@ struct Engine::Impl {
               *attn_o = nullptr, *qidx = nullptr, *scores = nullptr;
         int64_t score_cap = 0;
         int32_t *cells = nullptr, *n_sel = nullptr, *pos4 = nullptr, *amax = nullptr, *eids = nullptr;
+        int32_t* pos_id = nullptr;   // [kMaxWindow * n_used]: i (row t's slot k is t * n_used + k)
         float *rlog = nullptr, *ew = nullptr, *sg = nullptr, *su = nullptr, *shh = nullptr, *sh = nullptr, *gl = nullptr,
-              *eh = nullptr, *yd = nullptr, *moe = nullptr, *ffn = nullptr;
+              *eh = nullptr, *yd = nullptr, *ffn = nullptr;
         uint8_t *xq = nullptr, *xqx = nullptr, *xqh = nullptr, *rows_d = nullptr, *tok_d = nullptr;
         int32_t *h_ids = nullptr, *h_pos4 = nullptr, *h_amax = nullptr;
         uint8_t *h_rows = nullptr, *h_tok = nullptr;
@@ -2777,7 +2778,6 @@ struct Engine::Impl {
         B.gl = dalloc<float>(W, false);
         B.eh = dalloc<float>((size_t)W * nu * ff, false);
         B.yd = dalloc<float>((size_t)W * nu * H, false);
-        B.moe = dalloc<float>((size_t)W * H, false);
         B.ffn = dalloc<float>((size_t)W * H, false);
         const size_t cmax = std::max({(size_t)HD, (size_t)H, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs,
                                       (size_t)pd.emb_dim(), (size_t)cfg.hc_low_rank});
@@ -2796,6 +2796,10 @@ struct Engine::Impl {
         B.h_emb = halloc<float>((size_t)W * H);
         B.grp_h = halloc<moe::ExpertGroup>((size_t)cfg.n_layers * W * nu);
         B.grp_d = dalloc<moe::ExpertGroup>((size_t)cfg.n_layers * W * nu, false);
+        B.pos_id = dalloc<int32_t>((size_t)W * nu, false);
+        for (int i = 0; i < W * nu; ++i) B.h_ids[i] = i;
+        ck(cudaMemcpyAsync(B.pos_id, B.h_ids, (size_t)W * nu * sizeof(int32_t), cudaMemcpyHostToDevice, s), "slots H2D");
+        ck(cudaStreamSynchronize(s), "slots sync");
         ck(cudaEventCreateWithFlags(&B.ids_ev, cudaEventDisableTiming), "cudaEventCreate");
         B.alloc = true;
     }
@@ -2942,10 +2946,9 @@ struct Engine::Impl {
                 gemv_cols(w.ssm_out, win.out, B.y, H, kGdnValueDim, T);
             } else {
                 gemv_cols_same_x(B.m, H, T, {{w.wq, B.qf, 2 * nq}, {w.wk, B.kr, nkv}, {w.wv, B.vr, nkv}});
-                for (int t = 0; t < T; ++t) {   // the raw keys land in the window's rows (re-appended at commit)
-                    launch_f32_gemv(w.idx_k, B.m + (size_t)t * H, win.keys[l] + (size_t)t * idh, idh, H, s);
-                    launch_f32_gemv(w.idx_q, B.m + (size_t)t * H, B.qidx + (size_t)t * idn, idn, H, s);
-                }
+                // the raw keys land in the window's rows (re-appended at commit)
+                launch_f32_gemv_cols(w.idx_k, B.m, win.keys[l], idh, H, T, idh, s);
+                launch_f32_gemv_cols(w.idx_q, B.m, B.qidx, idn, H, T, idn, s);
                 VerifyAttnArgs va;
                 va.shape = ashape;
                 va.q_full = B.qf;
@@ -2977,8 +2980,7 @@ struct Engine::Impl {
             launch_hc_combine(B.X, B.y, B.inj, H, hc, T, s);
             win_hc_mix(B.X, w.hc_ffn, T, B.m2, B.inj2);
             // router: T rows, one readback (the shared expert runs meanwhile)
-            for (int t = 0; t < T; ++t)
-                launch_f32_gemv(w.router, B.m2 + (size_t)t * H, B.rlog + (size_t)t * NE, NE, H, s);
+            launch_f32_gemv_cols(w.router, B.m2, B.rlog, NE, H, T, NE, s);
             launch_router_topk_rows(B.rlog, rp, T, B.eids, B.ew, s);
             ck(cudaMemcpyAsync(B.h_ids, B.eids, (size_t)NS * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
             ck(cudaEventRecord(B.ids_ev, s), "cudaEventRecord");
@@ -2987,7 +2989,7 @@ struct Engine::Impl {
             gemv_cols_same_x(B.m2, H, T, {{w.sh_gate, B.sg, ffs}, {w.sh_up, B.su, ffs}}, &gu, B.xqx);
             launch_expert_silu_glu(B.sg, B.su, B.shh, T * ffs, s);
             gemv_cols(w.sh_down, B.shh, B.sh, H, ffs, T);
-            for (int t = 0; t < T; ++t) launch_f32_gemv(w.sh_gate_inp, B.m2 + (size_t)t * H, B.gl + t, 1, H, s);
+            launch_f32_gemv_cols(w.sh_gate_inp, B.m2, B.gl, 1, H, T, 1, s);
             {
                 const auto tr = Clock::now();
                 ck(cudaEventSynchronize(B.ids_ev), "router sync");
@@ -3083,11 +3085,9 @@ struct Engine::Impl {
                 if (cls[u] == 2) throw std::logic_error("qwen4exp: batched window expert never became usable");
             streamer->end_layer(s);
             expert_wait_s += secs_since(t_wait);
-            // K6 per row in k order, the gated shared expert, the residual
-            for (int t = 0; t < T; ++t) {
-                launch_expert_weighted_sum(B.ew + (size_t)t * nu, B.yd + (size_t)t * nu * H, nu, H, B.moe + (size_t)t * H, s);
-                launch_shared_gate_add(B.moe + (size_t)t * H, B.sh + (size_t)t * H, B.gl + t, B.ffn + (size_t)t * H, H, s);
-            }
+            // K6 per row in k order plus the gated shared expert (K8) as one launch: Q8a's ordered reduce,
+            // the same expressions in the same order (first product, add_rn chain, then + sh * sigmoid)
+            launch_prefill_moe_combine(B.ew, B.yd, B.pos_id, B.sh, B.gl, T, nu, H, B.ffn, s);
             launch_hc_combine(B.X, B.ffn, B.inj2, H, hc, T, s);
         }
         win_hc_mix(B.X, head_mix, T, B.res, nullptr);

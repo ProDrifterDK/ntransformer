@@ -412,7 +412,8 @@ kernel in its single-row arithmetic per row, so row t keeps plain decode's bits:
 | dense GEMVs (projections, hc_mix, PLE key/value, shared expert, LM head) | `launch_dense_gemv_cols`: S3 formats on T q8_1 columns (S3's ncols path), BF16 through a staged kernel that runs every column's single-column fma chain on one staged weight chunk, Q8_0 per column; hc_mix's li rows through a strided output (ldy) |
 | GDN | Q7a's window conv / delta over the T rows once (state read only), the window's rows written straight into the replay buffers |
 | attention | `launch_verify_attn` (K18/K19 for T rows, QSA keys, per-row K23 lists, K20 per row) |
-| routed experts | one router readback per layer for all rows (`launch_router_topk_rows`); the union of the rows' experts goes through the store once (each expert read and uploaded once) and runs as S4 groups of the tokens routed to it, one launch per arrival class; K6 per row in k order |
+| F32 GEMVs (router, indexer, shared-expert gate) | `launch_f32_gemv_cols`: the staged K3 kernel with every column's chain and tree on one staged chunk |
+| routed experts | one router readback per layer for all rows (`launch_router_topk_rows`); the union of the rows' experts goes through the store once (each expert read and uploaded once) and runs as S4 groups of the tokens routed to it, one launch per arrival class; K6 + K8 for all rows as Q8a's ordered reduce (`launch_prefill_moe_combine`: the same expressions in the same order) |
 | PLE, HC, combine | the T-row forms of the decode kernels (`launch_ple_gate_norm` / `launch_ple_conv_add`, K9-K11) |
 
 It runs when nothing per row would change the arithmetic: the default arithmetic (not `Q4X_ACT_Q8=1`),

@@ -105,6 +105,10 @@ void launch_f32_gemv(const float* W, const float* x, float* y, int rows, int col
                      cudaStream_t stream);
 void launch_f16_gemv(const __half* W, const float* x, float* y, int rows, int cols,
                      cudaStream_t stream);
+// launch_f32_gemv for ncols (1..8) columns of x (column j at x + j * cols), output column j at
+// y + j * ldy (ldy 0 = rows); column j has launch_f32_gemv's bits on that column (verify windows).
+void launch_f32_gemv_cols(const float* W, const float* x, float* y, int rows, int cols, int ncols, int ldy,
+                          cudaStream_t stream);
 
 // ---------------------------------------------------------------------------
 // K7: router. One CTA.
