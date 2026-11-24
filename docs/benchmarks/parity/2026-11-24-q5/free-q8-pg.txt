@@ -1,0 +1,6 @@
+tensor                           class           rel_l2          cos    max_abs   max|ref|  status
+
+profile q8_0 (Qwen3.8-Flash-Next-Q8_0-*.gguf (unsloth, abliterated-v2)): forced GEMV rel-L2 <= 1.000e-04 (parity column), free router <= 0 misses outside the escape and set match >= 0.0000, self drift {'l_last-47': 0.0808, 'result_output': 0.06058}
+compared 1316 tensors, 0 failing, 0 missing in TEST, 0 only in TEST
+router top-10 sets: 255/384 (token, layer) equal (0.6641); 0 mismatches outside the p10-p11 < 0.001 escape
+first failing tensor: none

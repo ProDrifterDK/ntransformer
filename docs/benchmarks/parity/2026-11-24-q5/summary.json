@@ -1,0 +1,56 @@
+{
+ "q8": {
+  "forced": [
+   "1316/1316 pass, router 384/384",
+   "1316/1316 pass, router 384/384",
+   "1316/1316 pass, router 384/384"
+  ],
+  "free": [
+   "l_last-47 8.553e-02 / logits 6.573e-02 (bars 1.010e-01 / 7.573e-02); router 255/384, 0 outside escape: pass",
+   "l_last-47 8.659e-02 / logits 6.464e-02 (bars 1.010e-01 / 7.573e-02); router 255/384, 0 outside escape: pass",
+   "l_last-47 8.553e-02 / logits 6.573e-02 (bars 1.010e-01 / 7.573e-02); router 255/384, 0 outside escape: pass"
+  ],
+  "sset": [
+   "REJECT: s3: prompt pos 5 at margin 0.122",
+   "ACCEPT 5/5",
+   "REJECT: s1: step 12 at margin 3.152; s3: prompt pos 3 at margin 0.004"
+  ],
+  "det": [
+   "5/5 byte-identical",
+   "5/5 byte-identical",
+   "5/5 byte-identical"
+  ],
+  "kl": [
+   "0.01425 / 0.01458 vs Vulkan 0.01161 / 0.01195: FAIL",
+   "0.01249 / 0.01278 vs Vulkan 0.01161 / 0.01195: FAIL",
+   "0.01378 / 0.01387 vs Vulkan 0.01161 / 0.01195: FAIL"
+  ]
+ },
+ "iq2": {
+  "forced": [
+   "1316/1316 pass, router 384/384",
+   "1316/1316 pass, router 384/384",
+   "1316/1316 pass, router 384/384"
+  ],
+  "free": [
+   "l_last-47 5.499e-02 / logits 4.882e-02 (bars 6.417e-02 / 5.507e-02); router 284/384, 2 outside escape: FAIL",
+   "l_last-47 5.748e-02 / logits 4.349e-02 (bars 6.417e-02 / 5.507e-02); router 295/384, 3 outside escape: pass",
+   "l_last-47 4.733e-02 / logits 4.090e-02 (bars 6.417e-02 / 5.507e-02); router 308/384, 2 outside escape: pass"
+  ],
+  "sset": [
+   "REJECT: s1: step 9 at margin 0.340; s4: prompt pos 3 at margin 0.437",
+   "ACCEPT 5/5",
+   "REJECT: s1: step 3 at margin 0.288"
+  ],
+  "det": [
+   "5/5 byte-identical",
+   "5/5 byte-identical",
+   "5/5 byte-identical"
+  ],
+  "kl": [
+   "0.00903 / 0.00918 vs Vulkan 0.00953 / 0.00987: PASS",
+   "0.00832 / 0.00838 vs Vulkan 0.00953 / 0.00987: PASS",
+   "0.00845 / 0.00846 vs Vulkan 0.00953 / 0.00987: PASS"
+  ]
+ }
+}

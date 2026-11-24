@@ -25,7 +25,19 @@ allowed only by such a profile).
 --engine-sha records the commit of the engine build that produced the logits (the dump's producer,
 not this checkout); without it ntransformer_sha is null and tool_sha is this checkout's HEAD.
 
-Standard library only.
+KL yardstick (DESIGN-v2b 9 Q5, 10 "Quality"):
+
+    qwen4exp_parity.py --out KL.json --kl NAME:REF_DIR:TEST:LABEL ... [--kl-baseline vulkan]
+
+REF_DIR is the llama.cpp CPU oracle dump of a prompt (its result_output.bin: one vocab row of logits
+per prompt position, --n-gen 0 or more). TEST is another oracle dump directory (e.g. the Vulkan
+build; its prompt ids must equal REF's) or our engine's --dump-logits file of the same prompt ids
+(its first prompt_len rows are used). Per position both rows go through a float64 log-softmax and
+the tool reports KL(test || ref) = sum p_test (log p_test - log p_ref), KL(ref || test) (llama.cpp
+perplexity's --kl-divergence direction) and top-1 agreement. Per LABEL the positions of every prompt
+are pooled; the gate is mean KL(label) <= mean KL(baseline label) in both directions, over the set.
+Exit 1 when a label misses it. --kl needs numpy (not in the system python); the rest of the tool is
+standard library only.
 """
 
 import argparse
@@ -212,8 +224,98 @@ def self_floor(entries):
             "by_label": by, "value": max(vals) if vals else None}
 
 
+def kl_entry(spec, vocab, rows_per_block=16):
+    """NAME:REF_DIR:TEST:LABEL -> per-position KL both ways and top-1 agreement over the prompt."""
+    try:
+        import numpy as np
+    except ImportError:
+        raise SystemExit("--kl needs numpy (e.g. ~/.hermes/venvs/gguf-convert/bin/python)")
+    name, ref_dir, test, label = spec.split(":")
+    with open(os.path.join(ref_dir, "tokens.json")) as f:
+        prompt = json.load(f)["prompt_ids"]
+    P = len(prompt)
+    if os.path.isdir(test):
+        with open(os.path.join(test, "tokens.json")) as f:
+            if json.load(f)["prompt_ids"] != prompt:
+                raise ValueError(f"{name}: {test} has other prompt ids than {ref_dir}")
+        test_file = os.path.join(test, "result_output.bin")
+    else:
+        test_file = test
+    ref_file = os.path.join(ref_dir, "result_output.bin")
+    files = {"ref": ref_file, "test": test_file}
+    maps = {}
+    for k, path in files.items():
+        n = os.path.getsize(path) // 4
+        if n % vocab or n // vocab < P:
+            raise ValueError(f"{name}: {path} holds {n} floats, want at least {P} rows of {vocab}")
+        maps[k] = np.memmap(path, dtype="<f4", mode="r", shape=(n // vocab, vocab))[:P]
+    kl_tr, kl_rt, top1 = [], [], []
+    nonfinite = 0
+    for i in range(0, P, rows_per_block):
+        r = maps["ref"][i:i + rows_per_block].astype(np.float64)
+        t = maps["test"][i:i + rows_per_block].astype(np.float64)
+        nonfinite += int((~np.isfinite(t)).sum())
+        lr = r - r.max(axis=1, keepdims=True)
+        lr -= np.log(np.exp(lr).sum(axis=1, keepdims=True))
+        lt = t - t.max(axis=1, keepdims=True)
+        lt -= np.log(np.exp(lt).sum(axis=1, keepdims=True))
+        d = lt - lr
+        kl_tr += (np.exp(lt) * d).sum(axis=1).tolist()
+        kl_rt += (np.exp(lr) * -d).sum(axis=1).tolist()
+        # argmax picks the lowest id on ties, as the engine and the oracle do
+        top1 += (r.argmax(axis=1) == t.argmax(axis=1)).tolist()
+    s = sorted(kl_tr)
+    return {
+        "prompt": name, "label": label, "ref": ref_file, "test": test_file, "positions": P,
+        "test_sha256": sha256(test_file), "test_nonfinite": nonfinite,
+        "kl_test_ref_mean": sum(kl_tr) / P, "kl_ref_test_mean": sum(kl_rt) / P,
+        "kl_test_ref_median": s[P // 2], "kl_test_ref_p99": s[min(P - 1, int(0.99 * P))], "kl_test_ref_max": s[-1],
+        "top1_agree": sum(top1) / P,
+        "kl_test_ref": kl_tr, "kl_ref_test": kl_rt,
+    }
+
+
+def kl_report(specs, vocab, baseline):
+    entries = [kl_entry(s, vocab) for s in specs]
+    labels = {}
+    for e in entries:
+        lab = labels.setdefault(e["label"], {"prompts": [], "positions": 0, "kl_test_ref_sum": 0.0,
+                                             "kl_ref_test_sum": 0.0, "top1_sum": 0.0, "nonfinite": 0})
+        lab["prompts"].append(e["prompt"])
+        lab["positions"] += e["positions"]
+        lab["kl_test_ref_sum"] += e["kl_test_ref_mean"] * e["positions"]
+        lab["kl_ref_test_sum"] += e["kl_ref_test_mean"] * e["positions"]
+        lab["top1_sum"] += e["top1_agree"] * e["positions"]
+        lab["nonfinite"] += e["test_nonfinite"]
+    summary = {}
+    for k, lab in labels.items():
+        n = lab["positions"]
+        summary[k] = {"prompts": lab["prompts"], "positions": n, "kl_test_ref_mean": lab["kl_test_ref_sum"] / n,
+                      "kl_ref_test_mean": lab["kl_ref_test_sum"] / n, "top1_agree": lab["top1_sum"] / n,
+                      "nonfinite": lab["nonfinite"]}
+    gate = {}
+    base = summary.get(baseline)
+    for k, v in summary.items():
+        if k == baseline or base is None:
+            continue
+        same_set = sorted(v["prompts"]) == sorted(base["prompts"])
+        gate[k] = {"same_prompts_as_baseline": same_set,
+                   "kl_test_ref": [v["kl_test_ref_mean"], base["kl_test_ref_mean"]],
+                   "kl_ref_test": [v["kl_ref_test_mean"], base["kl_ref_test_mean"]],
+                   "pass": same_set and v["nonfinite"] == 0 and v["kl_test_ref_mean"] <= base["kl_test_ref_mean"]
+                   and v["kl_ref_test_mean"] <= base["kl_ref_test_mean"]}
+    return {"format": "qwen4exp-kl-v1",
+            "rule": f"per label, mean over every position of every prompt: KL(test || ref) and KL(ref || test) "
+                    f"each <= the '{baseline}' label's (ref = llama.cpp CPU oracle); no non-finite logits",
+            "baseline": baseline, "summary": summary, "gate": gate,
+            "all_pass": bool(gate) and all(g["pass"] for g in gate.values()), "entries": entries}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--kl", action="append", default=[], metavar="NAME:REF_DIR:TEST:LABEL",
+                    help="KL of TEST (oracle dump dir or engine --dump-logits file) against the CPU oracle REF_DIR")
+    ap.add_argument("--kl-baseline", default="vulkan", help="label the other --kl labels are gated against")
     ap.add_argument("--out", required=True)
     ap.add_argument("--merge", nargs="+", metavar="REPORT.json",
                     help="combine per-mode reports into --out instead of running (keys by their mode)")
@@ -236,6 +338,26 @@ def main():
     tool_sha = git_sha(args.repo)
     if not args.engine_sha:
         print("warning: no --engine-sha: ntransformer_sha is recorded as null", file=sys.stderr)
+
+    if args.kl:
+        try:
+            rep = kl_report(args.kl, args.vocab, args.kl_baseline)
+        except (OSError, ValueError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        rep["ntransformer_sha"], rep["tool_sha"] = args.engine_sha, tool_sha
+        with open(args.out, "w") as f:
+            json.dump(rep, f, indent=1)
+        for e in rep["entries"]:
+            print(f"{e['label']:>14} {e['prompt']:>8}: KL(test||ref) {e['kl_test_ref_mean']:.6f}  "
+                  f"KL(ref||test) {e['kl_ref_test_mean']:.6f}  top1 {e['top1_agree']:.4f}  ({e['positions']} pos)")
+        for k, v in rep["summary"].items():
+            g = rep["gate"].get(k)
+            print(f"{k:>14} set: KL(test||ref) {v['kl_test_ref_mean']:.6f}  KL(ref||test) {v['kl_ref_test_mean']:.6f}  "
+                  f"top1 {v['top1_agree']:.4f}  ({v['positions']} pos)"
+                  + ("" if g is None else f"  -> {'PASS' if g['pass'] else 'FAIL'} vs {args.kl_baseline}"))
+        print(f"all pass: {rep['all_pass']}")
+        return 0 if rep["all_pass"] else 1
 
     if args.update:
         with open(args.update) as f:
