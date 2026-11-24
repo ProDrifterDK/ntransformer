@@ -8,6 +8,7 @@ Failure modes checked:
   K4 TEST dir with other prompt ids accepted                    -> must raise
   K5 the gate passes a worse label / fails an equal one          -> labels better, worse, equal
   K6 non-finite test logits pass                                 -> NaN row must fail the gate
+  K7 a label's set max taken from one prompt or one direction    -> two prompts, both maxima checked (fxw2)
 usage: check_kl.py <repo>   (run with a python that has numpy)
 """
 import json
@@ -87,5 +88,14 @@ rc3, _, p3 = run(f"p:{tmp}/ref:{tmp}/vk:vulkan", f"p:{tmp}/ref:{tmp}/other:x")
 check(rc3 not in (0, 1) and "other prompt ids" in p3.stderr, "K4 other prompt ids refused")
 rc4, rep4, _ = run(f"p:{tmp}/ref:{tmp}/vk:vulkan", f"p:{tmp}/ref:{nan}:nan")
 check(rc4 == 1 and not rep4["gate"]["nan"]["pass"] and rep4["summary"]["nan"]["nonfinite"] == 7, "K6 NaN row fails")
+# K7 (fxw2) the set max of a label is taken over every prompt's positions, per direction: the label's second
+# prompt holds the larger per-position KL, and the two directions' maxima differ
+rc5, rep5, _ = run(f"p:{tmp}/ref:{tmp}/vk:vulkan", f"p:{tmp}/ref:{eng}:ours", f"q:{tmp}/ref:{equal}:ours")
+s5 = rep5["summary"]["ours"]
+want_max_tr = max(kl(t, r) for t, r in zip(good + bad, ref + ref))
+want_max_rt = max(kl(r, t) for t, r in zip(good + bad, ref + ref))
+check(abs(s5["kl_test_ref_max"] - want_max_tr) < 1e-9 and abs(s5["kl_ref_test_max"] - want_max_rt) < 1e-9
+      and abs(want_max_tr - want_max_rt) > 1e-6 and want_max_tr > max(kl(t, r) for t, r in zip(good, ref)),
+      f"K7 set max over prompts, both directions {s5['kl_test_ref_max']:.9f} / {s5['kl_ref_test_max']:.9f}")
 print("all ok" if not fails else f"{fails} FAILED")
 sys.exit(1 if fails else 0)
