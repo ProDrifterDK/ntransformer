@@ -13,6 +13,7 @@
 
 #include "q4x_attn.h"
 #include "q4x_config.h"
+#include "q4x_dense.h"
 #include "q4x_gdn.h"
 #include "q4x_hc.h"
 #include "q4x_model.h"
@@ -21,11 +22,32 @@
 #include "q4x_ple_store.h"
 #include "q4x_qsa.h"
 #include "model/loader.h"
+#include "core/cpu_pool.h"
 #include "io/direct_reader.h"
+#include "moe/cpu_experts.h"
+#include "moe/expert_kernels.h"
+#include "moe/expert_profile.h"
 #include "moe/expert_store.h"
+#include "moe/miss_split.h"
+#include "platform/hw_probe.h"
+#include "quant/gpu/gemv.h"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+// Stream-capture spellings the shared shim (core/cuda_to_hip.h) does not alias; only this file
+// uses them (dense-segment graphs, Q3b).
+#define cudaGraph_t                   hipGraph_t
+#define cudaGraphExec_t               hipGraphExec_t
+#define cudaStreamBeginCapture        hipStreamBeginCapture
+#define cudaStreamEndCapture          hipStreamEndCapture
+#define cudaStreamCaptureModeRelaxed  hipStreamCaptureModeRelaxed
+#define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
+#define cudaGraphLaunch               hipGraphLaunch
+#define cudaGraphDestroy              hipGraphDestroy
+#define cudaGraphExecDestroy          hipGraphExecDestroy
+#endif
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -121,6 +143,17 @@ long proc_status_kb(const char* key) {
     }
     fclose(f);
     return v;
+}
+
+// Expert (gate/up, down) types -> the probe's CPU rate pair and the CPU lane's types; -1 when the
+// pair has no CPU kernel (DESIGN-v2b 2.2).
+int cpu_expert_pair(GGMLType gu, GGMLType down) {
+    if (gu == GGMLType::Q8_0 && down == GGMLType::Q8_0) return platform::kPairQ8_0;
+    if (down != GGMLType::Q2_0) return -1;
+    if (gu == GGMLType::IQ2_S) return platform::kPairIQ2_S;
+    if (gu == GGMLType::IQ2_XXS) return platform::kPairIQ2_XXS;
+    if (gu == GGMLType::IQ1_M) return platform::kPairIQ1_M;
+    return -1;
 }
 
 constexpr int kHidden = 2560;
@@ -378,8 +411,10 @@ private:
 } // namespace
 
 void EngineOptions::from_env() {
-    vram_tier_gb = env_double("Q4X_VRAM_GB", vram_tier_gb);
-    ram_tier_gib = env_double("Q4X_RAM_GB", ram_tier_gib);
+    device_max_gb = env_double("Q4X_DEVICE_MAX_GB", device_max_gb);
+    if (const char* p = std::getenv("Q4X_PROFILE"); p && *p) profile = p;
+    swap_every = env_int("Q4X_SWAP_EVERY", swap_every, 0, 1 << 20);
+    swap_max = env_int("Q4X_SWAP_MAX", swap_max, 0, 1 << 20);
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
@@ -391,12 +426,126 @@ void EngineOptions::from_env() {
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
-    device_reserve_gb = env_double("Q4X_DEVICE_RESERVE_GB", device_reserve_gb);
+    graphs = env_int("Q4X_GRAPHS", graphs ? 1 : 0, 0, 1) != 0;
     if (const char* d = std::getenv("Q4X_DUMP"); d && *d) dump_dir = d;
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
+}
+
+namespace {
+
+// Decode scratch, the router/shared-gate F32 widening and runtime allocations on top of the KV,
+// QSA and GDN states (the engine prints the planned and the allocated sizes at load).
+constexpr uint64_t kScratchBytes = 256ull << 20;
+
+// Appends a reason to a plan (the planner's fixed array; dropped when full).
+void plan_reason(moe::Plan* p, const std::string& s) {
+    if (p->n_reasons >= moe::kMaxReasons) return;
+    std::snprintf(p->reasons[p->n_reasons++], moe::kReasonLen, "%s", s.c_str());
+}
+
+std::string default_profile_path(const GGUFLoader& ld) {
+    const std::filesystem::path probe = platform::default_cache_path();
+    return (probe.parent_path() / "profiles" / (std::filesystem::path(ld.shard_path(0)).filename().string() + ".strp"))
+        .string();
+}
+
+} // namespace
+
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx) {
+    moe::MoeFootprint fp;
+    fp.n_layers = cfg.n_layers;
+    fp.n_expert = cfg.n_expert;
+    fp.n_used = cfg.n_expert_used;
+    using TC = TensorClass;
+    fp.dense_gpu = inv.class_bytes[(int)TC::DenseOther] + inv.class_bytes[(int)TC::SharedExpert] +
+                   (inv.output ? inv.class_bytes[(int)TC::Output] : inv.class_bytes[(int)TC::TokenEmbd]);
+    fp.ple_table = inv.class_bytes[(int)TC::PleTable];
+    uint64_t state = kScratchBytes;
+    const uint64_t pools = (uint64_t)ctx / (uint64_t)std::max(1, cfg.indexer_kpool) + 1;
+    for (int l = 0; l < cfg.n_layers && l < moe::kMaxLayers; ++l) {
+        if (cfg.is_recr.at(l)) {
+            state += (kGdnConvStateFloats + kGdnStateFloats) * sizeof(float);
+        } else {
+            state += 2ull * cfg.n_head_kv * (uint64_t)ctx * cfg.head_dim_k * 2;   // K and V, f16
+            state += (pools + (uint64_t)cfg.indexer_kpool) * cfg.indexer_head_dim * sizeof(float);
+        }
+        // One expert = the pinned arena slot the store allocates for it: each part's DIO superset
+        // (>= the 256 B-rounded VRAM slot), so neither tier outgrows its budget.
+        const ExpertLayer& el = inv.experts.at(l);
+        fp.expert_bytes[l] = dio_span_max(el.gate.bytes, 4096) + dio_span_max(el.up.bytes, 4096) +
+                             dio_span_max(el.down.bytes, 4096);
+        fp.pair[l] = cpu_expert_pair(el.gate.type, el.down.type);
+    }
+    fp.kv_state_scratch = state;
+    return fp;
+}
+
+bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, EngineOptions* opt,
+                 std::string* text, std::string* err) {
+    moe::Overrides ov;
+    if (!moe::overrides_from_env(&ov, err)) return false;
+    if (ov.ram_profile_pct > 99) {
+        *err = "Q4X_RAM_PROFILE_PCT=100 leaves no admission part for SSD reads (0-99)";
+        return false;
+    }
+    if (cfg.n_layers > moe::kMaxLayers || (int)inv.experts.size() < cfg.n_layers) {
+        *err = "more layers than the planner holds";
+        return false;
+    }
+    const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt->ctx);
+    for (int l = 0; l < fp.n_layers; ++l) {
+        if (fp.pair[l] < 0) {
+            *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
+            return false;
+        }
+    }
+    // The probe (cache; measured and saved when absent): the share needs the link and CPU rates, and
+    // the VRAM free value needs the GPU's PCI address for the sysfs view, which counts the desktop.
+    platform::ProbeOptions po;
+    po.nvme_file = ld.shard_path(0);
+    bool cached = true;
+    const platform::HwProbe hw = platform::probe_hw(po, &cached);
+    // Q4X_DEVICE_MAX_GB caps total device use: free counts at most max - used + reserve.
+    const double reserve = ov.reserve_gb >= 0.0 ? ov.reserve_gb : (double)moe::kVramReserveDefault / 1e9;
+    const uint64_t used = hw.vram_total > hw.vram_free ? hw.vram_total - hw.vram_free : 0;
+    const double cap = opt->device_max_gb * 1e9 - (double)used + reserve * 1e9;
+    platform::HwProbe hp = hw;
+    const bool capped = cap < (double)hw.vram_free;
+    if (capped) hp.vram_free = cap > 0 ? (uint64_t)cap : 0;
+    moe::Plan p = moe::plan_moe(fp, hp, ov);
+    if (!p.ok) {
+        *err = "plan_moe refused the footprint:";
+        for (int i = 0; i < p.n_reasons; ++i) *err += std::string(" ") + p.reasons[i];
+        return false;
+    }
+    char b[moe::kReasonLen];
+    if (capped) {
+        std::snprintf(b, sizeof b, "Q4X_DEVICE_MAX_GB %.2f: VRAM free counted as %.2f GB (device used %.2f GB)",
+                      opt->device_max_gb, hp.vram_free / 1e9, used / 1e9);
+        plan_reason(&p, b);
+    }
+    plan_reason(&p, cached ? "probe rates from the cache" : "probe measured now and cached");
+    // Profile: Q4X_PROFILE, else the default path when present.
+    if (opt->profile == "none") {
+        opt->profile.clear();
+    } else if (opt->profile.empty()) {
+        const std::string d = default_profile_path(ld);
+        if (std::filesystem::exists(d)) opt->profile = d;
+    }
+    plan_reason(&p, opt->profile.empty() ? std::string("no expert profile: the arena fills from reads")
+                                         : "expert profile " + opt->profile);
+    std::snprintf(b, sizeof b, "swaps every %d committed tokens, at most %d (S8b; the cadence is Q9's)", opt->swap_every,
+                  opt->swap_max);
+    plan_reason(&p, b);
+    if (p.prefetch) plan_reason(&p, "next-layer prefetch is planned but not wired yet (Q10)");
+    opt->device_reserve_gb = reserve;
+    opt->plan = p;
+    opt->hw = hp;
+    if (text) *text = moe::format_plan(p, fp, hp);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -407,20 +556,23 @@ struct LayerW {
     bool recr = false;
     HcMixWeights hc_attn, hc_ffn;
     // gated DeltaNet
-    const uint8_t *qkv = nullptr, *zgate = nullptr, *beta = nullptr, *alpha = nullptr, *ssm_out = nullptr;
+    DenseW qkv, zgate, beta, alpha, ssm_out;
     const float *conv1d = nullptr, *dt_bias = nullptr, *ssm_a = nullptr, *ssm_norm = nullptr;
     // full attention + QSA indexer
-    const uint8_t *wq = nullptr, *wk = nullptr, *wv = nullptr, *wo = nullptr;
+    DenseW wq, wk, wv, wo;
     const float *q_norm = nullptr, *k_norm = nullptr;
     const float *idx_k = nullptr, *idx_q = nullptr, *idx_k_norm = nullptr, *idx_q_norm = nullptr;
-    // MoE
+    // MoE. The router and the shared-expert gate are widened to F32 at load; *_bf16 records a
+    // BF16 source, whose activations the parity mode rounds to BF16 as ggml-cpu does.
     const float *router = nullptr, *sh_gate_inp = nullptr;
-    const uint8_t *sh_gate = nullptr, *sh_up = nullptr, *sh_down = nullptr;
+    bool router_bf16 = false, sh_gate_inp_bf16 = false;
+    DenseW sh_gate, sh_up, sh_down;
     // PLE
     bool ple = false;
     PleWeights plew;
-    // streamed expert tensors
+    // streamed expert tensors and their types (gate and up share one)
     const GGUFTensorInfo* exps[3] = {nullptr, nullptr, nullptr};   // gate, up, down
+    GGMLType gu_type = GGMLType::Q8_0, down_type = GGMLType::Q8_0;
 };
 
 struct Engine::Impl {
@@ -452,9 +604,12 @@ struct Engine::Impl {
 
     std::vector<LayerW> L;
     HcMixWeights head_mix;
-    const uint8_t* w_out = nullptr;
+    DenseW w_out;
     const uint8_t* tok_embd_host = nullptr;   // mmap
     size_t tok_row_bytes = 0;
+    GGMLType tok_type = GGMLType::Q8_0;
+    uint8_t* h_tokrow = nullptr;   // non-Q8_0 token_embd: the row's bytes, dequantized on the device
+    uint8_t* tokrow_d = nullptr;
 
     // states
     std::vector<float*> gdn_conv, gdn_state;   // per layer (null for full layers)
@@ -486,6 +641,10 @@ struct Engine::Impl {
     // pipelined experts reuse for their h, so that a late expert's gate/up still reads x.
     int8_t* aqx = nullptr;
     float* adx = nullptr;
+    // Non-Q8_0 routed experts (q4x_dense.h): x prepared once per layer for gate/up (xqx / xfx),
+    // and each slot's h prepared for down at slot k's offset (xqh / xfh).
+    uint8_t *xqx = nullptr, *xqh = nullptr;
+    float *xfx = nullptr, *xfh = nullptr;
     float *result_norm = nullptr, *logits_d = nullptr, *amax_scratch = nullptr;
     int32_t* amax_idx = nullptr;
     uint8_t* rows_d = nullptr;
@@ -510,7 +669,42 @@ struct Engine::Impl {
     FILE* step_log = nullptr;
     double router_sync_s = 0, expert_wait_s = 0;   // per step, for Q4X_STEP_LOG
     int hit_launches = 0, miss_launches = 0;      // per step: expert groups launched before / after a wait
+    // Per step: blocked in the store waiting for reads (the SSD wait), CPU pool time, host gap
+    // (router readback -> first expert launch, plus last expert handled -> ordered sum enqueued),
+    // experts computed by the CPU lane, misses computed by the GPU lane.
+    double ssd_wait_s = 0, cpu_lane_s = 0, host_gap_s = 0;
+    int cpu_experts = 0, gpu_misses = 0;
+    // Per step: routed experts by lane and source tier (EngineStats::lane_*), CPU-lane expert bytes.
+    int lane_n[5] = {};   // VRAM, RAM-CPU, RAM-PCIe, SSD-CPU, SSD-GPU
+    double cpu_bytes = 0;
+    // Dense-segment graphs (Q3b): gexec[(T - 1) * n_seg + id], segment id 2 l + part for layer l
+    // (part 1: an attention layer's launches after its position-dependent kernels), 2 n_layers for
+    // the head. gseen: the segment ran once uncaptured. Per step: host time issuing segments.
+    static constexpr int kGraphMaxT = 8;
+    static constexpr size_t kNoCapture = ~size_t(0);
+    int n_seg = 0;
+    std::vector<cudaGraphExec_t> gexec;
+    std::vector<uint8_t> gseen;
+    size_t capture_i = kNoCapture;
+    Clock::time_point seg_t0;
+    double dense_issue_s = 0;
+    int graph_launches = 0;
+    std::vector<double> expert_bytes;   // per layer: gate + up + down of one expert
     std::vector<float> h_probs;
+
+    // ---- miss lanes (DESIGN-v2b 4.2-4.4) ----
+    moe::SplitConfig split;
+    std::vector<double> share;              // per layer: PCIe share of the misses (1 = GPU lane only)
+    std::vector<moe::ExpertTypes> ctypes;   // per layer: the CPU lane's expert types
+    moe::ShareRefiner refiner;              // Q4X_MISS_SHARE=auto only
+    std::unique_ptr<CpuPool> pool;
+    std::unique_ptr<moe::CpuExperts> cpux;
+    float* h_x = nullptr;                   // pinned: the layer's MoE input m2, for the CPU lane
+    float* h_y = nullptr;                   // pinned [n_used][H]: CPU-lane expert outputs, slot k
+    // GPU lane, non-Q8_0 experts in default mode: S4's kernels per layer, one ExpertGroup per slot
+    std::vector<moe::ExpertKernels> xk;     // !ok(): Q8_0 (K4/K5) or parity mode (q4x_dense per slot)
+    moe::ExpertGroup* grp_h = nullptr;      // pinned [n_layers][n_used]
+    moe::ExpertGroup* grp_d = nullptr;      // device [n_layers][n_used]
 
     // stats
     EngineStats st;
@@ -521,7 +715,15 @@ struct Engine::Impl {
         : ld(l), cfg(c), inv(i), opt(o) {}
 
     ~Impl() {
+        if (s && capture_i != kNoCapture) {   // a launcher threw inside a capture
+            cudaGraph_t g = nullptr;
+            if (cudaStreamEndCapture(s, &g) == cudaSuccess && g) (void)cudaGraphDestroy(g);
+        }
         if (s) (void)cudaStreamSynchronize(s);
+        for (cudaGraphExec_t g : gexec)
+            if (g) (void)cudaGraphExecDestroy(g);
+        cpux.reset();
+        pool.reset();
         streamer.reset();
         ple_store.reset();
         reader.reset();
@@ -622,13 +824,17 @@ struct Engine::Impl {
         return dev;
     }
 
-    const uint8_t* q8(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
+    // A dense matrix of any type with a GEMV in q4x_dense.h, uploaded as stored.
+    DenseW dense(const GGUFTensorInfo* ti, const std::string& what, int64_t cols, int64_t rows) {
         need(ti, what);
-        if (ti->ggml_type != GGMLType::Q8_0)
-            throw std::runtime_error("qwen4exp: " + what + " is not Q8_0");
+        if (!dense_gemv_supported(ti->ggml_type))
+            throw std::runtime_error("qwen4exp: " + what + " has type " + std::to_string((int)ti->ggml_type) +
+                                     ", which has no GEMV");
         if (ti->shape.size() < 2 || ti->shape[0] != cols || ti->shape[1] != rows)
             throw std::runtime_error("qwen4exp: " + what + " has an unexpected shape");
-        return static_cast<const uint8_t*>(upload_raw(ti));
+        if (dense_row_bytes(ti->ggml_type, cols) * (size_t)rows != ti->nbytes)
+            throw std::runtime_error("qwen4exp: " + what + " size does not match its type and shape");
+        return DenseW{upload_raw(ti), ti->ggml_type};
     }
 
     // F32 tensor; BF16 and F16 are converted to F32 on the host (exact).
@@ -678,13 +884,17 @@ struct Engine::Impl {
                  inv.attn_qkv == Variant::Separate,
              "merged GDN/attention projections (not wired in T2.1)");
         want(inv.ple_table_scale == nullptr, "per_layer_token_embd scale tensor (not wired in T2.1)");
-        want(inv.token_embd && inv.token_embd->ggml_type == GGMLType::Q8_0, "token_embd must be Q8_0");
-        want(inv.output && inv.output->ggml_type == GGMLType::Q8_0, "output.weight must be Q8_0");
+        want(inv.token_embd && dense_dequant_supported(inv.token_embd->ggml_type), "token_embd type has no dequant");
+        want(inv.output && dense_gemv_supported(inv.output->ggml_type), "output.weight type has no GEMV");
     }
 
     void init() {
         const auto t0 = Clock::now();
         check_dims();
+        if (!opt.plan.ok) {
+            std::string err;
+            if (!plan_engine(ld, cfg, inv, &opt, nullptr, &err)) throw std::runtime_error("qwen4exp: " + err);
+        }
         act = act_q8_mode_from_env();
         n_used = cfg.n_expert_used;
         hd = HcDims{cfg.hidden, cfg.hc_mult, cfg.hc_low_rank, cfg.norm_eps};
@@ -695,6 +905,9 @@ struct Engine::Impl {
         pd.kernel = cfg.ple_conv_kernel;
         pd.dilation = cfg.ple_ngram_size;
         pd.eps = cfg.norm_eps;
+        if (inv.ple_table) pd.row_type = inv.ple_table->ggml_type;
+        if (pd.row_type != GGMLType::Q8_0 && pd.row_type != GGMLType::IQ4_NL)
+            throw std::runtime_error("qwen4exp: per_layer_token_embd must be Q8_0 or IQ4_NL");
         ashape.n_head = cfg.n_head;
         ashape.n_head_kv = cfg.n_head_kv;
         ashape.head_dim = cfg.head_dim_k;
@@ -745,33 +958,41 @@ struct Engine::Impl {
             auto hc = [&](const char* side, HcMixWeights& hw) {
                 const std::string sd = side;
                 hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
+                std::vector<DenseW> ws;
                 if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
-                    hw.down_inject = q8(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult);
+                    ws.push_back(dense(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult));
+                    hw.down_inject = static_cast<const uint8_t*>(ws.back().w);
                 } else {
-                    hw.down = q8(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
-                                 cfg.hc_low_rank);
-                    hw.inject = q8(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
-                                   cfg.hc_mult);
+                    ws.push_back(dense(T(("hc_" + sd + "_down.weight").c_str()), p + "hc_" + sd + "_down", HD,
+                                       cfg.hc_low_rank));
+                    hw.down = static_cast<const uint8_t*>(ws.back().w);
+                    ws.push_back(dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
+                                       cfg.hc_mult));
+                    hw.inject = static_cast<const uint8_t*>(ws.back().w);
                 }
-                hw.up = q8(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD);
+                ws.push_back(dense(T(("hc_" + sd + "_up.weight").c_str()), p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
+                hw.up = static_cast<const uint8_t*>(ws.back().w);
+                hw.type = ws[0].type;
+                for (const DenseW& d : ws)
+                    if (d.type != hw.type) throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_* mix weight types");
             };
             hc("attn", w.hc_attn);
             hc("ffn", w.hc_ffn);
             if (w.recr) {
-                w.qkv = q8(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
-                w.zgate = q8(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
-                w.beta = q8(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
-                w.alpha = q8(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
-                w.ssm_out = q8(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
+                w.qkv = dense(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
+                w.zgate = dense(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
+                w.beta = dense(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
+                w.alpha = dense(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
+                w.ssm_out = dense(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
                 w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)kGdnConvK * kGdnConvDim);
                 w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", kGdnVHeads);
                 w.ssm_a = f32(T("ssm_a"), p + "ssm_a", kGdnVHeads);
                 w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", kGdnHeadDim);
             } else {
-                w.wq = q8(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
-                w.wk = q8(T("attn_k.weight"), p + "attn_k", H, nkv);
-                w.wv = q8(T("attn_v.weight"), p + "attn_v", H, nkv);
-                w.wo = q8(T("attn_output.weight"), p + "attn_output", nq, H);
+                w.wq = dense(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
+                w.wk = dense(T("attn_k.weight"), p + "attn_k", H, nkv);
+                w.wv = dense(T("attn_v.weight"), p + "attn_v", H, nkv);
+                w.wo = dense(T("attn_output.weight"), p + "attn_output", nq, H);
                 w.q_norm = f32(T("attn_q_norm.weight"), p + "attn_q_norm", cfg.head_dim_k);
                 w.k_norm = f32(T("attn_k_norm.weight"), p + "attn_k_norm", cfg.head_dim_k);
                 const int idn = cfg.indexer_n_head * cfg.indexer_head_dim;
@@ -781,18 +1002,38 @@ struct Engine::Impl {
                 w.idx_q_norm = f32(T("indexer.q_norm.weight"), p + "indexer.q_norm", cfg.indexer_head_dim);
             }
             w.router = f32(T("ffn_gate_inp.weight"), p + "ffn_gate_inp", (int64_t)H * cfg.n_expert);
+            w.router_bf16 = T("ffn_gate_inp.weight")->ggml_type == GGMLType::BF16;
             w.sh_gate_inp = f32(T("ffn_gate_inp_shexp.weight"), p + "ffn_gate_inp_shexp", H);
-            w.sh_gate = q8(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
-            w.sh_up = q8(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
-            w.sh_down = q8(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
+            w.sh_gate_inp_bf16 = T("ffn_gate_inp_shexp.weight")->ggml_type == GGMLType::BF16;
+            w.sh_gate = dense(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
+            w.sh_up = dense(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
+            w.sh_down = dense(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
             w.exps[0] = need(T("ffn_gate_exps.weight"), p + "ffn_gate_exps");
             w.exps[1] = need(T("ffn_up_exps.weight"), p + "ffn_up_exps");
             w.exps[2] = need(T("ffn_down_exps.weight"), p + "ffn_down_exps");
+            w.gu_type = w.exps[0]->ggml_type;
+            w.down_type = w.exps[2]->ggml_type;
+            if (w.exps[1]->ggml_type != w.gu_type)
+                throw std::runtime_error("qwen4exp: " + p + "ffn_gate_exps / ffn_up_exps types differ");
+            for (int pidx = 0; pidx < 3; ++pidx) {
+                const GGUFTensorInfo* ti = w.exps[pidx];
+                const int64_t cols = pidx < 2 ? H : cfg.n_ff_exp, rows = pidx < 2 ? cfg.n_ff_exp : H;
+                if (!dense_gemv_supported(ti->ggml_type) || ti->ggml_type == GGMLType::BF16 || ti->shape.size() != 3 ||
+                    ti->shape[0] != cols || ti->shape[1] != rows || ti->shape[2] != cfg.n_expert ||
+                    dense_row_bytes(ti->ggml_type, cols) * (size_t)rows * (size_t)cfg.n_expert != ti->nbytes)
+                    throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
+            }
+            if ((w.gu_type == GGMLType::Q8_0) != (w.down_type == GGMLType::Q8_0))
+                throw std::runtime_error("qwen4exp: " + p + "mixes Q8_0 and other expert types");
             w.ple = cfg.is_ple(l);
             if (w.ple) {
                 const int ed = pd.emb_dim();
-                w.plew.key = q8(T("ple_key.weight"), p + "ple_key", ed, HD);
-                w.plew.value = q8(T("ple_value.weight"), p + "ple_value", ed, H);
+                const DenseW pk = dense(T("ple_key.weight"), p + "ple_key", ed, HD);
+                const DenseW pv = dense(T("ple_value.weight"), p + "ple_value", ed, H);
+                if (pk.type != pv.type) throw std::runtime_error("qwen4exp: " + p + "ple_key/ple_value types differ");
+                w.plew.key = static_cast<const uint8_t*>(pk.w);
+                w.plew.value = static_cast<const uint8_t*>(pv.w);
+                w.plew.type = pk.type;
                 w.plew.norm_key = f32(T("ple_norm_key.weight"), p + "ple_norm_key", HD);
                 w.plew.norm_query = f32(T("ple_norm_query.weight"), p + "ple_norm_query", HD);
                 w.plew.norm_conv = f32(T("ple_norm_conv.weight"), p + "ple_norm_conv", HD);
@@ -804,12 +1045,21 @@ struct Engine::Impl {
                         resident_bytes / 1e9, secs_since(t0));
         }
         head_mix.norm = f32(need(inv.hc_head_norm, "output_hc_norm"), "output_hc_norm", HD);
-        head_mix.down = q8(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
-        head_mix.up = q8(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
-        w_out = q8(inv.output, "output", H, cfg.vocab_size);
+        {
+            const DenseW hdn = dense(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
+            const DenseW hup = dense(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
+            if (hdn.type != hup.type) throw std::runtime_error("qwen4exp: output_hc_* mix weight types");
+            head_mix.down = static_cast<const uint8_t*>(hdn.w);
+            head_mix.up = static_cast<const uint8_t*>(hup.w);
+            head_mix.type = hdn.type;
+        }
+        w_out = dense(inv.output, "output", H, cfg.vocab_size);
         tok_embd_host = static_cast<const uint8_t*>(ld.tensor_data(inv.token_embd->name));
         if (!tok_embd_host) throw std::runtime_error("qwen4exp: token_embd not mapped");
-        tok_row_bytes = (size_t)H / 32 * 34;
+        tok_type = inv.token_embd->ggml_type;
+        tok_row_bytes = dense_row_bytes(tok_type, H);
+        if (tok_row_bytes == 0 || tok_row_bytes * (size_t)cfg.vocab_size != inv.token_embd->nbytes)
+            throw std::runtime_error("qwen4exp: token_embd size does not match its type");
         ck(cudaDeviceSynchronize(), "upload sync");
         st.load_seconds = secs_since(t0);
         st.resident_bytes = resident_bytes;
@@ -898,6 +1148,16 @@ struct Engine::Impl {
         actx.mode = act;
         actx.qs = aq;
         actx.d = ad;
+        actx.xq = dalloc<uint8_t>(dense_xq_bytes(aq_n), false);
+        actx.xf = dalloc<float>(aq_n, false);
+        xqx = dalloc<uint8_t>(dense_xq_bytes(H), false);
+        xfx = dalloc<float>(H, false);
+        xqh = dalloc<uint8_t>(dense_xq_bytes((size_t)n_used * xs.ff), false);
+        xfh = dalloc<float>((size_t)n_used * xs.ff, false);
+        if (tok_type != GGMLType::Q8_0) {
+            h_tokrow = halloc<uint8_t>(tok_row_bytes);
+            tokrow_d = dalloc<uint8_t>(tok_row_bytes, false);
+        }
         m_bf16 = dalloc<float>(H);
         result_norm = dalloc<float>(H);
         logits_d = dalloc<float>(cfg.vocab_size);
@@ -919,7 +1179,8 @@ struct Engine::Impl {
         // ---- PLE store and hash ----
         {
             const GGUFTensorInfo* pt = need(inv.ple_table, "per_layer_token_embd");
-            if (pt->ggml_type != GGMLType::Q8_0) throw std::runtime_error("qwen4exp: PLE table must be Q8_0");
+            if (pt->ggml_type != pd.row_type || pd.row_bytes() != inv.ple_row_bytes)
+                throw std::runtime_error("qwen4exp: PLE table type/row size mismatch");
             PleStoreConfig pc;
             pc.file = shard_file.at(pt->shard);
             pc.table_offset = abs_offset(pt);
@@ -942,64 +1203,134 @@ struct Engine::Impl {
             sc.n_layers = NL;
             sc.n_experts = cfg.n_expert;
             sc.layers.resize(NL);
-            size_t dev_slot = 0, host_slot = 0;
+            // Slot bytes per layer (the ISTA file has three expert sizes).
+            std::vector<size_t> dev_slot(NL, 0);
+            size_t dev_sum = 0;
             for (int l = 0; l < NL; ++l) {
                 for (int pidx = 0; pidx < 3; ++pidx) {
                     const GGUFTensorInfo* ti = L[l].exps[pidx];
-                    if (ti->ggml_type != GGMLType::Q8_0 || ti->shape.size() != 3 || ti->shape[2] != cfg.n_expert)
-                        throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
                     ExpertTensorPart part;
                     part.file = shard_file.at(ti->shard);
                     part.base = abs_offset(ti);
                     part.stride = ti->nbytes / (size_t)cfg.n_expert;
                     part.len = part.stride;
                     sc.layers[l].push_back(part);
-                    if (l == 0) {
-                        dev_slot += round_up(part.len, 256);
-                        host_slot += dio_span_max(part.len, 4096);
-                    }
+                    dev_slot[l] += round_up(part.len, 256);
+                }
+                dev_sum += dev_slot[l];
+                expert_bytes.push_back((double)L[l].exps[0]->nbytes / cfg.n_expert +
+                                       (double)L[l].exps[1]->nbytes / cfg.n_expert +
+                                       (double)L[l].exps[2]->nbytes / cfg.n_expert);
+            }
+            // The plan's slots (task Q4). The VRAM tier is capped again by the device memory left now
+            // (after the dense upload and the states; sysfs-aware like the probe): free - reserve and
+            // Q4X_DEVICE_MAX_GB - used.
+            platform::HwProbe now;
+            now.gpu_pci = opt.hw.gpu_pci;
+            platform::read_dynamic(&now);
+            const double used_now = now.vram_total > now.vram_free ? (double)(now.vram_total - now.vram_free) : 0.0;
+            const double vram_cap = std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
+                                             opt.device_max_gb * 1e9 - used_now);
+            const moe::Plan& pl = opt.plan;
+            // Budget in slots: the same count for every layer, then the bytes left over go one
+            // slot per layer in layer order (the store sums the counts per slot class). With equal
+            // layers this is total / NL slots each plus one for the first total % NL layers.
+            auto spread = [&](double budget, const std::vector<size_t>& slot, size_t sum) {
+                std::vector<size_t> n(NL, 0);
+                if (budget <= 0) return n;
+                const size_t base = (size_t)(budget / (double)sum);
+                double left = budget - (double)base * (double)sum;
+                for (int l = 0; l < NL; ++l) n[l] = base;
+                for (int l = 0; l < NL && left >= (double)slot[l]; ++l) {
+                    n[l]++;
+                    left -= (double)slot[l];
+                }
+                return n;
+            };
+            sc.vram_slots.assign(NL, 0);
+            sc.ram_slots.assign(NL, 0);
+            double vram_bytes = 0;
+            for (int l = 0; l < NL; ++l) {
+                sc.vram_slots[l] = (size_t)pl.vram_slots[l];
+                sc.ram_slots[l] = (size_t)pl.ram_slots[l];
+                vram_bytes += (double)sc.vram_slots[l] * (double)dev_slot[l];
+            }
+            if (vram_bytes > vram_cap) {
+                sc.vram_slots = spread(vram_cap, dev_slot, dev_sum);
+                fprintf(stderr, "qwen4exp: VRAM tier cut from the plan's %.2f GB to %.2f GB (device memory left now)\n",
+                        vram_bytes / 1e9, std::max(0.0, vram_cap) / 1e9);
+            }
+            // begin_layer reserves a slot of the layer's class for every routed expert: a class
+            // with fewer (all experts in VRAM, R0; or none, R3) gets n_expert_used on its first layer.
+            std::map<size_t, std::pair<size_t, size_t>> cls;   // slot bytes -> (vram, ram) slots
+            std::map<size_t, int> first;                       // slot bytes -> first layer
+            for (int l = 0; l < NL; ++l) {
+                first.emplace(dev_slot[l], l);
+                cls[dev_slot[l]].first += sc.vram_slots[l];
+                cls[dev_slot[l]].second += sc.ram_slots[l];
+            }
+            for (auto& kv : cls) {
+                const int l0 = first.at(kv.first);
+                for (size_t* n : {&kv.second.first, &kv.second.second}) {
+                    if (*n >= (size_t)n_used) continue;
+                    std::vector<size_t>& v = n == &kv.second.first ? sc.vram_slots : sc.ram_slots;
+                    v[l0] += (size_t)n_used - *n;
+                    *n = (size_t)n_used;
                 }
             }
-            size_t free_b = 0, total_b = 0;
-            ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-            const double used_now = (double)(total_b - free_b);
-            const double device_max = env_double("Q4X_DEVICE_MAX_GB", 14.0) * 1e9;
-            double vram_bytes = opt.vram_tier_gb * 1e9;
-            vram_bytes = std::min(vram_bytes, (double)free_b - opt.device_reserve_gb * 1e9);
-            vram_bytes = std::min(vram_bytes, device_max - used_now);
-            // Budget in slots; one slot class (every layer has the same Q8_0 parts), the totals
-            // spread over the layers (the store sums them per class).
-            const size_t vram_total = vram_bytes > 0 ? (size_t)(vram_bytes / (double)dev_slot) : 0;
-            const size_t ram_total = (size_t)(opt.ram_tier_gib * 1073741824.0 / (double)host_slot);
-            const size_t min_slots = (size_t)n_used;
-            if (vram_total < min_slots || ram_total < min_slots)
-                throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(vram_total) +
-                                         " slots, ram " + std::to_string(ram_total) +
-                                         " slots; need >= n_expert_used)");
-            for (int l = 0; l < NL; ++l) {
-                sc.vram_slots.push_back(vram_total / NL + ((size_t)l < vram_total % NL ? 1 : 0));
-                sc.ram_slots.push_back(ram_total / NL + ((size_t)l < ram_total % NL ? 1 : 0));
+            size_t vram_total = 0, ram_total = 0;
+            for (const auto& kv : cls) {
+                vram_total += kv.second.first;
+                ram_total += kv.second.second;
+                if (kv.second.first < (size_t)n_used || kv.second.second < (size_t)n_used)
+                    throw std::runtime_error("qwen4exp: expert tiers too small (vram " + std::to_string(kv.second.first) +
+                                             " slots, ram " + std::to_string(kv.second.second) + " slots of " +
+                                             std::to_string(kv.first) + " B; need >= n_expert_used)");
             }
             sc.vram_protected_percent = opt.vram_protected_percent;
             sc.ram_protected_percent = opt.ram_protected_percent;
             sc.io_align = std::max<size_t>(4096, io_align);
             sc.read_chunk = round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align);
             sc.part_h2d = opt.part_h2d;
+            sc.swaps.every = opt.swap_every;
+            sc.swaps.max = opt.swap_max;
+            const size_t engine_before = dev_bytes;
             streamer = std::make_unique<ExpertStore>(sc, *reader);
             dev_bytes += streamer->vram_bytes();
             pinned_bytes += streamer->pinned_bytes();
-            st.vram_tier_slots = streamer->vram_slots(0);
-            st.ram_tier_slots = streamer->ram_slots(0);
-            if (opt.verbose)
+            st.vram_tier_slots = vram_total;
+            st.ram_tier_slots = ram_total;
+            if (opt.verbose) {
+                const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx);
                 fprintf(stderr,
-                        "qwen4exp: expert tiers: VRAM %zu slots x %zu B = %.2f GB (SLRU protected %d%%), "
-                        "pinned RAM %zu slots x %zu B = %.2f GiB (protected %d%%); device used before tier %.2f GB; "
+                        "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
+                        "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
+                        "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
                         "%d readers, read chunk %zu KiB (0 = whole matrix)\n",
-                        vram_total, streamer->vram_slot_bytes(0), streamer->vram_bytes() / 1e9,
-                        sc.vram_protected_percent, ram_total, streamer->ram_slot_bytes(0),
-                        streamer->pinned_bytes() / 1073741824.0, sc.ram_protected_percent,
-                        used_now / 1e9, reader->threads(), sc.read_chunk / 1024);
+                        moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
+                        sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
+                        pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
+                        (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024);
+            }
+            // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
+            if (!opt.profile.empty()) {
+                const auto tp = Clock::now();
+                moe::RankedExperts ranked;
+                int64_t slots = 0;
+                std::string err;
+                if (!moe::read_expert_profile(opt.profile, NL, cfg.n_expert, ranked, slots, err))
+                    throw std::runtime_error("qwen4exp: Q4X_PROFILE " + opt.profile + ": " + err);
+                streamer->load_profile(ranked, pl.ram_profile_pct);
+                const StoreStats ps = streamer->stats();
+                if (opt.verbose)
+                    fprintf(stderr,
+                            "qwen4exp: expert profile %s: %zu ranked pairs, %llu profile slots loaded, %llu admission "
+                            "slots seeded (%.1f s)\n",
+                            opt.profile.c_str(), ranked.size(), (unsigned long long)ps.profile_loaded,
+                            (unsigned long long)ps.admission_seeded, secs_since(tp));
+            }
         }
+        init_lanes();
         // the staging buffer is only needed for the upload
         for (auto it = host_allocs.begin(); it != host_allocs.end(); ++it) {
             if (*it == staging) {
@@ -1037,29 +1368,138 @@ struct Engine::Impl {
             step_log = fopen(opt.step_log.c_str(), "w");
             if (!step_log) throw std::runtime_error("qwen4exp: cannot open Q4X_STEP_LOG file " + opt.step_log);
             fprintf(step_log, "# pos\tstep_s\trouter_sync_s\texpert_wait_s\tvram_hits\tram_hits\tnvme_misses\t"
-                              "read_bytes\th2d_bytes\thit_groups\tmiss_groups\n");
+                              "read_bytes\th2d_bytes\thit_groups\tmiss_groups\tssd_wait_s\tcpu_lane_s\thost_gap_s\t"
+                              "cpu_experts\tgpu_misses\tlane_vram\tlane_ram_cpu\tlane_ram_pcie\tlane_ssd_cpu\t"
+                              "lane_ssd_gpu\tdense_issue_s\tgraphs\n");
         }
+        n_seg = 2 * cfg.n_layers + 1;
+        gexec.assign((size_t)kGraphMaxT * n_seg, nullptr);
+        gseen.assign((size_t)kGraphMaxT * n_seg, 0);
         st.engine_vram_bytes = dev_bytes;
         st_base = streamer->stats();
         rd_base = reader->stats();
         poll_device();
     }
 
+    // Miss lanes (DESIGN-v2b 4.2-4.4). The plan (Q4X_MISS_SPLIT / Q4X_MISS_SHARE, moe/miss_split.h)
+    // gives each expert type pair the PCIe share of its misses; gpu = 1 everywhere (no pool, the
+    // Phase 2 behaviour). The hybrid fixed/auto share comes from the hardware probe cache (measured
+    // and saved when absent): link = H2D, R = the CPU lane's rate for the pair. No pool in the plan
+    // (all experts in VRAM, or every share 1): every miss goes over PCIe.
+    void init_lanes() {
+        const int NL = cfg.n_layers;
+        const moe::Plan& pl = opt.plan;
+        split = pl.split;
+        share.assign(NL, 1.0);
+        ctypes.assign(NL, moe::ExpertTypes{});
+        xk.assign(NL, moe::ExpertKernels{});
+        for (int l = 0; l < NL; ++l) {
+            if (L[l].gu_type == GGMLType::Q8_0 || act.enabled) continue;
+            xk[l] = moe::expert_kernels(L[l].gu_type, L[l].down_type, false, moe::ExpertAct::Q8_1);
+            if (!xk[l].ok())
+                throw std::runtime_error("qwen4exp: blk." + std::to_string(l) + " expert types " +
+                                         std::to_string((int)L[l].gu_type) + "/" + std::to_string((int)L[l].down_type) +
+                                         " have no GPU expert kernels");
+        }
+        grp_h = halloc<moe::ExpertGroup>((size_t)NL * n_used);
+        grp_d = dalloc<moe::ExpertGroup>((size_t)NL * n_used);
+        bool cpu_lane = false;
+        for (int p = 0; p < platform::kExpertPairs; ++p) cpu_lane = cpu_lane || (pl.pair_present[p] && pl.share[p] < 1.0);
+        if (split.mode == moe::SplitMode::Gpu || pl.regime == moe::Regime::AllVram || !cpu_lane) return;
+
+        const platform::HwProbe& hw = opt.hw;
+        double eb_sum = 0;
+        for (int l = 0; l < NL; ++l) {
+            const int pair = cpu_expert_pair(L[l].gu_type, L[l].down_type);   // >= 0: plan_engine checked
+            ctypes[l].gate_up = static_cast<quant::QType>((uint32_t)L[l].gu_type);
+            ctypes[l].down = static_cast<quant::QType>((uint32_t)L[l].down_type);
+            share[l] = pl.share[pair];
+            eb_sum += expert_bytes[l];
+        }
+        refiner = moe::make_refiner(split, hw.h2d, eb_sum / NL);
+        pool = std::make_unique<CpuPool>(moe::cpu_expert_pool_options(pl.pool_workers, false));
+        cpux = std::make_unique<moe::CpuExperts>(*pool, cfg.hidden, xs.ff);
+        h_x = halloc<float>(cfg.hidden);
+        h_y = halloc<float>((size_t)n_used * cfg.hidden);
+        if (opt.verbose) {
+            std::string sh;
+            for (int p = 0; p < platform::kExpertPairs; ++p) {
+                for (int l = 0; l < NL; ++l) {
+                    if (cpu_expert_pair(L[l].gu_type, L[l].down_type) != p) continue;
+                    char b[96];
+                    snprintf(b, sizeof b, " %s %.2f (R %.1f GB/s)", platform::expert_pair_name(p), share[l],
+                             hw.cpu_rate[p]);
+                    sh += b;
+                    break;
+                }
+            }
+            fprintf(stderr, "qwen4exp: miss split %s, PCIe share per pair:%s; link %.2f GB/s; CPU pool %d workers + caller\n",
+                    moe::split_name(split), sh.c_str(), hw.h2d, pool->workers());
+        }
+    }
+
+    // Device use by every process: the runtime's view, or sysfs's when larger (amdgpu: the runtime
+    // does not count the desktop).
     void poll_device() {
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
             st.device_used_peak = std::max(st.device_used_peak, total_b - free_b);
+        if (opt.hw.gpu_pci.empty()) return;
+        if (FILE* f = fopen(("/sys/bus/pci/devices/" + opt.hw.gpu_pci + "/mem_info_vram_used").c_str(), "r")) {
+            unsigned long long v = 0;
+            if (fscanf(f, "%llu", &v) == 1) st.device_used_peak = std::max(st.device_used_peak, (size_t)v);
+            fclose(f);
+        }
     }
 
     // ---- GEMV helpers ---------------------------------------------------------------------
-    void gemv(const uint8_t* W, const float* x, float* out, int rows, int cols) {
-        if (act.enabled) {
-            launch_q8_act_quantize(x, cols, aq, ad, act.round, s);
-            const Q8Act a{aq, ad};
-            launch_lm_head(W, nullptr, &a, act.order, out, rows, cols, s);
-        } else {
-            launch_lm_head(W, x, nullptr, act.order, out, rows, cols, s);
+    // Dense GEMV by weight type (q4x_dense.h). For Q8_0 it issues the calls this helper made
+    // before (K2 on aq/ad in Q4X_ACT_Q8, else the ds41 projection), so Q8_0 bits are unchanged.
+    void gemv(const DenseW& W, const float* x, float* out, int rows, int cols) {
+        launch_dense_gemv(W, x, out, rows, cols, &actx, s);
+    }
+
+    // ---- dense-segment graphs (Q3b, DESIGN-v2b 4.2) -----------------------------------------
+    // A dense segment is the run of launches between two MoE sections (and before the first, after
+    // the last). It holds only launches whose arguments are the same at every step of a window size
+    // T: device pointers, shapes and the model's fixed modes. What takes the position or the routing
+    // as a host value (KV append, QSA keys, query and selection, attention, the MoE section) and
+    // every host copy stays outside, so a replay issues the same kernels with the same arguments as
+    // the uncaptured path, in the same stream order: the same bits. The first run of a segment is
+    // uncaptured (launchers' one-time setup runs outside a capture), the second is captured and
+    // launched, later ones replay. Dumping steps run uncaptured.
+    //   if (seg_begin(id, T)) { ...launches... }  seg_end();
+    // seg_begin returns false when it launched the segment's graph instead.
+    bool seg_begin(int id, int T) {
+        seg_t0 = Clock::now();
+        if (!opt.graphs || dumping || T < 1 || T > kGraphMaxT) return true;
+        const size_t i = (size_t)(T - 1) * n_seg + id;
+        if (gexec[i]) {
+            ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
+            ++graph_launches;
+            return false;
         }
+        if (!gseen[i]) {
+            gseen[i] = 1;
+            return true;
+        }
+        ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed), "cudaStreamBeginCapture");
+        capture_i = i;
+        return true;
+    }
+    void seg_end() {
+        if (capture_i != kNoCapture) {
+            const size_t i = capture_i;
+            capture_i = kNoCapture;
+            cudaGraph_t g = nullptr;
+            ck(cudaStreamEndCapture(s, &g), "cudaStreamEndCapture");
+            const cudaError_t e = cudaGraphInstantiateWithFlags(&gexec[i], g, 0);
+            (void)cudaGraphDestroy(g);
+            ck(e, "cudaGraphInstantiate");
+            ck(cudaGraphLaunch(gexec[i], s), "cudaGraphLaunch");
+            ++graph_launches;
+        }
+        dense_issue_s += secs_since(seg_t0);
     }
 
     // ---- dump helpers -----------------------------------------------------------------------
@@ -1139,11 +1579,13 @@ struct Engine::Impl {
         if (dumping) DF("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
-    void attn_layer(int l) {
+    // The attention layer in three parts for the dense-segment graphs: attn_qkv and attn_wo take
+    // no host value that changes per step; attn_pos holds every launch that takes the position
+    // (KV append, QSA keys / query / selection, attention), launched directly.
+    void attn_qkv(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden, D_ = cfg.head_dim_k;
         const int nq = cfg.n_head * D_, nkv = cfg.n_head_kv * D_;
-        const int pos = n_past;
         gemv(w.wq, m, qf, 2 * nq, H);
         gemv(w.wk, m, kr, nkv, H);
         gemv(w.wv, m, vr, nkv, H);
@@ -1160,11 +1602,11 @@ struct Engine::Impl {
             DF("Qcur", l, 0, {D_, cfg.n_head, 1, 1}, 2, q_out);
             DF("Kcur", l, 1, {D_, cfg.n_head_kv, 1, 1}, 2, k_out);
         }
-        ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
-
         // QSA indexer: pooled keys are kept for every token; the selection is dense below 2052.
         // The file's indexer projections are BF16; ggml-cpu rounds their activations to BF16
         // (vec_dot_type BF16), so the parity mode does too. The weights are widened exactly.
+        // Both projections read only m; they run here, before the KV append (which reads neither
+        // kidx nor qidx), so that they belong to the captured part.
         const float* mi = m;
         if (act.enabled) {
             launch_round_bf16(m, m_bf16, H, s);
@@ -1172,8 +1614,16 @@ struct Engine::Impl {
         }
         launch_f32_gemv(w.idx_k, mi, kidx, cfg.indexer_head_dim, H, s);
         if (dumping) DF("indexer_k_raw", l, 0, {cfg.indexer_head_dim, 1, 1, 1}, 1, kidx);
-        launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
         launch_f32_gemv(w.idx_q, mi, qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, s);
+    }
+
+    void attn_pos(int l) {
+        const LayerW& w = L[l];
+        const int D_ = cfg.head_dim_k;
+        const int nq = cfg.n_head * D_;
+        const int pos = n_past;
+        ck(launch_attn_kv_append(ashape, k_out, vr, pos, 1, kv[l], s), "launch_attn_kv_append");
+        launch_qsa_append_keys(qshape, qsa[l], kidx, 1, w.idx_k_norm, s);
         launch_qsa_query(qshape, qidx, pos, 1, w.idx_q_norm, s);
         if (dumping) DF("indexer_q", l, 0, {cfg.indexer_head_dim, cfg.indexer_n_head, 1, 1}, 2, qidx);
         const bool dense = qsa_is_dense(pos, qshape);
@@ -1202,16 +1652,33 @@ struct Engine::Impl {
             D("attn_pregate", l, 0, {nq, 1, 1, 1}, 1, attn_pre);
             DF("attn_gated", l, 0, {nq, 1, 1, 1}, 1, attn_o);
         }
-        gemv(w.wo, attn_o, y, H, nq);
+    }
+
+    void attn_wo(int l) {
+        const int H = cfg.hidden, nq = cfg.n_head * cfg.head_dim_k;
+        gemv(L[l].wo, attn_o, y, H, nq);
         if (dumping) DF("attn_output", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
+    // The router's launches: the end of a dense segment.
+    void moe_router(int l) {
+        const LayerW& w = L[l];
+        const int H = cfg.hidden;
+        // BF16 router / shared-expert gate (ISTA file): ggml-cpu rounds their activations to BF16.
+        const float* m2r = m2;
+        if (act.enabled && (w.router_bf16 || w.sh_gate_inp_bf16)) launch_round_bf16(m2, m_bf16, H, s);
+        if (act.enabled && w.router_bf16) m2r = m_bf16;
+        launch_f32_gemv(w.router, m2r, rlog, cfg.n_expert, H, s);
+        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
+    }
+
+    // The MoE section after moe_router: readback, lanes, experts, ordered sum (direct launches).
     void moe_layer(int l) {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
-        launch_f32_gemv(w.router, m2, rlog, cfg.n_expert, H, s);
-        launch_router_topk(rlog, rp, eids, ew, dumping ? probs : nullptr, s);
         ck(cudaMemcpyAsync(h_ids, eids, n_used * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
+        const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
+        if (lanes) ck(cudaMemcpyAsync(h_x, m2, (size_t)H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
         if (trace || dumping)
             ck(cudaMemcpyAsync(h_w, ew, n_used * sizeof(float), cudaMemcpyDeviceToHost, s), "weights D2H");
         if (dumping)
@@ -1219,6 +1686,7 @@ struct Engine::Impl {
                "probs D2H");
         const auto t_io = Clock::now();
         ck(cudaStreamSynchronize(s), "router sync");
+        const auto t_route = Clock::now();
         router_sync_s += secs_since(t_io);
         for (int k = 0; k < n_used; ++k) {
             if (h_ids[k] < 0 || h_ids[k] >= cfg.n_expert)
@@ -1229,31 +1697,146 @@ struct Engine::Impl {
                     throw std::runtime_error("qwen4exp: router repeated expert " + std::to_string(h_ids[k]));
         }
 
+        // Lanes (DESIGN-v2b 4.2-4.4). VRAM hits run on the GPU. The misses (in the RAM arena or on the
+        // SSD) are put in the stable order (window routing count desc, expert id asc; a decode window
+        // is one token, so id asc) and the leading pcie_count() go over PCIe to the GPU lane, the rest
+        // to the CPU lane, whatever tier holds them (I7 rule 1): the lanes, and so the bits, depend only
+        // on the routing, the VRAM residency and the share, never on RAM-vs-SSD or I/O timing.
+        uint8_t on_cpu[kMaxExpertUsed] = {};
+        if (lanes) {
+            moe::MissExpert miss[kMaxExpertUsed];
+            int nm = 0;
+            for (int k = 0; k < n_used; ++k)
+                if (!streamer->in_vram(l, h_ids[k])) miss[nm++] = moe::MissExpert{h_ids[k], 1};
+            const int np = moe::split_misses(miss, nm, share[l]);
+            for (int i = np; i < nm; ++i)
+                for (int k = 0; k < n_used; ++k)
+                    if (h_ids[k] == miss[i].id) on_cpu[k] = 1;
+        }
+
         // Pipelined arrival (DESIGN 2.4 step 3, T2.3). begin_layer reserves a VRAM slot for every
-        // expert, so the whole pointer table is known before any miss lands. Experts resident in
-        // VRAM are computed first, then those whose RAM-tier H2D is already queued, then each NVMe
-        // miss as its read completes; the shared expert runs while the misses are in flight. Every
-        // expert writes only its own slot k of g/u/h/yd (the batched kernels index slot
-        // first + blockIdx.y), Q8_0 activation blocks never straddle the ff = 640 rows, and the
-        // final sum runs in k order, so the result is bitwise the same as computing all slots at
-        // once, whatever the arrival order (I4).
+        // GPU-lane expert, so the whole pointer table is known before any miss lands. GPU-lane experts
+        // resident in VRAM are computed first, then those whose RAM-tier H2D is already queued, then
+        // each SSD miss as its read completes; the shared expert runs while the misses are in flight.
+        // The CPU lane computes its RAM-tier experts while the GPU runs those, then each of its SSD
+        // misses as it lands, and uploads its outputs into their slots of yd. Every expert writes only
+        // its own slot k of g/u/h/yd, Q8_0 / q8_1 activation blocks never straddle the ff = 640 rows,
+        // and the final sum runs in k order, so the result is bitwise the same whatever the arrival
+        // order (I4).
         const auto t_wait = Clock::now();
-        streamer->begin_layer(l, h_ids, n_used);
-        if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert uploaded before any compute
+        streamer->begin_layer(l, h_ids, n_used, lanes ? on_cpu : nullptr);
+        double drain_s = 0;
+        if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert usable before any compute
+            const auto t0 = Clock::now();
             for (int k; (k = streamer->next_ready()) >= 0;) {
             }
+            drain_s = secs_since(t0);
+            ssd_wait_s += drain_s;
         }
         const uint8_t** ht = h_tab + (size_t)l * 3 * n_used;
         for (int k = 0; k < n_used; ++k) {
             const ExpertRef& r = streamer->ref(k);
-            for (int pidx = 0; pidx < 3; ++pidx) ht[pidx * n_used + k] = r.dev + streamer->part_offset(l, pidx);
+            for (int pidx = 0; pidx < 3; ++pidx)
+                ht[pidx * n_used + k] = r.cpu ? nullptr : r.dev + streamer->part_offset(l, pidx);
+            if (!r.cpu && r.source != ExpertSource::Vram) ++gpu_misses;
+            ++lane_n[r.source == ExpertSource::Vram ? 0 : (r.source == ExpertSource::Ram ? 1 : 3) + (r.cpu ? 0 : 1)];
         }
         const uint8_t** dt = tab + (size_t)l * 3 * n_used;
-        ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
-        const Q8Act ax{aqx, adx};
-        if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
         const int ff = xs.ff;
+        const bool q8x = w.gu_type == GGMLType::Q8_0;
+        // Arrival classes: GPU-lane experts resident before the batch, GPU-lane experts whose H2D is
+        // already queued (RAM tier), CPU-lane experts already in the arena; the rest arrive from the SSD.
+        std::vector<char> resident(n_used, 0), queued(n_used, 0);
+        int ready_cpu[kMaxExpertUsed], n_ready_cpu = 0;
+        for (int k = 0; k < n_used; ++k) {
+            const ExpertRef& r = streamer->ref(k);
+            if (r.cpu) {
+                if (r.host_ready) ready_cpu[n_ready_cpu++] = k;
+                continue;
+            }
+            if (!r.uploaded) continue;
+            if (r.ready) queued[k] = 1;
+            else resident[k] = 1;
+        }
+        const moe::ExpertKernels& xkl = xk[l];
+        moe::ExpertGroup* gh = grp_h + (size_t)l * n_used;
+        const moe::ExpertGroup* gd = grp_d + (size_t)l * n_used;
+        int gpos[kMaxExpertUsed] = {};   // S4: index of slot k's group in gh
+        if (xkl.ok()) {
+            // One group per GPU-lane slot (one token, column 0), stored by arrival class (resident,
+            // queued, then the SSD arrivals in k order), so each class is one launch whatever slots
+            // it holds.
+            int np = 0;
+            auto put = [&](int k) {
+                gh[np] = moe::ExpertGroup{};
+                gh[np].gate = ht[k];
+                gh[np].up = ht[n_used + k];
+                gh[np].down = ht[2 * n_used + k];
+                gh[np].nc = 1;
+                gh[np].slot[0] = k;
+                gpos[k] = np++;
+            };
+            for (int k = 0; k < n_used; ++k)
+                if (resident[k]) put(k);
+            for (int k = 0; k < n_used; ++k)
+                if (queued[k]) put(k);
+            for (int k = 0; k < n_used; ++k)
+                if (!streamer->ref(k).cpu && !resident[k] && !queued[k]) put(k);
+            if (np)
+                ck(cudaMemcpyAsync(grp_d + (size_t)l * n_used, gh, (size_t)np * sizeof(moe::ExpertGroup),
+                                   cudaMemcpyHostToDevice, s), "groups H2D");
+        } else {
+            ck(cudaMemcpyAsync(dt, ht, (size_t)3 * n_used * sizeof(void*), cudaMemcpyHostToDevice, s), "tab H2D");
+        }
+        const Q8Act ax{aqx, adx};
+        if (q8x) {
+            if (act.enabled) launch_q8_act_quantize(m2, H, aqx, adx, act.round, s);
+        } else {
+            launch_dense_prepare(w.gu_type, m2, H, &actx, xqx, xfx, s);
+        }
+        // Non-Q8_0 experts in parity mode (Q4X_ACT_Q8: q8_K / q8_0 activations, which S4's q8_1
+        // kernels cannot take): per slot, gate and up on the prepared x, SiLU-GLU, then h prepared
+        // for the down type at slot k's offset, so slots are independent and land in their own rows.
+        auto launch_slots_fmt = [&](int k0, int cnt) {
+            for (int k = k0; k < k0 + cnt; ++k) {
+                launch_dense_gemv_prepared(DenseW{ht[k], w.gu_type}, m2, xqx, xfx, eg + (size_t)k * ff, ff, H, &actx, s);
+                launch_dense_gemv_prepared(DenseW{ht[n_used + k], w.gu_type}, m2, xqx, xfx, eu + (size_t)k * ff, ff, H,
+                                           &actx, s);
+            }
+            launch_expert_silu_glu(eg + (size_t)k0 * ff, eu + (size_t)k0 * ff, eh + (size_t)k0 * ff, cnt * ff, s);
+            for (int k = k0; k < k0 + cnt; ++k) {
+                const float* h = eh + (size_t)k * ff;
+                uint8_t* xq = xqh + dense_xq_bytes((size_t)k * ff);
+                float* xf = xfh + (size_t)k * ff;
+                launch_dense_prepare(w.down_type, h, ff, &actx, xq, xf, s);
+                launch_dense_gemv_prepared(DenseW{ht[2 * n_used + k], w.down_type}, h, xq, xf, yd + (size_t)k * H, H, ff,
+                                           &actx, s);
+            }
+        };
+        // Non-Q8_0 experts in default mode: S4's kernels (gate/up/SiLU, q8_1 h, down) on groups
+        // gd[g0, g0 + cnt), whose slots lie in [k_lo, k_hi]; each row is bitwise S3's GEMV + K5's
+        // SiLU, as the per-slot path. The h quantizer covers [k_lo, k_hi]: a slot in between that is
+        // not in the set was consumed earlier in stream order or is rewritten before its own down.
+        auto launch_groups_s4 = [&](int g0, int cnt, int k_lo, int k_hi) {
+            const moe::ExpertDims dims{H, ff};
+            moe::ExpertActs xa;
+            xa.q8_1 = xqx;
+            moe::expert_gate_up(xkl, gd + g0, cnt, 1, xa, 1, eh, n_used, dims, s);
+            quant::quantize_q8_1(eh + (size_t)k_lo * ff, xqh + dense_xq_bytes((size_t)k_lo * ff), ff,
+                                 k_hi - k_lo + 1, s);
+            moe::ExpertActs ha;
+            ha.q8_1 = xqh;
+            moe::expert_down(xkl, gd + g0, cnt, 1, ha, n_used, yd, dims, s);
+        };
         auto launch_slots = [&](int k0, int cnt) {
+            if (xkl.ok()) {   // only single slots reach here (SSD arrivals)
+                for (int k = k0; k < k0 + cnt; ++k) launch_groups_s4(gpos[k], 1, k, k);
+                return;
+            }
+            if (!q8x) {
+                launch_slots_fmt(k0, cnt);
+                return;
+            }
             launch_expert_gate_up(dt, n_used, k0, cnt, m2, act.enabled ? &ax : nullptr, act.order, eg, eu, xs, s);
             launch_expert_silu_glu(eg + (size_t)k0 * ff, eu + (size_t)k0 * ff, eh + (size_t)k0 * ff, cnt * ff, s);
             if (act.enabled) {
@@ -1265,8 +1848,23 @@ struct Engine::Impl {
                 launch_expert_down(dt, n_used, k0, cnt, eh, nullptr, act.order, yd, xs, s);
             }
         };
-        // Launches every maximal run of consecutive slots with want[k] set.
+        // Launches the slots with want[k] set: S4 as one launch of their (contiguous) groups, the
+        // other paths as every maximal run of consecutive slots.
         auto launch_runs = [&](const std::vector<char>& want, int& groups) {
+            if (xkl.ok()) {
+                int cnt = 0, k_lo = -1, k_hi = -1;
+                for (int k = 0; k < n_used; ++k) {
+                    if (!want[k]) continue;
+                    if (k_lo < 0) k_lo = k;
+                    k_hi = k;
+                    ++cnt;
+                }
+                if (cnt) {
+                    launch_groups_s4(gpos[k_lo], cnt, k_lo, k_hi);
+                    ++groups;
+                }
+                return;
+            }
             for (int k = 0; k < n_used;) {
                 if (!want[k]) { ++k; continue; }
                 int e = k;
@@ -1276,13 +1874,24 @@ struct Engine::Impl {
                 k = e;
             }
         };
-        std::vector<char> resident(n_used, 0), queued(n_used, 0);
-        for (int k = 0; k < n_used; ++k) {
-            const ExpertRef& r = streamer->ref(k);
-            if (!r.uploaded) continue;
-            if (r.ready) queued[k] = 1;
-            else resident[k] = 1;
-        }
+        // CPU lane: experts ks[0, cnt) of the batch, outputs to h_y slot k.
+        moe::CpuExpertJob jobs[kMaxExpertUsed];
+        const int32_t tok0 = 0;
+        auto run_cpu = [&](const int* ks, int cnt) {
+            for (int i = 0; i < cnt; ++i) {
+                const ExpertRef& r = streamer->ref(ks[i]);
+                jobs[i] = moe::CpuExpertJob{r.host[0], r.host[1], r.host[2], 1, &tok0, h_y + (size_t)ks[i] * H};
+            }
+            const auto t0 = Clock::now();
+            cpux->run(ctypes[l], h_x, 1, jobs, cnt);
+            const double dt_s = secs_since(t0);
+            cpu_lane_s += dt_s;
+            refiner.ms_run += dt_s * 1e3;
+            refiner.jobs += cnt;
+            cpu_experts += cnt;
+            cpu_bytes += cnt * expert_bytes[l];
+        };
+        host_gap_s += secs_since(t_route) - drain_s;
         launch_runs(resident, hit_launches);
 
         // Shared expert with its sigmoid gate: it needs only m2, so it runs while the RAM-tier
@@ -1293,20 +1902,41 @@ struct Engine::Impl {
         gemv(w.sh_up, m2, su, ffs, H);
         launch_expert_silu_glu(sg, su, sh_h, ffs, s);
         gemv(w.sh_down, sh_h, sh, H, ffs);
-        launch_f32_gemv(w.sh_gate_inp, m2, gl, 1, H, s);
+        launch_f32_gemv(w.sh_gate_inp, act.enabled && w.sh_gate_inp_bf16 ? m_bf16 : m2, gl, 1, H, s);
 
         for (int k = 0; k < n_used; ++k)
             if (queued[k]) ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
         launch_runs(queued, hit_launches);
+        if (n_ready_cpu) run_cpu(ready_cpu, n_ready_cpu);
 
-        for (int k; (k = streamer->next_ready()) >= 0;) {
+        for (;;) {
+            const auto t0 = Clock::now();
+            const int k = streamer->next_ready();
+            ssd_wait_s += secs_since(t0);
+            if (k < 0) break;
+            if (streamer->ref(k).cpu) {
+                run_cpu(&k, 1);
+                continue;
+            }
             ck(cudaStreamWaitEvent(s, streamer->ref(k).ready, 0), "cudaStreamWaitEvent");
             launch_slots(k, 1);
             ++miss_launches;
         }
+        const auto t_done = Clock::now();
+        if (lanes) {   // the CPU lane's outputs into their slots of yd, one copy per run of slots
+            for (int k = 0; k < n_used;) {
+                if (!streamer->ref(k).cpu) { ++k; continue; }
+                int e = k;
+                while (e < n_used && streamer->ref(e).cpu) ++e;
+                ck(cudaMemcpyAsync(yd + (size_t)k * H, h_y + (size_t)k * H, (size_t)(e - k) * H * sizeof(float),
+                                   cudaMemcpyHostToDevice, s), "CPU lane H2D");
+                k = e;
+            }
+        }
         expert_wait_s += secs_since(t_wait);
         st.io_wait_seconds += secs_since(t_io);
         launch_expert_weighted_sum(ew, yd, n_used, H, moe, s);
+        host_gap_s += secs_since(t_done);
         streamer->end_layer(s);
 
         if (trace) {
@@ -1321,7 +1951,12 @@ struct Engine::Impl {
             }
             fputc('\n', trace);
         }
+    }
 
+    // After the ordered sum: the shared expert's gated add and the layer's dumps, then the
+    // residual combine. No per-step host values: the start of the next dense segment.
+    void moe_tail(int l) {
+        const int H = cfg.hidden;
         launch_shared_gate_add(moe, sh, gl, ffn_out, H, s);
 
         if (dumping) {
@@ -1340,6 +1975,9 @@ struct Engine::Impl {
             D("ffn_shexp_gated", l, 0, {H, 1, 1, 1}, 1, shg);
             DF("ffn_out", l, 0, {H, 1, 1, 1}, 1, ffn_out);
         }
+        DF("hc_inject", l, 1, {cfg.hc_mult, 1, 1, 1}, 1, inj2);
+        launch_hc_combine(X, ffn_out, inj2, H, cfg.hc_mult, 1, s);
+        DF("l_last", l, 0, {H, cfg.hc_mult, 1, 1}, 2, X);
     }
 
     void step(int32_t token, bool dump) {
@@ -1357,6 +1995,12 @@ struct Engine::Impl {
         }
         router_sync_s = expert_wait_s = 0;
         hit_launches = miss_launches = 0;
+        ssd_wait_s = cpu_lane_s = host_gap_s = 0;
+        cpu_experts = gpu_misses = 0;
+        for (int& n : lane_n) n = 0;
+        cpu_bytes = 0;
+        dense_issue_s = 0;
+        graph_launches = 0;
 
         // PLE rows of this token (needed at the first PLE layer)
         {
@@ -1370,8 +2014,11 @@ struct Engine::Impl {
             st.ple_lru_hits += bs.lru_hits;
             st.ple_seconds += secs_since(tp);
         }
-        // embedding row: Q8_0 dequant on the host (ggml dequantize_row_q8_0)
-        {
+        // embedding row: Q8_0 dequant on the host (ggml dequantize_row_q8_0); other types are
+        // dequantized on the device from the row's bytes (ggml's dequantize_row_<type>)
+        if (tok_type != GGMLType::Q8_0) {
+            std::memcpy(h_tokrow, tok_embd_host + (size_t)token * tok_row_bytes, tok_row_bytes);
+        } else {
             const uint8_t* row = tok_embd_host + (size_t)token * tok_row_bytes;
             for (int b = 0; b < H / 32; ++b) {
                 const uint8_t* blk = row + (size_t)b * 34;
@@ -1385,68 +2032,137 @@ struct Engine::Impl {
         int32_t pos = n_past;
         attn_text_positions(&pos, 1, h_pos4);
         ck(cudaMemcpyAsync(pos4, h_pos4, 4 * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
-        ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        if (tok_type != GGMLType::Q8_0) {
+            ck(cudaMemcpyAsync(tokrow_d, h_tokrow, tok_row_bytes, cudaMemcpyHostToDevice, s), "embd row H2D");
+        } else {
+            ck(cudaMemcpyAsync(emb, h_emb, H * sizeof(float), cudaMemcpyHostToDevice, s), "embd H2D");
+        }
         ck(cudaMemcpyAsync(rows_d, h_rows, (size_t)pd.n_heads * pd.row_bytes(), cudaMemcpyHostToDevice, s),
            "PLE rows H2D");
-        launch_hc_init(X, emb, H, hc, 1, s);
-        D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
 
-        for (int l = 0; l < cfg.n_layers; ++l) {
-            const LayerW& w = L[l];
-            if (w.ple) {
-                ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
-                if (dumping) {
-                    D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
-                    D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
-                    D("ple_gated_value", l, 0, {H, hc, 1, 1}, 2, ples.gated);
-                    D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
-                }
-            }
-            ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
-            D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-            DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
-            if (w.recr) gdn_layer(l);
-            else attn_layer(l);
+        // The mixer's residual combine, the FFN's hc_mix and the router: the end of a dense segment.
+        auto ffn_head = [&](int l) {
             DF("hc_inject", l, 0, {hc, 1, 1, 1}, 1, inj);
             launch_hc_combine(X, y, inj, H, hc, 1, s);
             DF("hc_combine", l, 0, {H, hc, 1, 1}, 2, X);
-
-            ckb(launch_hc_mix(X, w.hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
+            ckb(launch_hc_mix(X, L[l].hc_ffn, hd, 1, hcs, m2, inj2, s, &actx), "launch_hc_mix (ffn)");
             D("hc_norm", l, 1, {HD, 1, 1, 1}, 1, hcs.xn);
             DF("hc_mixed", l, 1, {H, 1, 1, 1}, 1, m2);
+            moe_router(l);
+        };
+        // Dense segments (seg_begin): 2 l = the previous layer's MoE tail (layer 0: the embedding),
+        // PLE, hc_mix and the mixer (GDN: all of it and the FFN head; attention: up to its
+        // position-dependent part); 2 l + 1 = an attention layer's output projection and FFN head;
+        // 2 n_layers = the last MoE tail and the LM head. The MoE sections run between them.
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            const LayerW& w = L[l];
+            if (seg_begin(2 * l, 1)) {
+                if (l == 0) {
+                    if (tok_type != GGMLType::Q8_0) launch_dequant_rows_f32(tok_type, tokrow_d, H, 1.0f, emb, s);
+                    launch_hc_init(X, emb, H, hc, 1, s);
+                    D("hc_init", -1, 0, {H, hc, 1, 1}, 2, X);
+                } else {
+                    moe_tail(l - 1);
+                }
+                if (w.ple) {
+                    ckb(launch_ple_block(X, rows_d, w.plew, pd, 1, ple_conv, ples, s, &actx), "launch_ple_block");
+                    if (dumping) {
+                        D("ple_embd", -1, 0, {pd.emb_dim(), 1, 1, 1}, 1, ples.emb);
+                        D("ple_gate", l, 0, {1, hc, 1, 1}, 2, ples.gate);
+                        D("ple_gated_value", l, 0, {H, hc, 1, 1}, 2, ples.gated);
+                        D("ple_conv_out", l, 0, {H, hc, 1, 1}, 2, ples.conv);
+                    }
+                }
+                ckb(launch_hc_mix(X, w.hc_attn, hd, 1, hcs, m, inj, s, &actx), "launch_hc_mix (attn)");
+                D("hc_norm", l, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+                DF("hc_mixed", l, 0, {H, 1, 1, 1}, 1, m);
+                if (w.recr) {
+                    gdn_layer(l);
+                    ffn_head(l);
+                } else {
+                    attn_qkv(l);
+                }
+            }
+            seg_end();
+            if (!w.recr) {
+                attn_pos(l);
+                if (seg_begin(2 * l + 1, 1)) {
+                    attn_wo(l);
+                    ffn_head(l);
+                }
+                seg_end();
+            }
             moe_layer(l);
-            DF("hc_inject", l, 1, {hc, 1, 1, 1}, 1, inj2);
-            launch_hc_combine(X, ffn_out, inj2, H, hc, 1, s);
-            DF("l_last", l, 0, {H, hc, 1, 1}, 2, X);
         }
-        ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
-        D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
-        DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
-        if (act.enabled) {
-            launch_q8_act_quantize(result_norm, H, aq, ad, act.round, s);
-            const Q8Act a{aq, ad};
-            launch_lm_head(w_out, nullptr, &a, act.order, logits_d, cfg.vocab_size, H, s);
-        } else {
-            launch_lm_head(w_out, result_norm, nullptr, act.order, logits_d, cfg.vocab_size, H, s);
+        if (seg_begin(2 * cfg.n_layers, 1)) {
+            moe_tail(cfg.n_layers - 1);
+            ckb(launch_hc_mix(X, head_mix, hd, 1, hcs, result_norm, nullptr, s, &actx), "launch_hc_mix (head)");
+            D("hc_norm", -1, 0, {HD, 1, 1, 1}, 1, hcs.xn);
+            DF("result_norm", -1, 0, {H, 1, 1, 1}, 1, result_norm);
+            gemv(w_out, result_norm, logits_d, cfg.vocab_size, H);
+            D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
         }
-        D("result_output", -1, 0, {cfg.vocab_size, 1, 1, 1}, 1, logits_d);
+        seg_end();
         ck(cudaGetLastError(), "forward launch");
         ck(cudaStreamSynchronize(s), "forward sync");
         const double step_s = secs_since(t0);
         if (step_log) {
             const StoreStats ss = streamer->stats();
             const ReaderStats rs = reader->stats();
-            fprintf(step_log, "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\n", n_past, step_s,
-                    router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
+            fprintf(step_log,
+                    "%d\t%.6f\t%.6f\t%.6f\t%llu\t%llu\t%llu\t%llu\t%llu\t%d\t%d\t%.6f\t%.6f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.6f\t%d\n",
+                    n_past, step_s, router_sync_s, expert_wait_s, (unsigned long long)(ss.vram_hits - ss0.vram_hits),
                     (unsigned long long)(ss.ram_hits - ss0.ram_hits),
                     (unsigned long long)(ss.nvme_misses - ss0.nvme_misses),
                     (unsigned long long)(rs.bytes - rs0.bytes), (unsigned long long)(ss.h2d_bytes - ss0.h2d_bytes),
-                    hit_launches, miss_launches);
+                    hit_launches, miss_launches, ssd_wait_s, cpu_lane_s, host_gap_s, cpu_experts, gpu_misses, lane_n[0],
+                    lane_n[1], lane_n[2], lane_n[3], lane_n[4], dense_issue_s, graph_launches);
+        }
+        // Q4X_MISS_SHARE=auto: Strata's PcieAuto after each decode window (one token); its single
+        // share replaces every layer's.
+        if (const double f = refiner.window(share.empty() ? 1.0 : share[0]); f >= 0.0) {
+            for (double& x : share) x = f;
+            if (opt.verbose) fprintf(stderr, "qwen4exp: miss share (auto) -> %.2f at position %d\n", f, n_past);
         }
         n_past++;
         st.tokens++;
         st.step_seconds += step_s;
+        st.ssd_wait_seconds += ssd_wait_s;
+        st.cpu_lane_seconds += cpu_lane_s;
+        st.host_gap_seconds += host_gap_s;
+        st.dense_issue_seconds += dense_issue_s;
+        st.graph_launches += (uint64_t)graph_launches;
+        st.cpu_experts += (uint64_t)cpu_experts;
+        st.gpu_misses += (uint64_t)gpu_misses;
+        st.lane_vram += (uint64_t)lane_n[0];
+        st.lane_ram_cpu += (uint64_t)lane_n[1];
+        st.lane_ram_pcie += (uint64_t)lane_n[2];
+        st.lane_ssd_cpu += (uint64_t)lane_n[3];
+        st.lane_ssd_gpu += (uint64_t)lane_n[4];
+        st.cpu_lane_bytes += (uint64_t)cpu_bytes;
         poll_device();
+    }
+
+    void reset() {
+        ck(cudaStreamSynchronize(s), "reset sync");
+        for (int l = 0; l < cfg.n_layers; ++l) {
+            if (L[l].recr) {
+                ck(cudaMemsetAsync(gdn_conv[l], 0, kGdnConvStateFloats * sizeof(float), s), "reset GDN conv");
+                ck(cudaMemsetAsync(gdn_state[l], 0, kGdnStateFloats * sizeof(float), s), "reset GDN state");
+            } else {
+                const size_t n = (size_t)cfg.n_head_kv * opt.ctx * cfg.head_dim_k * sizeof(__half);
+                ck(cudaMemsetAsync(kv[l].k, 0, n, s), "reset K");
+                ck(cudaMemsetAsync(kv[l].v, 0, n, s), "reset V");
+                QsaLayerState& q = qsa[l];
+                ck(cudaMemsetAsync(q.k_ring, 0, (size_t)qshape.kpool * qshape.head_dim * sizeof(float), s), "reset QSA ring");
+                ck(cudaMemsetAsync(q.pooled, 0, (size_t)q.max_pools * qshape.head_dim * sizeof(float), s), "reset QSA pools");
+                q.n_tokens = 0;
+            }
+        }
+        ck(cudaMemsetAsync(ple_conv, 0, ple_conv_state_floats(pd) * sizeof(float), s), "reset PLE conv");
+        ck(cudaStreamSynchronize(s), "reset sync");
+        hasher->reset();
+        n_past = 0;
     }
 };
 
@@ -1459,6 +2175,7 @@ Engine::~Engine() = default;
 
 void Engine::step(int32_t token, bool dump) { impl_->step(token, dump); }
 int Engine::n_past() const { return impl_->n_past; }
+void Engine::reset() { impl_->reset(); }
 int Engine::vocab() const { return impl_->cfg.vocab_size; }
 
 void Engine::logits(float* host) const {
@@ -1507,6 +2224,11 @@ void Engine::mark_stats() {
     Impl& I = *impl_;
     I.st.tokens = 0;
     I.st.step_seconds = I.st.io_wait_seconds = I.st.ple_seconds = 0;
+    I.st.ssd_wait_seconds = I.st.cpu_lane_seconds = I.st.host_gap_seconds = I.st.dense_issue_seconds = 0;
+    I.st.graph_launches = 0;
+    I.st.cpu_experts = I.st.gpu_misses = 0;
+    I.st.lane_vram = I.st.lane_ram_cpu = I.st.lane_ram_pcie = I.st.lane_ssd_cpu = I.st.lane_ssd_gpu = 0;
+    I.st.cpu_lane_bytes = 0;
     I.st.ple_rows = I.st.ple_lru_hits = 0;
     I.st_base = I.streamer->stats();
     I.rd_base = I.reader->stats();
@@ -1521,9 +2243,37 @@ std::string Engine::stats_line() const {
     const double gbps_wall = e.step_seconds > 0 ? e.read_bytes / 1e9 / e.step_seconds : 0.0;
     const double gbps_busy = e.reader_busy_seconds > 0 ? e.read_bytes / 1e9 / (e.reader_busy_seconds / threads) : 0.0;
     const long hwm_kb = proc_status_kb("VmHWM");
-    char buf[1024];
+    const double nt = e.tokens ? (double)e.tokens : 1.0;
+    const double per_layer = nt * (double)impl_->cfg.n_layers;
+    // Effective PCIe share per expert pair (Q4X_MISS_SHARE=auto: the current one).
+    std::string shares;
+    for (int p = 0; p < platform::kExpertPairs; ++p) {
+        for (int l = 0; l < impl_->cfg.n_layers; ++l) {
+            if (cpu_expert_pair(impl_->L[l].gu_type, impl_->L[l].down_type) != p) continue;
+            char b[64];
+            snprintf(b, sizeof b, "%s%s %.2f", shares.empty() ? "" : ", ", platform::expert_pair_name(p), impl_->share[l]);
+            shares += b;
+            break;
+        }
+    }
+    const double lane_all = (double)(e.lane_vram + e.lane_ram_cpu + e.lane_ram_pcie + e.lane_ssd_cpu + e.lane_ssd_gpu);
+    auto lp = [&](uint64_t v) { return lane_all > 0 ? 100.0 * (double)v / lane_all : 0.0; };
+    char lanes[1024];
+    snprintf(lanes, sizeof(lanes),
+             "lanes: split %s (PCIe share %s), work %.1f ms/token, SSD wait %.1f ms/token, routed experts VRAM %.1f%% | "
+             "RAM-CPU %.1f%% | RAM-PCIe %.1f%% | SSD-CPU %.1f%% | SSD-GPU %.1f%%, CPU lane %.1f ms/token (%.1f "
+             "experts/token, pool %.1f GB/s), GPU-lane misses %.1f/token, host gap %.1f us/layer (%.1f%% of the token), dense segments issued in "
+             "%.2f ms/token (%.1f graphs/token) | ",
+             moe::split_name(impl_->split), shares.c_str(), (e.step_seconds - e.ssd_wait_seconds) / nt * 1e3,
+             e.ssd_wait_seconds / nt * 1e3, lp(e.lane_vram), lp(e.lane_ram_cpu), lp(e.lane_ram_pcie), lp(e.lane_ssd_cpu),
+             lp(e.lane_ssd_gpu), e.cpu_lane_seconds / nt * 1e3, (double)e.cpu_experts / nt,
+             e.cpu_lane_seconds > 0 ? (double)e.cpu_lane_bytes / 1e9 / e.cpu_lane_seconds : 0.0,
+             (double)e.gpu_misses / nt, e.host_gap_seconds / per_layer * 1e6,
+             e.step_seconds > 0 ? 100.0 * e.host_gap_seconds / e.step_seconds : 0.0, e.dense_issue_seconds / nt * 1e3,
+             (double)e.graph_launches / nt);
+    char buf[2304];
     snprintf(buf, sizeof(buf),
-             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | "
+             "q4x stats: tokens %llu, %.3f s/token (%.2f tok/s), router-sync+expert-wait %.3f s/token, ple %.4f s/token | %s"
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
              "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
              "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
@@ -1531,7 +2281,7 @@ std::string Engine::stats_line() const {
              "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
              (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
              e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
-             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, pct(e.vram_hits), pct(e.ram_hits),
+             e.tokens ? e.ple_seconds / (double)e.tokens : 0.0, lanes, pct(e.vram_hits), pct(e.ram_hits),
              pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
              e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
              e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,

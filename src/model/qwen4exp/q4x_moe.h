@@ -83,6 +83,9 @@ struct ActQ8Ctx {
     ActQ8Mode mode;
     int8_t*   qs = nullptr;
     float*    d  = nullptr;
+    // Non-Q8_0 weights (q4x_dense.h): q8_1 blocks (n / 32 * 36 bytes) and n floats.
+    void*     xq = nullptr;
+    float*    xf = nullptr;
 };
 
 // y = W . x for a Q8_0 W (rows x cols) in Q4X_ACT_Q8 mode: x is quantized into

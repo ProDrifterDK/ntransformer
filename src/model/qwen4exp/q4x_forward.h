@@ -9,25 +9,47 @@
 // T1.5 streamer (VRAM SLRU tier <- pinned RAM SLRU tier <- O_DIRECT GGUF reads) and PLE rows
 // from the T1.6 row store.
 //
+// Placement (task Q4): the tier sizes, the miss split, the pool and the arena split come from
+// moe::plan_moe() (src/moe/planner.h) on this file's footprint and the hardware probe; the Q4X_*
+// variables below override its inputs. `--plan` prints the plan and exits without loading.
+//
 // Environment:
-//   Q4X_VRAM_GB      VRAM expert tier in GB (default 8, capped by free device memory)
-//   Q4X_RAM_GB       pinned RAM expert tier in GiB (default 5)
+//   Q4X_VRAM_GB      VRAM expert tier in GB (default: the planner's, VRAM free - reserve - dense - KV)
+//   Q4X_RAM_GB       pinned RAM arena in GiB (default: the probe's min(MemAvailable, cgroup) - (2 GiB + RAM/64))
 //   Q4X_VRAM_PROT    VRAM SLRU protected percent (default 75, T0.4 recommendation)
 //   Q4X_RAM_PROT     RAM SLRU protected percent (default 50, T0.4 recommendation)
 //   Q4X_DEVICE_MAX_GB      cap on total device use (all processes) after the VRAM tier (default 14)
-//   Q4X_DEVICE_RESERVE_GB  device memory left free when sizing the VRAM tier (default 1)
+//   Q4X_DEVICE_RESERVE_GB  device memory left free (default 2.0, Strata's >= 2.0 GB-free rule)
+//   Q4X_RAM_PROFILE_PCT  profile-ranked part of the arena, 0-99 (default 0, task SIM); the rest is SLRU
+//                    admission, seeded with the next profile ranks
+//   Q4X_PROFILE      STRP expert profile (Strata's format) loaded into the arena at start; default
+//                    ~/.cache/ntransformer/profiles/<first shard name>.strp when present; none = off
+//   Q4X_SWAP_EVERY, Q4X_SWAP_MAX  adaptive VRAM swaps per committed tokens (default 16, 96; S8b)
 //   Q4X_READERS      reader threads (default 6)
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4 (default 0 = one
 //                    request per expert matrix); smaller requests raise the NVMe queue depth
-//   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3)
+//   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
+//                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed,
+//                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched
 //   Q4X_PIPELINE=0   disable pipelined arrival (wait for every expert of a layer, then compute);
 //                    for A/B measurement only, the logits are the same bits either way
 //   Q4X_PART_H2D=0   copy an NVMe miss to VRAM only once all its matrices are read (default 1:
 //                    each matrix is copied as soon as it lands); A/B only, same bits
+//   Q4X_GRAPHS       1 (default): each dense segment (the launches between two MoE sections, minus
+//                    the position-dependent attention/QSA kernels) is captured once per window size
+//                    T and replayed as one graph; 0: launched kernel by kernel. Same bits either way
+//   Q4X_MISS_SPLIT   cpu | gpu | hybrid (default): where the routed experts that miss VRAM (in
+//                    the RAM arena or on the SSD) are computed, moe/miss_split.h; gpu is the
+//                    Phase 2 behaviour (no CPU pool)
+//   Q4X_MISS_SHARE   fixed (default: from the hardware probe cache, measured once when absent) |
+//                    auto (refined online, not repeatable) | <0..1>: hybrid's PCIe share
+//   Q4X_CPU_WORKERS  CPU lane pool workers besides the caller (default physical cores - 1)
 //   Q4X_IGNORE_EOS=1 (CLI) keep generating past EOS, like the oracle dump tool's --n-gen
 //   Q4X_ACT_Q8       llama.cpp CPU parity mode (q4x_moe.h): every Q8_0 GEMV (forward, hc_mix,
 //                    PLE, routed experts, LM head) quantizes its activations to Q8_0, and the
-//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does
+//                    BF16 indexer projections get BF16-rounded activations, as ggml-cpu does;
+//                    other weight types take their ggml-cpu vec_dot_type activations
+//                    (q4x_dense.h: q8_0, q8_K or BF16)
 //   Q4X_DUMP=<dir>   oracle-format activation dump of the prompt pass (qwen4exp-dump-v1)
 //   Q4X_DUMP_GEN=1   also dump the generated tokens (one chunk per token)
 //   Q4X_DUMP_FILTER=<regex>  with Q4X_DUMP: keep only the tensors whose key (e.g. Kcur-3.dup1)
@@ -37,6 +59,8 @@
 //                    dump's value replaces ours, so each tensor checks one op on the
 //                    reference's inputs (DESIGN 5.3); not with Q4X_DUMP_GEN
 //   Q4X_TRACE=<file> routing trace: one line per (token, layer)
+
+#include "moe/planner.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -68,6 +92,13 @@ struct GenOptions {
     std::vector<int> token_ids;
     std::string dump_logits;
     bool inspect = false;   // --inspect: print hparams and tensor inventory, then exit
+    bool plan = false;      // --plan: print the placement plan (plan_moe) and exit without loading
+    // --bench <prompts.json>: one engine, a warm-up pass over the prompts (discarded), then
+    // bench_reps passes; each request starts from an empty context (reset()) with the expert tiers
+    // kept warm, greedy, max_tokens generated past EOS. JSON to bench_json (default stdout).
+    std::string bench_prompts;
+    int bench_reps = 6;
+    std::string bench_json;
 };
 
 // Returns -1 when the file is not a qwen4exp model, otherwise the process exit code.
@@ -79,16 +110,21 @@ int run_cli(const std::string& model_path, const GenOptions& opt);
 
 struct EngineOptions {
     int    ctx = 4096;                 // KV / QSA capacity in tokens
-    double vram_tier_gb = 8.0;         // expert VRAM tier (GB, 1e9 B)
-    double ram_tier_gib = 5.0;         // expert pinned RAM tier (GiB)
     int    vram_protected_percent = 75;
     int    ram_protected_percent = 50;
-    int    readers = 6;
+    int    readers = 6;                // load and decode readers (Q4X_READERS)
+    double device_max_gb = 14.0;       // Q4X_DEVICE_MAX_GB
+    std::string profile;               // Q4X_PROFILE (empty: the default path when present; "none": off)
+    int    swap_every = 16, swap_max = 96;   // Q4X_SWAP_EVERY, Q4X_SWAP_MAX
+    // Placement from plan_engine(); the engine plans itself when plan.ok is false.
+    moe::Plan plan;
+    platform::HwProbe hw;              // the probe the plan used (H2D, CPU rates, workers)
     int    read_chunk_kb = 0;          // Q4X_READ_CHUNK_KB (0 = one request per expert matrix)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
-    double device_reserve_gb = 1.0;    // device memory left free when sizing the VRAM tier
+    bool   graphs = true;              // Q4X_GRAPHS (0: launch the dense segments kernel by kernel)
+    double device_reserve_gb = 2.0;    // Q4X_DEVICE_RESERVE_GB, set by plan_engine
     std::string dump_dir;              // Q4X_DUMP
     bool   dump_gen = false;           // Q4X_DUMP_GEN
     std::string dump_filter;           // Q4X_DUMP_FILTER (empty: every tensor)
@@ -97,9 +133,21 @@ struct EngineOptions {
                                        // each dumped tensor of the prompt pass (needs Q4X_DUMP)
     bool   verbose = true;
 
-    // Fills the fields above from the environment variables listed at the top of this file.
+    // Fills the fields above from the environment variables listed at the top of this file (the
+    // planner's own variables are read by plan_engine).
     void from_env();
 };
+
+// The planner's file-side inputs for this model at opt.ctx (MoeFootprint, DESIGN-v2b 3.1): dense
+// GPU bytes from the inventory, KV/state/scratch from the config, per layer the bytes of one expert
+// slot and its CPU type pair (-1: no CPU kernel).
+moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int ctx);
+
+// Plans the placement (moe::plan_moe) from the footprint, the hardware probe (cache; measured once
+// when absent and a hybrid share needs it) and the Q4X_* overrides; fills opt->plan and opt->hw.
+// Returns false with *err on a malformed variable or a refused plan. *text gets the --plan text.
+bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, EngineOptions* opt,
+                 std::string* text, std::string* err);
 
 struct EngineStats {
     uint64_t tokens = 0;
@@ -108,6 +156,16 @@ struct EngineStats {
     double   step_seconds = 0;          // summed wall time of step()
     double   io_wait_seconds = 0;       // time blocked in the streamer (begin_layer/next_ready)
     double   ple_seconds = 0;           // time in PLE row fetches
+    double   ssd_wait_seconds = 0;      // blocked in the store waiting for reads (step time - this = work)
+    double   cpu_lane_seconds = 0;      // CPU pool computing misses
+    double   host_gap_seconds = 0;      // router readback -> first expert launch, last expert -> ordered sum
+    double   dense_issue_seconds = 0;   // host time issuing the dense segments (graph or kernel launches)
+    uint64_t graph_launches = 0;        // dense-segment graphs launched (Q4X_GRAPHS)
+    uint64_t cpu_experts = 0, gpu_misses = 0;   // misses computed by the CPU lane / uploaded to the GPU
+    // Routed experts per lane and source tier at begin_layer: VRAM hit, RAM arena -> CPU pool, RAM
+    // arena -> PCIe -> GPU, SSD -> CPU pool, SSD -> GPU; and the expert bytes the CPU pool computed.
+    uint64_t lane_vram = 0, lane_ram_cpu = 0, lane_ram_pcie = 0, lane_ssd_cpu = 0, lane_ssd_gpu = 0;
+    uint64_t cpu_lane_bytes = 0;
     uint64_t vram_hits = 0, ram_hits = 0, nvme_misses = 0;
     uint64_t read_bytes = 0, h2d_bytes = 0;
     double   reader_busy_seconds = 0;
@@ -132,6 +190,9 @@ public:
     // the device until logits()/argmax(). dump selects whether this token goes to Q4X_DUMP.
     void step(int32_t token, bool dump);
     int  n_past() const;
+    // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
+    // tiers, the PLE row cache and the counters are kept.
+    void reset();
 
     // Copies the last step's logits (vocab floats) to host memory.
     void logits(float* host) const;
