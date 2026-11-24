@@ -58,6 +58,9 @@
 //                        (it picks its kernel by shape), and the CPU share is 0 (its lanes follow the
 //                        chunk's routing counts). Q4X_PREFILL_CHUNK 1 / 3 / 64 / 2048 / 8192 then give
 //                        bitwise-equal logits (docs/benchmarks/parity/).
+//   Q4X_PREFILL_SCORES   diagnostic (Q8c L-set): a file path; every sparse QSA layer of every chunk
+//                        appends int32 {layer, p0, T, stride} then the T x stride f32 indexer scores
+//                        (rows past a row's visible pools are -inf). Synchronizes; unset by default.
 
 #include "q4x_attn.h"
 #include "q4x_dense.h"
@@ -96,8 +99,13 @@ struct PrefillOptions {
     size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
     double cpu_share = 1.0;    // Q4X_PREFILL_CPU_SHARE (measured faster on both files, Q8b)
     bool   exact = false;      // Q4X_PREFILL_EXACT (forces cpu_share 0)
+    std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
     static PrefillOptions from_env();
 };
+
+// Q4X_PREFILL_SCORES: appends one record (header + T x stride device scores) to path.
+void prefill_dump_scores(const std::string& path, int layer, int p0, int T, int64_t stride, const float* scores,
+                         cudaStream_t s);
 
 // Q4X_PREFILL_EXACT: tokens per GEMM call (the BLAS N), whatever the chunk.
 constexpr int kPrefillExactTile = 32;
@@ -550,6 +558,9 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 va.p0 = p0;
                 va.T = T;
                 launch_verify_attn(va, s);
+                if (!P.opt.scores_path.empty())
+                    prefill_dump_scores(P.opt.scores_path, l, p0, T, qsa_visible_pools(last, I.qshape.kpool), P.scores,
+                                        s);
             }
             P.gemm->dense(w.wo, P.attn_o, P.y, H, nq, T);
         }

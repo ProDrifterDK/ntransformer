@@ -55,7 +55,21 @@ PrefillOptions PrefillOptions::from_env() {
     }
     o.exact = env_long("Q4X_PREFILL_EXACT", 0, 0, 1) != 0;
     if (o.exact) o.cpu_share = 0.0;   // the share's lanes follow the chunk's routing counts
+    if (const char* v = std::getenv("Q4X_PREFILL_SCORES"); v && *v) o.scores_path = v;
     return o;
+}
+
+void prefill_dump_scores(const std::string& path, int layer, int p0, int T, int64_t stride, const float* scores,
+                         cudaStream_t s) {
+    std::vector<float> h((size_t)T * stride);
+    need(cudaMemcpyAsync(h.data(), scores, h.size() * sizeof(float), cudaMemcpyDeviceToHost, s) == cudaSuccess,
+         "scores D2H");
+    need(cudaStreamSynchronize(s) == cudaSuccess, "scores sync");
+    const int32_t hdr[4] = {layer, p0, T, (int32_t)stride};
+    FILE* f = fopen(path.c_str(), "ab");
+    need(f != nullptr, "cannot open Q4X_PREFILL_SCORES");
+    const bool ok = fwrite(hdr, sizeof hdr, 1, f) == 1 && fwrite(h.data(), sizeof(float), h.size(), f) == h.size();
+    need(fclose(f) == 0 && ok, "short write to Q4X_PREFILL_SCORES");
 }
 
 PrefillGemm::PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n, int tile, void* xpad,

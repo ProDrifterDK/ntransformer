@@ -53,8 +53,22 @@ __device__ void rms_norm_row(float* row, int d, float eps, const float* gamma, d
     __syncthreads();
 }
 
+// A product rounded to f32 that the compiler cannot fuse into a neighbouring add: HIP's __fmul_rn
+// is a plain a * b carrying the contract flag, so clang fuses it after inlining.
+__device__ __forceinline__ float mul_rn(float a, float b) {
+#if defined(__clang__) && !defined(__CUDACC__)
+    _Pragma("clang fp contract(off)") return a * b;
+#else
+    return __fmul_rn(a, b);
+#endif
+}
+
 // NEOX rope of dims [0, n_rot) at `pos`, pairs (k, k + n_rot/2), from `src` to `dst`.
-// Angles as ggml_mrope_cache_init with every section at the same position.
+// Angles as ggml_mrope_cache_init with every section at the same position. The pair update is
+// what libggml-cpu.so executes for rotate_pairs<float> (gcc contracts it; objdump: vmulss then
+// vfmsub231ss / vfmadd132ss): d0 = fma(x0, c, -rn(x1 s)), d1 = fma(x0, s, rn(x1 c)). The plain
+// expression gave nvcc no fusion and clang the other operand pair, one f32 ulp off the oracle;
+// at an F16 rounding midpoint that is one F16 ulp in a stored pooled key (Q8c, P2's three pools).
 __device__ void rope_row(const float* src, float* dst, int d, int n_rot, int64_t pos,
                          float theta_scale) {
     const int half = n_rot / 2;
@@ -68,8 +82,7 @@ __device__ void rope_row(const float* src, float* dst, int d, int n_rot, int64_t
         for (int step = 0; step < k; ++step) theta = __fmul_rn(theta, theta_scale);
         const float c = cosf(theta), s = sinf(theta);
         const float x0 = src[k], x1 = src[k + half];
-        dst[i] = i < half ? __fsub_rn(__fmul_rn(x0, c), __fmul_rn(x1, s))
-                          : __fadd_rn(__fmul_rn(x0, s), __fmul_rn(x1, c));
+        dst[i] = i < half ? fmaf(x0, c, -mul_rn(x1, s)) : fmaf(x0, s, mul_rn(x1, c));
     }
 }
 
