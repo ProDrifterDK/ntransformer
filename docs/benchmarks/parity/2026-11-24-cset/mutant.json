@@ -1,0 +1,24 @@
+{
+ "pass": false,
+ "sets": {
+  "iq2xs-s3-mutant-partial-tile-n": {
+   "runs": {
+    "mut-ex-iq2-s3-c19.json": {
+     "positions": 20,
+     "sha256": "3c9825058c4dbd7319524acdafc5c3029a6c133c1f5c9e762331304330178879",
+     "nonfinite": 0,
+     "first_diff": null,
+     "pass": true
+    },
+    "mut-ex-iq2-s3-c3.json": {
+     "positions": 20,
+     "sha256": "eb979fec5ba7819c4034bbbeddcaa4bc2158508e7b023b9b5dedc63cff1c77a6",
+     "nonfinite": 0,
+     "first_diff": 0,
+     "pass": false
+    }
+   },
+   "pass": false
+  }
+ }
+}

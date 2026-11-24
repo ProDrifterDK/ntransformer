@@ -1,0 +1,24 @@
+{
+ "pass": false,
+ "sets": {
+  "iq2xs-s3-default-share0": {
+   "runs": {
+    "v1-def-iq2-s3-c19.json": {
+     "positions": 20,
+     "sha256": "ea3732c503f28dd62ce8c59bf3347089b860a0ffe9437fe804c90c031b14143c",
+     "nonfinite": 0,
+     "first_diff": null,
+     "pass": true
+    },
+    "v1-def-iq2-s3-c3.json": {
+     "positions": 20,
+     "sha256": "eb979fec5ba7819c4034bbbeddcaa4bc2158508e7b023b9b5dedc63cff1c77a6",
+     "nonfinite": 0,
+     "first_diff": 0,
+     "pass": false
+    }
+   },
+   "pass": false
+  }
+ }
+}
