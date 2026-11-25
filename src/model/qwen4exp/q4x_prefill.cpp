@@ -64,6 +64,7 @@ PrefillOptions PrefillOptions::from_env() {
             fprintf(stderr, "qwen4exp: ignoring Q4X_PREFILL_MOE=%s (want gemv or f16)\n", v);
     }
     o.predict = env_long("Q4X_PREFILL_PREDICT", 1, 0, 1) != 0;
+    o.admit = env_long("Q4X_PREFILL_ADMIT", 0, 0, 1) != 0;
     return o;
 }
 

@@ -155,6 +155,7 @@ struct RamSlot {
     uint64_t key = UINT64_MAX;
     uint64_t owner = UINT64_MAX;   // profile slots: the profile expert that owns the slot
     bool claimed = false;          // held by the current demand batch (I2)
+    bool transient = false;        // read for a stream batch: leaves the arena once one used it
     int reads_left = 0;
     // Per part (T2.3): requests still reading, and whether the part's H2D is already enqueued.
     // A demand miss copies each part as soon as its own reads land, so the copy of gate/up
@@ -215,6 +216,7 @@ struct ExpertStore::Impl {
     int inflight_reads = 0;
 
     bool active = false;
+    bool streaming = false;   // the active batch is a stream batch
     bool profile_done = false;
     int active_layer = -1;
     uint64_t batch_id = 0;
@@ -382,6 +384,7 @@ struct ExpertStore::Impl {
         r.key = UINT64_MAX;
         r.state = RamState::Free;
         r.claimed = false;
+        r.transient = false;
         r.err = nullptr;
     }
 
@@ -389,6 +392,7 @@ struct ExpertStore::Impl {
         r.key = key;
         r.state = RamState::Reading;
         r.claimed = demand;
+        r.transient = false;
         r.err = nullptr;
         r.fence_set = false;
     }
@@ -471,8 +475,10 @@ struct ExpertStore::Impl {
         SlotClass& c = cls[(size_t)ci];
         for (;;) {
             uint64_t evicted;
+            // A free slot may be fenced (a stream batch's staging slot): the same rule as for a victim.
             const size_t s = c.vram_idx.insert(
-                key, batch_id, [](size_t) { return true; }, [&](size_t v) { return vram_evictable(c, v); }, &evicted);
+                key, batch_id, [&](size_t v) { return vram_evictable(c, v); },
+                [&](size_t v) { return vram_evictable(c, v); }, &evicted);
             if (s != npos) {
                 VramSlot& v = c.vram[s];
                 if (!event_done(v.fence, v.fence_set) || !event_done(v.copy_done, v.copy_set)) {
@@ -669,6 +675,77 @@ struct ExpertStore::Impl {
         }
     }
 
+    // Submits the file reads of `slots` (each READING with its key set; caller holds mu). With merge_max
+    // (and no read chunking) the parts are sorted by file offset and the ones whose aligned spans touch
+    // are read in one request of at most merge_max bytes; otherwise one request per part (submit_reads).
+    void submit_batch(const std::vector<std::pair<int, size_t>>& slots, ReadPriority prio) {
+        if (!cfg.merge_max || cfg.read_chunk || cfg.chunk_min || slots.size() < 2) {
+            for (const auto& cs : slots) submit_reads(cs.first, cs.second, prio);
+            return;
+        }
+        struct Span { int file; uint64_t off; size_t len; int ci; size_t s; int p; };
+        std::vector<Span> v;
+        for (const auto& cs : slots) {
+            SlotClass& c = cls[(size_t)cs.first];
+            RamSlot& r = c.ram[cs.second];
+            const uint64_t e = r.key % (uint64_t)cfg.n_experts;
+            const auto& parts = cfg.layers[(size_t)layer_of(r.key)];
+            r.reads_left = (int)parts.size();   // one request per part, merged or not: completions only decrement
+            for (size_t p = 0; p < parts.size(); ++p) {
+                const DioSpan sp = dio_span(parts[p].base + e * parts[p].stride, parts[p].len, cfg.io_align);
+                NT_STORE_INVARIANT(sp.len <= c.part_host_cap[p], "I5", "span larger than its slot sub-buffer");
+                r.in_off[p] = sp.in_off;
+                r.part_left[p] = 1;
+                r.part_copied[p] = false;
+                v.push_back({parts[p].file, sp.offset, sp.len, cs.first, cs.second, (int)p});
+            }
+        }
+        std::sort(v.begin(), v.end(),
+                  [](const Span& a, const Span& b) { return a.file != b.file ? a.file < b.file : a.off < b.off; });
+        for (size_t i = 0; i < v.size();) {
+            uint64_t end = v[i].off + v[i].len;
+            size_t j = i + 1;
+            while (j < v.size() && v[j].file == v[i].file && v[j].off <= end &&
+                   std::max<uint64_t>(end, v[j].off + v[j].len) - v[i].off <= cfg.merge_max)
+                end = std::max<uint64_t>(end, v[j].off + v[j].len), ++j;
+            std::vector<Span> run(v.begin() + (std::ptrdiff_t)i, v.begin() + (std::ptrdiff_t)j);
+            ReadRequest q;
+            q.file = v[i].file;
+            q.offset = v[i].off;
+            q.len = (size_t)(end - v[i].off);
+            q.prio = prio;
+            q.tag = run[0].s;
+            auto dst = [&](const Span& x) { return cls[(size_t)x.ci].ram[x.s].host + cls[(size_t)x.ci].part_host_off[(size_t)x.p]; };
+            if (run.size() == 1) q.dst = dst(run[0]);
+            else
+                for (const Span& x : run) q.pieces.push_back(io::ReadPiece{(size_t)(x.off - q.offset), x.len, dst(x)});
+            q.on_done = [this, run](const ReadRequest&, std::exception_ptr err) {
+                for (const Span& x : run) part_done(x.ci, x.s, x.p, err);
+            };
+            inflight_reads += (int)run.size();
+            ++st.read_requests;
+            st.read_bytes += q.len;
+            try {
+                reader.submit(q, nullptr);
+            } catch (...) {   // rejected synchronously: every part of the run fails through the usual path
+                const auto err = std::current_exception();
+                for (const Span& x : run) {
+                    SlotClass& c = cls[(size_t)x.ci];
+                    RamSlot& r = c.ram[x.s];
+                    --inflight_reads;
+                    if (!r.err) r.err = err;
+                    --r.part_left[x.p];
+                    if (--r.reads_left == 0) {
+                        ++st.read_errors;
+                        if (r.claimed) r.state = RamState::Failed;
+                        else free_ram(c, x.s);
+                    }
+                }
+            }
+            i = j;
+        }
+    }
+
     // Before the first H2D of an expert: the VRAM slot's previous occupant must be copied out
     // (demotion) and a demoted RAM slot's D2H must have landed. Device-side waits only.
     void order_first_h2d(VramSlot& v, RamSlot& r) {
@@ -795,10 +872,11 @@ struct ExpertStore::Impl {
         }
         pending.clear();
         active = false;
+        streaming = false;
         std::rethrow_exception(err);
     }
 
-    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu) {
+    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream_batch) {
         std::unique_lock<std::mutex> lk(mu);
         if (active) throw std::logic_error("expert store: begin_layer while a batch is active");
         if (n <= 0 || !ids) throw std::invalid_argument("expert store: empty batch");
@@ -828,9 +906,12 @@ struct ExpertStore::Impl {
         if (adapt_on())
             for (int k = 0; k < n; ++k) usage[(size_t)keys[(size_t)k]] += 1.0f;   // every routed entry
         active = true;
+        streaming = stream_batch;
         active_layer = layer;
         items.assign((size_t)n, Item{});
         pending.clear();
+        std::vector<std::pair<int, size_t>> reads;   // the batch's file reads, submitted together (merged)
+        bool submitted = false;
         try {
             // VRAM hits first: they are reserved for this batch before any miss picks a victim,
             // so no expert of the batch is evicted by another one.
@@ -870,6 +951,7 @@ struct ExpertStore::Impl {
                     RamSlot& r = c.ram[rs];
                     NT_STORE_INVARIANT(!r.claimed && r.state != RamState::Failed, "I2", "RAM hit on a claimed slot");
                     r.claimed = true;
+                    if (!streaming) r.transient = false;   // a normal batch keeps (or moves up) what it hits
                     it.ram_slot = rs;
                     it.ref.source = ExpertSource::Ram;
                     ++st.ram_hits;
@@ -892,13 +974,18 @@ struct ExpertStore::Impl {
                     continue;
                 }
                 const size_t ns = reserve_ram(ci, it.ref.key, true, &lk);
+                c.ram[ns].transient = streaming;
                 it.ram_slot = ns;
                 it.ref.source = ExpertSource::Nvme;
                 ++st.nvme_misses;
-                submit_reads(ci, ns, ReadPriority::Demand);
+                reads.emplace_back(ci, ns);
                 pending.push_back(k);
             }
+            submitted = true;
+            submit_batch(reads, ReadPriority::Demand);
         } catch (...) {
+            if (!submitted)   // slots taken for reads never issued: nothing will complete them
+                for (const auto& cs : reads) free_ram(cls[(size_t)cs.first], cs.second);
             abort_batch(std::current_exception());
         }
         if (cfg.check_invariants) check_state(ids, n, false);
@@ -963,18 +1050,28 @@ struct ExpertStore::Impl {
                 v.fence = fence;
                 v.fence_set = true;
                 v.fence_seq = fence_seq;
+                if (streaming && it.ref.source != ExpertSource::Vram) {   // staged: the slot returns free
+                    c.vram_idx.erase(it.ref.key);
+                    v.key = UINT64_MAX;
+                    st.vram_digest = mix(mix(st.vram_digest, it.ref.key), UINT64_MAX - 2);
+                }
             }
             if (it.ram_slot == npos) continue;
-            c.ram[it.ram_slot].claimed = false;
+            RamSlot& r = c.ram[it.ram_slot];
+            r.claimed = false;
+            if (streaming && !r.transient) continue;   // a stream batch's RAM hit stays in the arena
             if (!it.ref.cpu) move_out(it);
+            else if (streaming) free_ram(c, it.ram_slot);   // the CPU lane is done with host[] (contract)
         }
         active = false;
+        streaming = false;
         if (cfg.check_invariants) check_state(nullptr, 0, true);
     }
 
-    void prefetch(int layer, const int32_t* ids, int n) {
+    void prefetch(int layer, const int32_t* ids, int n, bool transient) {
         std::lock_guard<std::mutex> lk(mu);
         const uint64_t digest = st.vram_digest;
+        std::vector<std::pair<int, size_t>> reads;
         for (int k = 0; k < n; ++k) {
             const uint64_t key = key_of(layer, ids[k]);
             const int ci = cls_of_key(key);
@@ -982,9 +1079,11 @@ struct ExpertStore::Impl {
             if (c.vram_idx.find(key) != npos || ram_find(c, key) != npos) { ++st.prefetch_skipped; continue; }
             const size_t s = reserve_ram(ci, key, false, nullptr);
             if (s == npos) { ++st.prefetch_dropped; continue; }
+            c.ram[s].transient = transient;
             ++st.prefetch_issued;
-            submit_reads(ci, s, ReadPriority::Prefetch);
+            reads.emplace_back(ci, s);
         }
+        submit_batch(reads, ReadPriority::Prefetch);
         if (cfg.check_invariants) {
             NT_STORE_INVARIANT(st.vram_digest == digest, "I7", "prefetch changed VRAM membership");
             if (!active) check_state(nullptr, 0, true);
@@ -1269,8 +1368,8 @@ void ExpertStore::load_profile(const std::vector<std::pair<int, int>>& ranked, i
     impl_->load_profile(ranked, percent);
 }
 
-void ExpertStore::begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu) {
-    impl_->begin_layer(layer, ids, n, cpu);
+void ExpertStore::begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream) {
+    impl_->begin_layer(layer, ids, n, cpu, stream);
 }
 
 const ExpertRef& ExpertStore::ref(int k) const {
@@ -1292,7 +1391,9 @@ void ExpertStore::wait_all() {
 
 void ExpertStore::end_layer(cudaStream_t stream) { impl_->end_layer(stream); }
 
-void ExpertStore::prefetch(int layer, const int32_t* ids, int n) { impl_->prefetch(layer, ids, n); }
+void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient) {
+    impl_->prefetch(layer, ids, n, transient);
+}
 
 void ExpertStore::drain_reads() {
     std::unique_lock<std::mutex> lk(impl_->mu);

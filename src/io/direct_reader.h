@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace nt::io {
 
@@ -84,17 +85,26 @@ private:
     std::exception_ptr err_;
 };
 
+// Part of a merged read: bytes [off, off + len) of the request go to dst (any alignment).
+struct ReadPiece {
+    size_t off = 0, len = 0;
+    void*  dst = nullptr;
+};
+
 struct ReadRequest {
     int      file = -1;     // id returned by Reader::open_file
     uint64_t offset = 0;    // multiple of the file's dio_align
     size_t   len = 0;       // multiple of the file's dio_align, > 0
-    void*    dst = nullptr; // multiple of the file's dio_mem_align, len bytes writable
+    void*    dst = nullptr; // multiple of the file's dio_mem_align, len bytes writable (unused with pieces)
     ReadPriority prio = ReadPriority::Demand;
     uint64_t tag = 0;       // caller data, passed back to the callback
     // Runs on the reader thread after the read, with null err on success.
     // Must not block on other reads; exceptions it throws are swallowed and
     // recorded in the group as the request's error.
     std::function<void(const ReadRequest&, std::exception_ptr err)> on_done;
+    // Non-empty: one read of [offset, offset + len) into the reader thread's aligned bounce buffer, then each
+    // piece copied out (larger requests read faster on the drive than the same bytes in separate ones).
+    std::vector<ReadPiece> pieces;
 };
 
 struct ReaderConfig {

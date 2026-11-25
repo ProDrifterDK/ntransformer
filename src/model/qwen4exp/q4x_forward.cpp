@@ -428,6 +428,7 @@ void EngineOptions::from_env() {
         fprintf(stderr, "qwen4exp: ignoring Q4X_READ_CHUNK_KB=%d (not a multiple of 4)\n", read_chunk_kb);
         read_chunk_kb = -1;
     }
+    read_merge_kb = env_int("Q4X_READ_MERGE_KB", read_merge_kb, 0, 1 << 20);
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
@@ -619,6 +620,9 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     plan_reason(&p, approx.empty() ? std::string("exact: no approximate mode")
                                    : "approximate: " + approx + " (the output differs from exact mode)");
     opt->device_reserve_gb = reserve;
+    // The plan's SSD readers (Q4X_READERS, else moe::kReadersDefault) run the store; without an SSD tier
+    // the load keeps EngineOptions::readers.
+    if (p.readers > 0) opt->readers = p.readers;
     opt->plan = p;
     opt->hw = hp;
     if (text) *text = moe::format_plan(p, fp, hp);
@@ -1582,6 +1586,7 @@ struct Engine::Impl {
             sc.read_chunk = opt.read_chunk_kb > 0 ? round_up((size_t)opt.read_chunk_kb * 1024, sc.io_align) : 0;
             sc.chunk_min = opt.read_chunk_kb == 0 ? round_up(kAdaptiveChunkMin, sc.io_align) : 0;   // Q10 adaptive
             sc.part_h2d = opt.part_h2d;
+            sc.merge_max = round_up((size_t)opt.read_merge_kb * 1024, sc.io_align);   // Q4X_READ_MERGE_KB
             sc.swaps.every = opt.swap_every;
             sc.swaps.max = opt.swap_max;
             const size_t engine_before = dev_bytes;
@@ -1604,12 +1609,12 @@ struct Engine::Impl {
                         "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
                         "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
                         "%d readers, read chunk %zu KiB (0 = whole matrix), adaptive chunks >= %zu KiB (0 = off), "
-                        "next-layer prefetch %s\n",
+                        "merged reads <= %zu KiB (0 = off), next-layer prefetch %s\n",
                         moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
                         sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
                         pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
                         (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024,
-                        sc.chunk_min / 1024, prefetch_on ? "on" : "off");
+                        sc.chunk_min / 1024, sc.merge_max / 1024, prefetch_on ? "on" : "off");
             }
             // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
             if (!opt.profile.empty()) {

@@ -33,7 +33,11 @@
 //   Q4X_PROFILE_OUT  where the CLI writes the learned STRP profile on exit (Strata's #477 ranking:
 //                    VRAM experts, then the session's routing counts, then the loaded profile);
 //                    default the Q4X_PROFILE default path above; none = not written
-//   Q4X_READERS      reader threads (default 6)
+//   Q4X_READERS      reader threads (default: the plan's, moe::kReadersDefault = 16, when it has an SSD
+//                    tier; else 6)
+//   Q4X_READ_MERGE_KB  largest merged read in KiB (default 4096; 0 = off): the reads one expert batch or
+//                    prefetch issues are sorted by offset and touching parts (the same matrix of
+//                    consecutive experts) are read in one request (moe/expert_store.h merge_max)
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4; smaller requests raise
 //                    the NVMe queue depth. 0 = adaptive (Q10): a demand miss submitted while
 //                    fewer reads than readers are in flight is split over the idle readers
@@ -167,7 +171,7 @@ struct EngineOptions {
     int    prefill_tokens = 0;         // longest prompt prefilled at once (0: unknown); sizes the prefill chunk
     int    vram_protected_percent = 75;
     int    ram_protected_percent = 50;
-    int    readers = 6;                // load and decode readers (Q4X_READERS)
+    int    readers = 6;                // load and decode readers (Q4X_READERS; plan_engine: the plan's)
     double device_max_gb = 14.0;       // Q4X_DEVICE_MAX_GB
     std::string profile;               // Q4X_PROFILE (empty: the default path when present; "none": off)
     int    swap_every = 16, swap_max = 96;   // Q4X_SWAP_EVERY, Q4X_SWAP_MAX
@@ -175,6 +179,7 @@ struct EngineOptions {
     // Placement from plan_engine(); the engine plans itself when plan.ok is false.
     moe::Plan plan;
     platform::HwProbe hw;              // the probe the plan used (H2D, CPU rates, workers)
+    int    read_merge_kb = 4096;       // Q4X_READ_MERGE_KB (largest merged expert read; 0 = one request per part)
     int    read_chunk_kb = -1;         // Q4X_READ_CHUNK_KB (-1 unset: one request per matrix; 0 adaptive)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
