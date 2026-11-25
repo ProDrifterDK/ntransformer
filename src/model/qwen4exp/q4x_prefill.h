@@ -18,13 +18,14 @@
 //              rows in rank order k with the router weights (I4) and adds the gated shared expert,
 //              then hc_combine.
 // Grouped experts: the m2 rows are quantized to q8_1 once per layer; an expert with n tokens is
-// ceil(n / 8) groups of <= 8 (token, slot) columns, and every expert usable at a moment (resident,
-// RAM upload queued, or landed from the SSD since the last launch) goes into one launch per column
-// bucket (1 / 2 / 4 / 8) of gate_up then down, so one launch serves many experts while later reads
-// are still landing. Each output value is the single-token arithmetic of the decode path's kernels
-// (expert_kernels.h exactness), whatever the grouping, the launch or the arrival order: the routed
-// experts' rows are bitwise the default decode step's rows on the same m2 row, and independent of
-// residency, chunk and timing. No FP16 copy of an expert is made.
+// ceil(n / 8) groups of <= 8 (token, slot) columns. A launch per column bucket (1 / 2 / 4 / 8) of
+// gate_up then down takes many experts at once: the resident ones, then the queued RAM uploads in waves
+// of kPrefillUploadWave, then whatever landed from the SSD since the last launch (the store is polled
+// without blocking while a wave is held), so later reads keep landing while the GPU computes. Each
+// output value is the single-token arithmetic of the decode path's kernels (expert_kernels.h
+// exactness), whatever the grouping, the launch or the arrival order: the routed experts' rows are
+// bitwise the default decode step's rows on the same m2 row, and independent of residency, chunk and
+// timing. No FP16 copy of an expert is made.
 //   head: hc_mix and the LM head for the last row (every row when the caller wants every logit).
 // Dense GEMMs (the projections, hc_mix, the shared expert) dequantize the weight into FP16 and call
 // hipBLAS/cuBLAS GemmEx (FP16 x FP16, FP32 accumulate and output); the F32-widened matrices (router,
@@ -137,6 +138,10 @@ struct PrefillOptions {
 // Q4X_PREFILL_SCORES: appends one record (header + T x stride device scores) to path.
 void prefill_dump_scores(const std::string& path, int layer, int p0, int T, int64_t stride, const float* scores,
                          cudaStream_t s);
+
+// Grouped experts: RAM uploads queued at a batch's start go to launches of this many experts, so the first
+// launch waits for its own copies only (32 IQ2_XS experts: ~45 MB, ~1.6 ms of H2D at 28 GB/s).
+constexpr size_t kPrefillUploadWave = 32;
 
 // Q4X_PREFILL_EXACT: tokens per GEMM call (the BLAS N), whatever the chunk.
 constexpr int kPrefillExactTile = 32;
@@ -546,7 +551,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     size_t launches = 0, pred_n = 0, pred_used = 0;
     std::vector<int> cnt2;
     std::vector<int32_t> pre, pred_prev;   // prefetch lists; the experts predicted for the current layer
-    std::vector<int> wave;                 // usable experts (batch indices) waiting for the next grouped launch
+    std::vector<int> wave, ups;            // usable experts (batch indices) for the next grouped launch; RAM uploads
     if (P.h_y && !P.cpux) {   // CPU share: the engine's pool when its decode lane made one, else our own
         CpuPool* pool = I.pool.get();
         if (!pool) {
@@ -892,6 +897,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             done.assign(nb, 0);
             pend.clear();
             wave.clear();
+            ups.clear();
             for (int k = 0; k < nb; ++k) {
                 const moe::ExpertRef& r = st.ref(k);
                 if (r.cpu) {
@@ -899,13 +905,19 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                     continue;
                 }
                 if (!r.uploaded) continue;
-                if (gemv_l)
-                    wave.push_back(k);
-                else
+                if (!gemv_l)
                     compute(batch_ids[k], r);
+                else
+                    (r.ready ? ups : wave).push_back(k);
                 done[k] = 1;
             }
+            // the resident experts at once, then the queued RAM uploads in waves, each waiting only for its
+            // own copies, so compute starts while later uploads are still on the link
             flush();
+            for (size_t i = 0; i < ups.size(); i += kPrefillUploadWave) {
+                wave.assign(ups.begin() + (long)i, ups.begin() + (long)std::min(ups.size(), i + kPrefillUploadWave));
+                flush();
+            }
             // the GPU has the uploaded experts queued; the pool takes the CPU experts already in RAM
             if (!pend.empty()) run_cpu(pend.data(), (int)pend.size());
             for (;;) {
