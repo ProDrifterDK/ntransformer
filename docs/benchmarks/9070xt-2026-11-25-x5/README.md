@@ -82,7 +82,7 @@ report if they landed.
 | IQ2_XS default S1, x5 = d0616d2 = admit = tier 4 GB | `1ad33de3050e6c35` all four |
 | IQ2_XS default P512 (1 token), x5 = d0616d2 = admit | `2cffeb09ff8cbadd` all three |
 
-Generated text: over all 22 bench sessions of this lane (both binaries, every variant, tiers 4679-5025, warm-up and measured passes) each prompt has one gen_hash (IQ2_XS S1 / S2 / P512, Q8_0 P1chat76 / S1). The sha rows above are for the first binary (`ntransformer-x5`: readers + stream batches); `acc-x5d.out` re-runs them on the final code if the GPU queue allows. ctest
+Generated text: over all 21 bench sessions of this lane (both binaries, every variant, tiers 4679-5025, warm-up and measured passes) each prompt has one gen_hash (IQ2_XS S1 / S2 / P512, Q8_0 P1chat76 / S1). The sha rows above are for the first binary (`ntransformer-x5`: readers + stream batches); `acc-x5d.out` re-runs them on the final code if the GPU queue allows. ctest
 `test_q4x|test_moe|test_quant` on HIP: 20/20, at 25fc040 and again at 5781025. Mutants (each reverted):
 - end_layer keeps staged experts in VRAM: caught (I3 scan).
 - Stream RAM hits moved out of the arena: caught by four [stream] checks.
