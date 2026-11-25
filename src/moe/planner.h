@@ -42,6 +42,10 @@ inline constexpr uint64_t kPleRamSpare = 8ull << 30;             // PLE table to
 // T2.3 swept 6 on the old box. Box A2 (PC801, kyber, 128 KiB max request), O_DIRECT reads of IQ2_XS expert parts
 // (516 / 516 / 456 KiB, random offsets, 3 interleaved reps): 6 threads 2.60 GB/s, 8 2.70, 12 3.07, 16 3.22 (pfx).
 inline constexpr int kReadersDefault = 16;
+// Experts above this size (Q8_0: 3 x 1.7 MB parts) keep 6 readers: their parts read 5.8 GB/s at 6 and 16 (pfx),
+// and 16 cost Q8_0 decode 5-8 % (Q12 attribution c133: P1 / S1 4.46 / 3.60 vs 4.70 / 3.93 tok/s).
+inline constexpr uint64_t kReadersLargeExpertBytes = 3000000;
+inline constexpr int kReadersLargeExperts = 6;
 inline constexpr int kMtpDepthDefault = 3;                       // v2b 8: depth by planner <= 3
 inline constexpr int kRamProfilePctDefault = 0;                  // SIM recommendation
 

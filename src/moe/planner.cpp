@@ -276,7 +276,9 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
         why(&p, "CPU pool: %d workers + host (%s)", p.pool_workers, ov.workers >= 0 ? "Q4X_CPU_WORKERS" : "physical cores - 1");
     }
     if (p.ssd_bytes > 0) {
-        p.readers = ov.readers >= 0 ? ov.readers : kReadersDefault;
+        uint64_t eb = 0;
+        for (int l = 0; l < fp.n_layers; ++l) eb = std::max(eb, fp.expert_bytes[l]);
+        p.readers = ov.readers >= 0 ? ov.readers : eb > kReadersLargeExpertBytes ? kReadersLargeExperts : kReadersDefault;
         p.prefetch = ov.prefetch >= 0 ? ov.prefetch != 0 : true;
     }
     p.prefill_chunk = ov.prefill_chunk > 0 ? ov.prefill_chunk : 0;
