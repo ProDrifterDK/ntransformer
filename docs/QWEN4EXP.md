@@ -655,9 +655,10 @@ Q12 measured IQ2_XS P512 at 0.44x Strata (b). The profile of one P512 (gate budg
   lands in the reader's bounce buffer and is copied out. This is Strata's merge rule (`expert_source.cpp`).
 - `Q4X_PREFILL_PREDICT_MIN` (default 2): the predicted next-layer stream reads only experts that at least two of
   the chunk's rows predict. Each mispredicted read costs drive time (P512: 11.9 -> 10.7 GB read).
-- `Q4X_PREFILL_KEEP_TOKENS` (default 8): a stream batch admits the experts that the chunk's last 8 rows route
-  to, as a decode step would. Decode goes on from there. With 0, decode after a prompt ran about 3 % below
-  d0616d2's, which admitted the whole prompt.
+- `Q4X_PREFILL_KEEP_TOKENS` (default 2): a stream batch admits the experts that the chunk's last 2 rows route
+  to, as a decode step would. Decode goes on from there. With 0, decode after a prompt ran 2-4 % below
+  d0616d2's, which admitted the whole prompt. 8 recovers all of it but the P512 prompt then takes 5 % longer
+  (the kept experts push VRAM residents out). Profile: `docs/benchmarks/9070xt-2026-11-25-x5`.
 
 None of these changes the arithmetic. Every expert still runs on the GPU from a VRAM slot, so the default bits
 and the parity shas stay as recorded (acceptance in `docs/benchmarks/9070xt-2026-11-25-x5`). Determinism holds:

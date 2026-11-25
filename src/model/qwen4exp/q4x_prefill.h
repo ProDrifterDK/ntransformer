@@ -84,7 +84,7 @@
 //   Q4X_PREFILL_PREDICT_MIN  the predicted stream reads only experts that many of the chunk's rows predict
 //                        (default 2; a mispredicted read costs drive time the routed ones need). Timing only.
 //   Q4X_PREFILL_KEEP_TOKENS  stream batches admit the experts of the chunk's last N rows like a decode step
-//                        (default 8; 0 = stage every miss): decode goes on from there. Timing only.
+//                        (default 2; 0 = stage every miss): decode goes on from there. Timing only.
 //   Q4X_PREFILL_PREDICT  1 (default): the next-layer stream reads the experts layer l + 1's router predicts
 //                        on layer l's rows; 0: the >= 90 % union rule. Timing only, never bits.
 //   Q4X_PREFILL_MOE      gemv (default): grouped expert kernels on q8_1 rows where the layer's pair has them
@@ -156,7 +156,7 @@ struct PrefillOptions {
     bool   moe_gemv = true;    // Q4X_PREFILL_MOE=gemv (grouped expert kernels where the pair has them)
     bool   predict = true;     // Q4X_PREFILL_PREDICT (router-predicted next-layer stream)
     int    predict_min = 2;    // Q4X_PREFILL_PREDICT_MIN (predicted tokens an expert needs to be prefetched)
-    int    keep_tokens = 8;    // Q4X_PREFILL_KEEP_TOKENS (stream batches admit the last rows' experts)
+    int    keep_tokens = 2;    // Q4X_PREFILL_KEEP_TOKENS (stream batches admit the last rows' experts)
     bool   q8 = true;          // Q4X_PREFILL_Q8
     bool   admit = false;      // Q4X_PREFILL_ADMIT (0: stream batches, the tiers keep their experts)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
