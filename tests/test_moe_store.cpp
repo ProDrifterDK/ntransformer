@@ -563,6 +563,16 @@ void test_stream(Env& env, std::string& js) {
     run_batch(env, s, 0, {20, 31}, {}, "stream-then-admit", &src);
     check(s.in_vram(0, 20) && s.in_vram(0, 31) && !s.in_ram(0, 31) && s.stats().vram_evictions == ev,
           "normal batch admits into the free slots");
+    // keep[k] (Q4X_PREFILL_KEEP_TOKENS): that expert of a stream batch is admitted like a normal batch's.
+    {
+        const int32_t kid[2] = {50, 51};
+        const uint8_t keep[2] = {1, 0};
+        s.begin_layer(0, kid, 2, nullptr, true, keep);
+        s.wait_all();
+        for (int k = 0; k < 2; ++k) verify(env, s, k, 0, kid[k], "stream-keep");
+        s.end_layer(env.vs);
+        check(s.in_vram(0, 50) && !s.in_vram(0, 51) && !s.in_ram(0, 51), "kept expert admitted, the other staged");
+    }
     check(exclusive(s), "exclusive after the stream phase");
     js += ",\"stream\":{\"sources\":\"" + src + "\",\"stats\":" + stats_json(s.stats()) + "}";
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");

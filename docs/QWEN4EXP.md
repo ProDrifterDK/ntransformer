@@ -633,3 +633,33 @@ Determinism (det's contract) holds: with the CPU share 0, no routed row's arithm
 timing. The default IQ2_XS prefill logits change (the routed rows move from FP16 GEMMs to the q8_1 kernels). The
 parity shas (`Q4X_ACT_Q8=1`, token path) and the token-path default do not change. Measurements: see the lane
 report (wave 4, pfx). On the day of this change the GPU was blocked by a guard ABORT, so they were not taken.
+
+## Prompt reads: readers, stream batches, merged reads (wave 5, lane x5)
+
+Q12 measured IQ2_XS P512 at 0.44x Strata (b). The profile of one P512 (gate budgets) showed a drive-bound chunk:
+5.4 of 5.9 s waiting on the SSD, 15.0 GB read, 6 readers. Three causes, three changes:
+- The engine ran 6 readers. pfx's default of 16 fed only the printed plan. `plan_engine` now hands the plan's
+  readers to the engine when it has an SSD tier (`Q4X_READERS` still overrides).
+- The prompt evicted its own hits. A 512-token chunk routes about 261 of a layer's 512 experts, about 12,500
+  over the model. VRAM and RAM hold about 12,300 together. Every miss was admitted like a decode step's: it took
+  a VRAM slot, the victim went down to the arena, and that evicted an arena entry. Prefetches went into the
+  admission part too. This is an LRU scan bigger than the cache, so the later layers found almost nothing.
+  `Q4X_PREFILL_ADMIT=0` (default) makes the prefill's demand batches stream batches (`moe/expert_store.h`). A
+  stream batch computes resident experts in place, stages the rest through slots that return free at end_layer,
+  and leaves RAM hits in the arena. Its file reads and prefetches are transient. `Q4X_PREFILL_ADMIT=1` restores
+  the old rule.
+- Small requests read slowly. One 516 KiB part per request reads at about 2.3-3.2 GB/s on the PC801. Two to four
+  touching parts in one request read 2.8-3.6 GB/s (scratch O_DIRECT probe on a busy box). The store now sorts
+  the file reads of one batch or prefetch call by offset. It reads parts whose aligned spans touch (the same matrix
+  of consecutive experts) in one request of at most `Q4X_READ_MERGE_KB` (default 4096, 0 = off). The request
+  lands in the reader's bounce buffer and is copied out. This is Strata's merge rule (`expert_source.cpp`).
+- `Q4X_PREFILL_PREDICT_MIN` (default 2): the predicted next-layer stream reads only experts that at least two of
+  the chunk's rows predict. Each mispredicted read costs drive time (P512: 11.9 -> 10.7 GB read).
+- `Q4X_PREFILL_KEEP_TOKENS` (default 8): a stream batch admits the experts that the chunk's last 8 rows route
+  to, as a decode step would. Decode goes on from there. With 0, decode after a prompt ran about 3 % below
+  d0616d2's, which admitted the whole prompt.
+
+None of these changes the arithmetic. Every expert still runs on the GPU from a VRAM slot, so the default bits
+and the parity shas stay as recorded (acceptance in `docs/benchmarks/9070xt-2026-11-25-x5`). Determinism holds:
+VRAM membership is still a function of the demand sequence (I7). A stream batch's staged experts leave VRAM in
+its end_layer, in a fixed order.

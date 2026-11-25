@@ -241,8 +241,10 @@ public:
     // Demand batch for one layer; ids may repeat (repeats share a slot and a lane: the lane of
     // the first occurrence). cpu may be null (all GPU lane); cpu[k] is ignored for experts
     // already in VRAM (the lane split covers non-VRAM experts only, DESIGN-v2b 4.2).
-    // Must be followed by end_layer() before the next begin_layer(). stream: a stream batch (above).
-    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu = nullptr, bool stream = false);
+    // Must be followed by end_layer() before the next begin_layer(). stream: a stream batch (above);
+    // keep[k] != 0 (may be null) admits expert k of a stream batch as a normal batch would.
+    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu = nullptr, bool stream = false,
+                     const uint8_t* keep = nullptr);
     const ExpertRef& ref(int k) const;
     int batch_size() const;
     // GPU lane: enqueues the H2D of every expert part whose reads have landed, as each lands

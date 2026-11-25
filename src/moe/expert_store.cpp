@@ -199,6 +199,7 @@ struct Item {
     int cls = -1;
     size_t ram_slot = npos;   // RAM slot feeding the H2D (GPU lane) or holding the data (CPU lane)
     int primary = -1;         // first occurrence of a repeated id
+    bool staged = false;      // a stream batch's expert (not kept): staged, the tiers keep their experts
 };
 
 } // namespace
@@ -216,7 +217,6 @@ struct ExpertStore::Impl {
     int inflight_reads = 0;
 
     bool active = false;
-    bool streaming = false;   // the active batch is a stream batch
     bool profile_done = false;
     int active_layer = -1;
     uint64_t batch_id = 0;
@@ -872,11 +872,10 @@ struct ExpertStore::Impl {
         }
         pending.clear();
         active = false;
-        streaming = false;
         std::rethrow_exception(err);
     }
 
-    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream_batch) {
+    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream_batch, const uint8_t* keep) {
         std::unique_lock<std::mutex> lk(mu);
         if (active) throw std::logic_error("expert store: begin_layer while a batch is active");
         if (n <= 0 || !ids) throw std::invalid_argument("expert store: empty batch");
@@ -906,7 +905,6 @@ struct ExpertStore::Impl {
         if (adapt_on())
             for (int k = 0; k < n; ++k) usage[(size_t)keys[(size_t)k]] += 1.0f;   // every routed entry
         active = true;
-        streaming = stream_batch;
         active_layer = layer;
         items.assign((size_t)n, Item{});
         pending.clear();
@@ -921,6 +919,7 @@ struct ExpertStore::Impl {
                 it.cls = ci;
                 const int f = first.at(it.ref.key);
                 if (f != k) { it.primary = f; continue; }
+                it.staged = stream_batch && !(keep && keep[k]);
                 const size_t vs = c.vram_idx.find(it.ref.key);
                 if (vs == npos) continue;
                 c.vram_idx.touch(it.ref.key, batch_id);
@@ -951,7 +950,7 @@ struct ExpertStore::Impl {
                     RamSlot& r = c.ram[rs];
                     NT_STORE_INVARIANT(!r.claimed && r.state != RamState::Failed, "I2", "RAM hit on a claimed slot");
                     r.claimed = true;
-                    if (!streaming) r.transient = false;   // a normal batch keeps (or moves up) what it hits
+                    if (!it.staged) r.transient = false;   // a normal batch keeps (or moves up) what it hits
                     it.ram_slot = rs;
                     it.ref.source = ExpertSource::Ram;
                     ++st.ram_hits;
@@ -974,7 +973,7 @@ struct ExpertStore::Impl {
                     continue;
                 }
                 const size_t ns = reserve_ram(ci, it.ref.key, true, &lk);
-                c.ram[ns].transient = streaming;
+                c.ram[ns].transient = it.staged;
                 it.ram_slot = ns;
                 it.ref.source = ExpertSource::Nvme;
                 ++st.nvme_misses;
@@ -1050,7 +1049,7 @@ struct ExpertStore::Impl {
                 v.fence = fence;
                 v.fence_set = true;
                 v.fence_seq = fence_seq;
-                if (streaming && it.ref.source != ExpertSource::Vram) {   // staged: the slot returns free
+                if (it.staged && it.ref.source != ExpertSource::Vram) {   // staged: the slot returns free
                     c.vram_idx.erase(it.ref.key);
                     v.key = UINT64_MAX;
                     st.vram_digest = mix(mix(st.vram_digest, it.ref.key), UINT64_MAX - 2);
@@ -1059,12 +1058,11 @@ struct ExpertStore::Impl {
             if (it.ram_slot == npos) continue;
             RamSlot& r = c.ram[it.ram_slot];
             r.claimed = false;
-            if (streaming && !r.transient) continue;   // a stream batch's RAM hit stays in the arena
+            if (it.staged && !r.transient) continue;   // a stream batch's RAM hit stays in the arena
             if (!it.ref.cpu) move_out(it);
-            else if (streaming) free_ram(c, it.ram_slot);   // the CPU lane is done with host[] (contract)
+            else if (it.staged) free_ram(c, it.ram_slot);   // the CPU lane is done with host[] (contract)
         }
         active = false;
-        streaming = false;
         if (cfg.check_invariants) check_state(nullptr, 0, true);
     }
 
@@ -1368,8 +1366,9 @@ void ExpertStore::load_profile(const std::vector<std::pair<int, int>>& ranked, i
     impl_->load_profile(ranked, percent);
 }
 
-void ExpertStore::begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream) {
-    impl_->begin_layer(layer, ids, n, cpu, stream);
+void ExpertStore::begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream,
+                              const uint8_t* keep) {
+    impl_->begin_layer(layer, ids, n, cpu, stream, keep);
 }
 
 const ExpertRef& ExpertStore::ref(int k) const {
