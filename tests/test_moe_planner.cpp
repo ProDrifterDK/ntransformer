@@ -11,7 +11,10 @@
 //       split without a pool, gpu split with one; R0 with pool/readers/prefetch; R1 with readers or
 //       prefetch; malformed values accepted
 //   F6  split share from the wrong expert pair; the three modes give the same share; auto not flagged
-//   F7  MTP head kept where it pushes the plan to R2 (Box A2); MTP off in R1 with a head (Box B)
+//   F7  MTP off in R1 with a head (Box B); in R2 the choice against the cost model: off on Box A2
+//       IQ2_XS where forced depth 3 measured 1.19 / 1.27 / 1.00x plain (Q12), on for an SSD-bound
+//       Q8_0 plan whose window cannot pay; the predicted gain not in the reasons; the head's VRAM
+//       still reserved when MTP is off
 //   F8  a dense / tiny / malformed footprint gets a plan; a file outside src/moe, src/model/qwen4exp,
 //       tests includes moe/planner.h
 //   F9  not pure (same inputs, different plans), allocates, or takes >= 1 ms
@@ -387,7 +390,8 @@ void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
         {"A Q8_0 14 GiB", pa, true, 14.0, false, Regime::ThreeTier, 1500, 1650, 2870, 2880, 0},
         {"A IQ2_XS 10 GiB", pa, false, 10.0, false, Regime::ThreeTier, 6300, 7000, 7300, 7600, 0},
         {"A IQ2_XS 14 GiB", pa, false, 14.0, false, Regime::ThreeTier, 6300, 7000, 10200, 10600, 0},
-        {"A IQ2_XS 10 GiB + MTP head", pa, false, 10.0, true, Regime::ThreeTier, 6300, 7000, 7300, 7600, 0},
+        {"A IQ2_XS 10 GiB + MTP head", pa, false, 10.0, true, Regime::ThreeTier, 5700, 6400, 7300, 7600, kMtpDepthDefault},
+        {"A Q8_0 10 GiB + MTP head", pa, true, 10.0, true, Regime::ThreeTier, 1500, 1650, 2050, 2060, 0},
         {"B Q8_0", pb, true, -1.0, false, Regime::ThreeTier, 3200, 3400, 3900, 4000, 0},
         {"B IQ2_XS", pb, false, -1.0, false, Regime::VramRam, 11500, 13500, 11000, 13100, 0},
         {"B IQ2_XS + MTP head", pb, false, -1.0, true, Regime::VramRam, 11000, 13000, 11500, 13600, kMtpDepthDefault},
@@ -431,10 +435,22 @@ void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
     CHECK(pbi.share[platform::kPairIQ2_S] == 0.45 && pbi.pool_workers == 7, "B IQ2_XS share %.2f workers %d",
           pbi.share[1], pbi.pool_workers);
     CHECK(pai.pool_workers == 15 && pai.repeatable, "A pool %d", pai.pool_workers);
-    CHECK(has_reason(plan_moe([] { MoeFootprint f = fixture_iq2_xs(); f.mtp_head = kStrataMtpHead; return f; }(), a,
-                              [] { Overrides o; o.ram_gib = 10.0; return o; }()),
-                     "MTP off"),
-          "Box A2 MTP-off reason");
+    // F7 in R2: the cost model's gain decides and is named; off restores the plain plan's placement.
+    Overrides o10;
+    o10.ram_gib = 10.0;
+    MoeFootprint fi = fixture_iq2_xs(), f8 = fixture_q8_0();
+    fi.mtp_head = f8.mtp_head = kStrataMtpHead;
+    const Plan mi = plan_moe(fi, a, o10), m8 = plan_moe(f8, a, o10), p8 = plan_moe(fixture_q8_0(), a, o10);
+    CHECK(mi.mtp_depth == kMtpDepthDefault && mi.mtp_gain >= kMtpMinGain && has_reason(mi, "predicted decode"),
+          "Box A2 IQ2_XS R2: MTP depth %d, predicted gain %.3f", mi.mtp_depth, mi.mtp_gain);
+    CHECK(mi.mtp_gain > 1.10 && mi.mtp_gain < 1.30, "Box A2 IQ2_XS predicted gain %.3f outside the measured 1.10-1.30",
+          mi.mtp_gain);
+    CHECK(m8.mtp_depth == 0 && m8.mtp_gain > 0.0 && m8.mtp_gain < kMtpMinGain && has_reason(m8, "MTP off: predicted"),
+          "Box A2 Q8_0 R2: MTP depth %d, predicted gain %.3f", m8.mtp_depth, m8.mtp_gain);
+    CHECK(total(m8.vram_slots, 48) == total(p8.vram_slots, 48) && m8.vram_cache_bytes == p8.vram_cache_bytes,
+          "Q8_0 MTP off keeps the head's VRAM: %ld vs %ld slots", total(m8.vram_slots, 48), total(p8.vram_slots, 48));
+    std::printf("MTP predicted gain on Box A2: IQ2_XS %.3f (depth %d), Q8_0 %.3f (depth %d)\n", mi.mtp_gain,
+                mi.mtp_depth, m8.mtp_gain, m8.mtp_depth);
 }
 
 // The three split modes and the share modes on Box A2 IQ2_XS (F5, F6).

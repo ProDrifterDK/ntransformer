@@ -7,8 +7,8 @@
 //   1. VRAM: V = VRAM budget - (dense_gpu + kv_state_scratch). V < 0 -> R3 (VRAM below the dense part,
 //      experts on the CPU). V >= every routed expert -> R0 (all resident: no pool threads, no arena,
 //      no readers, no prefetch).
-//   2. MTP: only with a head (mtp_head > 0), reserved out of V and kept when the plan stays R0 or R1.
-//      In R2 the SSD wait dominates and MTP is worth 0.9-1.1x (v2b 1.5), so it is off there.
+//   2. MTP: only with a head (mtp_head > 0), reserved out of V and kept when the plan stays R0 or R1,
+//      or in R2 when the predicted decode gain reaches kMtpMinGain (cost model below kMtpDepthDefault).
 //   3. VRAM expert cache = the rest of V (or Q4X_VRAM_GB if smaller): the same slot count in every
 //      layer, then one more slot per layer in layer order while it fits.
 //   4. RAM arena (Q4X_RAM_GB, else the probe's ram_budget): every non-VRAM expert fits -> R1 (no SSD on
@@ -43,6 +43,22 @@ inline constexpr uint64_t kPleRamSpare = 8ull << 30;             // PLE table to
 // (516 / 516 / 456 KiB, random offsets, 3 interleaved reps): 6 threads 2.60 GB/s, 8 2.70, 12 3.07, 16 3.22 (pfx).
 inline constexpr int kReadersDefault = 16;
 inline constexpr int kMtpDepthDefault = 3;                       // v2b 8: depth by planner <= 3
+
+// MTP in R2 (v2 3.3 cost model). A window of T = depth + 1 tokens reads the dense weights once and the
+// union of its tokens' routed experts; it commits A tokens on average. The plan keeps the head when
+//   A * pass(plain plan, 1) / (pass(plan with the head, T) + depth * kMtpDraftS) >= kMtpMinGain,
+// A = 1 + a + ... + a^depth with a = kMtpAcceptPrior; pass() = kDecodePassFixedS + the dense bytes at
+// kGpuExpertGBs + kMtpUnion[T] * (the routed experts' bytes at kGpuExpertGBs, the expected uploads at
+// the probe's H2D rate and the expected SSD reads at its NVMe rate; misses as predict_moe_step).
+// Calibration, Box A2 IQ2_XS at Strata's budgets (Q12 gate, 6 sessions each): plain S1 44.8 ms/token
+// (work 28, SSD wait 16; the model 43 ms with the fixed cost below); forced depth 3 gave 1.19 / 1.27 /
+// 1.00x plain on S1 / S2 / P512 (the model: 1.19 at the prior). Q8_0 there: the model gives < 1 (SSD
+// wait ~85 % of the token), as Strata measured (MTP 1.92 -> 1.50 tok/s, v2b 1.3).
+inline constexpr double kMtpAcceptPrior = 0.79;   // Strata's acceptance on S1 / S2 / P512 0.805 / 0.921 / 0.656
+inline constexpr double kMtpUnion[5] = {0.0, 1.0, 1.75, 2.4, 3.05};   // Strata verify.hpp:10-11 (traces)
+inline constexpr double kMtpDraftS = 2.5e-3;      // per draft: Q12 c1-oa, 5.86 ms per chain of 2.33 drafts
+inline constexpr double kDecodePassFixedS = 10e-3;   // Box A2 IQ2_XS S1 work 28 ms vs ~18 ms of byte time
+inline constexpr double kMtpMinGain = 1.05;       // v2 3.3: on when the window is >= 5 % faster
 inline constexpr int kRamProfilePctDefault = 0;                  // SIM recommendation
 
 // Split-mode prediction (predict_moe_step). Per layer and decode token (T = 1), with m expected
@@ -120,6 +136,7 @@ struct Plan {
     bool prefetch = false;             // next-layer SSD prefetch
     bool ple_in_ram = false;
     int mtp_depth = 0;                 // 0 = off
+    double mtp_gain = 0.0;             // R2 with a head: predicted decode with MTP / plain (kMtpMinGain)
     int prefill_chunk = 0;             // Q4X_PREFILL_CHUNK: the largest chunk; 0 = kPrefillChunkMax
     int n_reasons = 0;
     char reasons[kMaxReasons][kReasonLen] = {};

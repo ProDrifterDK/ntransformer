@@ -389,11 +389,13 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
              "  \"plan_vram_cache_gb\": %.3f, \"plan_ram_arena_gib\": %.3f, \"vram_tier_slots\": %zu, "
              "\"ram_tier_slots\": %zu, \"engine_vram_gb\": %.3f, \"device_used_peak_gb\": %.3f, \"pinned_gib\": %.3f, "
              "\"ram_profile_pct\": %d, \"pool_workers\": %d, \"repeatable\": %s, \"approximate\": [%s], "
-             "\"tail_skipped\": %llu, \"hc_q8_tensors\": %zu, \"mtp_depth\": %d,\n",
+             "\"tail_skipped\": %llu, \"hc_q8_tensors\": %zu, \"mtp_depth\": %d, \"engine_own_at_tier_gb\": %.3f, "
+             "\"engine_own_peak_gb\": %.3f, \"others_at_tier_gb\": %.3f,\n",
              pl.vram_cache_bytes / 1e9, pl.ram_arena_bytes / 1073741824.0, es.vram_tier_slots, es.ram_tier_slots,
              es.engine_vram_bytes / 1e9, es.device_used_peak / 1e9, es.pinned_bytes / 1073741824.0, pl.ram_profile_pct,
              pl.pool_workers, pl.repeatable ? "true" : "false", approx.c_str(), (unsigned long long)es.tail_skipped,
-             es.hc_q8_tensors, eng.mtp_depth());
+             es.hc_q8_tensors, eng.mtp_depth(), es.engine_own_at_tier / 1e9, es.engine_own_peak / 1e9,
+             es.others_at_tier / 1e9);
     j += b;
     j += "  \"profile\": " + json_str(eo.profile) + ",\n";
     const char* env_keys[] = {"Q4X_VRAM_GB", "Q4X_RAM_GB", "Q4X_DEVICE_MAX_GB", "Q4X_DEVICE_RESERVE_GB", "Q4X_MISS_SPLIT",
