@@ -18,7 +18,10 @@
 //   Q4X_RAM_GB       pinned RAM arena in GiB (default: the probe's min(MemAvailable, cgroup) - (2 GiB + RAM/64))
 //   Q4X_VRAM_PROT    VRAM SLRU protected percent (default 75, T0.4 recommendation)
 //   Q4X_RAM_PROT     RAM SLRU protected percent (default 50, T0.4 recommendation)
-//   Q4X_DEVICE_MAX_GB      cap on total device use (all processes) after the VRAM tier (default 14)
+//   Q4X_DEVICE_MAX_GB      cap on total device use (all processes) after the VRAM tier (default 14); the
+//                    tier leaves 0.2 GB for the engine's later allocations and is rounded down to
+//                    0.25 GB steps (kVramTierStep), so the desktop's VRAM jitter does not move it.
+//                    The default mode's bits never depend on the tier (docs/QWEN4EXP.md, determinism)
 //   Q4X_DEVICE_RESERVE_GB  device memory left free (default 2.0, Strata's >= 2.0 GB-free rule)
 //   Q4X_RAM_PROFILE_PCT  profile-ranked part of the arena, 0-99 (default 0, task SIM); the rest is SLRU
 //                    admission, seeded with the next profile ranks
@@ -55,8 +58,8 @@
 //                    T and replayed as one graph; 0: launched kernel by kernel. Same bits either way
 //   Q4X_MISS_SPLIT   cpu | gpu | hybrid: where the routed experts that miss VRAM (in the RAM arena
 //                    or on the SSD) are computed, moe/miss_split.h; gpu is the Phase 2 behaviour
-//                    (no CPU pool). Unset: plan_moe() picks the mode with the shortest predicted
-//                    MoE critical path (moe/planner.h predict_moe_step)
+//                    (no CPU pool). Unset: gpu, whose bits do not follow VRAM residency; plan_moe()
+//                    names cpu or hybrid as an opt-in when it predicts them faster (moe/planner.h)
 //   Q4X_MISS_SHARE   fixed (default: from the hardware probe cache, measured once when absent) |
 //                    auto (refined online, not repeatable) | <0..1>: hybrid's PCIe share
 //   Q4X_CPU_WORKERS  CPU lane pool workers besides the caller (default physical cores - 1)

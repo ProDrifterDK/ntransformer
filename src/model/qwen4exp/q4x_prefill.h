@@ -48,12 +48,14 @@
 //                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens), so a
 //                        short prompt leaves that VRAM to the tier. Longer prompts run in several chunks.
 //   Q4X_PREFILL_RING_MB  next-layer stream budget in MB (default 1024; 0: no next-layer prefetch)
-//   Q4X_PREFILL_CPU_SHARE  0..1 (default 1): the fixed share of the non-VRAM experts routed by at most
-//                        kPrefillCpuMaxTokens of a chunk's tokens that the CPU pool computes. Repeatable
-//                        (I7); the CPU rows use the CPU lane's arithmetic (Q8_K / Q8_0 activations, the
-//                        oracle's). 0 restores the all-GPU prefill bits. Measured on the 9070 XT box
-//                        (docs/benchmarks/9070xt-2026-11-24-q8b): IQ2_XS P512 1.5x faster, Q8_0 P76 ~5 %,
-//                        and the GPU-lane uploads it avoids no longer evict the decode-hot VRAM set.
+//   Q4X_PREFILL_CPU_SHARE  0..1 (default 0, main's ruling R1 in docs/QWEN4EXP.md): the fixed share of the
+//                        non-VRAM experts routed by at most kPrefillCpuMaxTokens of a chunk's tokens that
+//                        the CPU pool computes. Opt-in and approximate in the sense of the default's
+//                        contract: the CPU rows use the CPU lane's arithmetic (Q8_K / Q8_0 activations), so
+//                        the bits follow the VRAM residency at the layer's start (I7: repeatable only at the
+//                        same residency, which the tier size and the swaps change), and on Box A2 its max KL
+//                        to the CPU oracle was worse than share 0 (fxw2). Measured faster (Box A, Q8b): IQ2_XS
+//                        P512 1.5x, Q8_0 P76 ~5 %. 0 = every expert on the GPU, bits independent of residency.
 //   Q4X_PREFILL_EXACT    0 (default) / 1: chunk-invariant bits (C-set, DESIGN-v2 I6): every GEMM runs in
 //                        column tiles of kPrefillExactTile tokens (a partial last tile through padded
 //                        scratch), so the BLAS library sees one shape per call site whatever the chunk
@@ -99,7 +101,7 @@ struct PrefillOptions {
     bool   on = true;          // Q4X_PREFILL
     int    chunk = 512;        // moe::prefill_chunk_for: the prompt, at most Q4X_PREFILL_CHUNK
     size_t ring_bytes = size_t(1024) << 20;   // Q4X_PREFILL_RING_MB
-    double cpu_share = 1.0;    // Q4X_PREFILL_CPU_SHARE (measured faster on both files, Q8b)
+    double cpu_share = 0.0;    // Q4X_PREFILL_CPU_SHARE (opt-in: its bits follow VRAM residency; R1)
     bool   exact = false;      // Q4X_PREFILL_EXACT (forces cpu_share 0)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
     static PrefillOptions from_env();

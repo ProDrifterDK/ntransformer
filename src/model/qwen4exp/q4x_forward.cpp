@@ -467,6 +467,15 @@ namespace {
 constexpr uint64_t kScratchBytes = 256ull << 20;
 // Q4X_READ_CHUNK_KB=0 (adaptive, Q10): smallest piece a demand read is split into.
 constexpr size_t kAdaptiveChunkMin = size_t(128) << 10;
+// The VRAM tier is cut from live device memory, which follows the desktop by a few MB: the plan's
+// free value and the load-time cut are rounded down to this step, so that jitter does not move the
+// tier size (speed); the default's bits do not depend on the tier at all.
+constexpr double kVramTierStep = 0.25e9;
+// Device memory the engine takes after the tier is placed (runtime code objects, BLAS and graph
+// allocations on the first requests): measured 0.08-0.14 GB on Box A2 (Q11 sessions, peak minus
+// used-at-tier); the Q4X_DEVICE_MAX_GB cut leaves this much so the cap holds.
+constexpr double kPostTierBytes = 0.2e9;
+double floor_step(double b) { return b > 0 ? std::floor(b / kVramTierStep) * kVramTierStep : 0.0; }
 
 // Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
 // row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
@@ -564,13 +573,14 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     po.nvme_file = ld.shard_path(0);
     bool cached = true;
     const platform::HwProbe hw = platform::probe_hw(po, &cached);
-    // Q4X_DEVICE_MAX_GB caps total device use: free counts at most max - used + reserve.
+    // Q4X_DEVICE_MAX_GB caps total device use: free counts at most max - used - post-tier + reserve.
+    // Either value is rounded down to kVramTierStep (the desktop's jitter does not move the plan).
     const double reserve = ov.reserve_gb >= 0.0 ? ov.reserve_gb : (double)moe::kVramReserveDefault / 1e9;
     const uint64_t used = hw.vram_total > hw.vram_free ? hw.vram_total - hw.vram_free : 0;
-    const double cap = opt->device_max_gb * 1e9 - (double)used + reserve * 1e9;
+    const double cap = opt->device_max_gb * 1e9 - (double)used - kPostTierBytes + reserve * 1e9;
     platform::HwProbe hp = hw;
     const bool capped = cap < (double)hw.vram_free;
-    if (capped) hp.vram_free = cap > 0 ? (uint64_t)cap : 0;
+    hp.vram_free = (uint64_t)floor_step(capped ? cap : (double)hw.vram_free);
     moe::Plan p = moe::plan_moe(fp, hp, ov);
     if (!p.ok) {
         *err = "plan_moe refused the footprint:";
@@ -1502,13 +1512,14 @@ struct Engine::Impl {
             }
             // The plan's slots (task Q4). The VRAM tier is capped again by the device memory left now
             // (after the dense upload and the states; sysfs-aware like the probe): free - reserve and
-            // Q4X_DEVICE_MAX_GB - used.
+            // Q4X_DEVICE_MAX_GB - used - what the engine takes after the tier (kPostTierBytes), rounded
+            // down to kVramTierStep so the desktop's few MB of jitter do not move the tier.
             platform::HwProbe now;
             now.gpu_pci = opt.hw.gpu_pci;
             platform::read_dynamic(&now);
             const double used_now = now.vram_total > now.vram_free ? (double)(now.vram_total - now.vram_free) : 0.0;
-            const double vram_cap = std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
-                                             opt.device_max_gb * 1e9 - used_now);
+            const double vram_cap = floor_step(std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
+                                                        opt.device_max_gb * 1e9 - used_now - kPostTierBytes));
             const moe::Plan& pl = opt.plan;
             // Budget in slots: the same count for every layer, then the bytes left over go one
             // slot per layer in layer order (the store sums the counts per slot class). With equal

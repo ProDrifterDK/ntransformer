@@ -499,12 +499,25 @@ hybrid / cpu splits the rejected rows' routing changes the VRAM tier, so the lan
 
 ## Batched prefill: main's rulings (provisional, pending upstream)
 
-These two rulings answer the wave-2 review of Q8b and P3. They are provisional until the upstream author
-confirms them. fxw2 re-measured both on Box A2; the numbers are in `docs/benchmarks/parity/2026-11-24-fxw2/`.
+These two rulings answer the wave-2 review of Q8b and P3. R2 is provisional until the upstream author
+confirms it. fxw2 re-measured both on Box A2; the numbers are in `docs/benchmarks/parity/2026-11-24-fxw2/`.
 
-### R1. Q8b's CPU share stays on by default (`Q4X_PREFILL_CPU_SHARE=1`)
+### R1. The CPU share is off by default (`Q4X_PREFILL_CPU_SHARE=0`); opt-in, approximate
 
-Acceptance for the batched prefill's quality:
+Main's ruling (wave 4): R1 failed its own acceptance on Box A2 (the max KL to the CPU oracle is worse with the
+share on both files, table below), so `Q4X_PREFILL_CPU_SHARE` defaults to 0. The share stays available as an
+opt-in and is documented as approximate, for two reasons:
+- quality: its max KL to the CPU oracle is above share 0's on both files (IQ2_XS 0.7957 vs 0.3688, Q8_0 1.1917
+  vs 1.1046); the means tie;
+- determinism: its CPU rows use the CPU lane's arithmetic, and which experts take that lane follows the VRAM
+  residency at the layer's start. The tier size follows the desktop's VRAM use, and the swaps change residency
+  between requests, so with the share on the prompt's bits vary across sessions and across repeated requests
+  in one process (Q11: 3 distinct outputs in 3 passes; 1 with share 0). See "Determinism of the default mode"
+  below.
+
+The cost is prompt speed on IQ2_XS: P512 254-267 tok/s with the share against 134-135 without (R2's table).
+
+The original acceptance and fxw2's measurement:
 - KL to the llama.cpp CPU oracle, mean and max, no worse than the all-GPU batched path (`Q4X_PREFILL_CPU_SHARE=0`);
 - argmax equality;
 - the worst position's rel-L2 is reported next to them.
@@ -534,10 +547,9 @@ Verdict against the acceptance as written: **not met on the max**.
 - On S1, share 1 wins against `-ub 1` and loses against `-ub 512`. Eight positions cannot separate the two
   paths.
 
-The ruling therefore needs main's confirmation with these numbers: keep share 1 for its speed (IQ2_XS P512
-254-267 tok/s against 134-135, below), or flip the default to 0. The flip is one line in
-`PrefillOptions` (`cpu_share = 0.0`). Both paths are deterministic: share 1's S1 runs repeat byte for byte,
-`58ee7653131595d4` on Q8_0 and `e9a68944915f67ad` on IQ2_XS.
+Main ruled the flip (`PrefillOptions::cpu_share = 0.0`). At one VRAM residency both paths repeat: share 1's S1
+runs repeat byte for byte, `58ee7653131595d4` on Q8_0 and `e9a68944915f67ad` on IQ2_XS, at fixed
+`Q4X_VRAM_GB=6`. Across residencies only share 0 does.
 
 ### R2. I6 (chunked equals single-shot, bitwise) holds in `Q4X_PREFILL_EXACT=1`; the default path guarantees determinism
 

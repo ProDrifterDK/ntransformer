@@ -16,10 +16,12 @@
 //      next-layer prefetch, SLRU admission over the arena's non-profile part).
 //   5. PLE table in RAM only if the arena leaves table + 8 GiB (Strata's rule); else direct reads.
 //   6. Miss split (miss_split.h, Q4X_MISS_SPLIT / Q4X_MISS_SHARE): Q4X_MISS_SPLIT, when set, is taken as
-//      given. Unset, the plan picks the mode (cpu, gpu or hybrid fixed) with the shortest predicted MoE
-//      critical path per decode token (predict_moe_step below). The share of every expert type pair
-//      present comes from the probe's H2D rate and CPU rate. R3 has no VRAM slots, so its misses run on
-//      the CPU whatever the mode. Every mode is exact and repeatable except hybrid auto.
+//      given. Unset, the plan picks gpu, whose bits do not depend on VRAM residency (the default's
+//      contract); it still predicts the MoE critical path per decode token of cpu, gpu and hybrid fixed
+//      (predict_moe_step below) and names a faster CPU-lane mode as an opt-in. The share of every expert
+//      type pair present comes from the probe's H2D rate and CPU rate. R3 has no VRAM slots, so its
+//      misses run on the CPU whatever the mode. Every mode is exact; all but hybrid auto are repeatable
+//      at a given VRAM residency (I7), and gpu (and R3's cpu) whatever the residency.
 //   7. Prefill chunk: the prompt, at most Q4X_PREFILL_CHUNK (prefill_chunk_for below).
 // Units: GB = 1e9 B (Q4X_VRAM_GB, Q4X_DEVICE_RESERVE_GB), GiB = 2^30 B (Q4X_RAM_GB), as the engine's
 // existing variables (q4x_forward.h).
