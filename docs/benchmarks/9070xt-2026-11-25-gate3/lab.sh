@@ -35,6 +35,7 @@ run() {   # run <cycle> <lane:arm>
   local lane=${la%%:*} arm=${la#*:}
   [ -f $G/STOP ] && { echo "STOP"; exit 0; }
   until [ -f $FLAG ]; do sleep 60; done
+  bash $H/memwait.sh 12 3.5   # no session under a heavy foreign GPU/RAM user (memwait.sh)
   local pre=$(snap)
   case $lane in
     x5)  O=$L/x5 LOG=$L/x5/sessions.jsonl NEW=$X5F bash $B/9070xt-2026-11-25-x5/run.sh $c $arm; rc=$? ;;

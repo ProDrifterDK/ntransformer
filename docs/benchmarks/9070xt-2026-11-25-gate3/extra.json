@@ -1,0 +1,329 @@
+{
+ "lane": "g5 (Phase 3B wave 5 gates)",
+ "date": "2026-11-25",
+ "box": "Box A2: Ryzen 9 9950X, RX 9070 XT PCIe 5.0 x16, 2x16 GB DDR5-4800, models on SK hynix PC801 (nvme2n1)",
+ "accept": {
+  "checks": [
+   "A1 par-q8 = 12429824f2e34af5 (12429824f2e34af5): pass",
+   "A1 par-iq2 = 6016aeec93501ea8 (6016aeec93501ea8): pass",
+   "A2 tok = 53cb28b3d00dbe34 (53cb28b3d00dbe34): pass",
+   "A3 q8def-v6 = 04c6fe8e573c34db (04c6fe8e573c34db): pass",
+   "A3 q8def-v4 = 04c6fe8e573c34db (04c6fe8e573c34db): pass",
+   "A4 def-v8-S1 = 6a48508206a61cdc (6a48508206a61cdc): pass",
+   "A4 def-v8-P512 = z5-def-v8-P512 (f76e267c85963417): pass",
+   "A5 q8-q8off = c04eeb2ba8cee6e2 (c04eeb2ba8cee6e2): pass",
+   "A5 iq2-q8off-S1 = 3845dad5029c7b04 (3845dad5029c7b04): pass",
+   "A5 iq2-q8off-P512 = afc085495f1b42a8 (afc085495f1b42a8): pass",
+   "A6 f16-old-S1 = 2c46696977198c04 (2c46696977198c04): pass",
+   "A6 f16-old-P512 = 589de46f78bd6ded (589de46f78bd6ded): pass",
+   "A7 def-v6-S1 = def-v8-S1 (6a48508206a61cdc): pass",
+   "A7 def-v4-S1 = def-v8-S1 (6a48508206a61cdc): pass",
+   "A8 nopred-S1 = def-v8-S1 (6a48508206a61cdc): pass",
+   "A10 admit1-S1 = def-v8-S1 (6a48508206a61cdc): pass",
+   "A7 def-v6-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A7 def-v4-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A8 nopred-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A10 admit1-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A9 exact-c512 = 8953ad935b0dfcb7 (8953ad935b0dfcb7): pass",
+   "A9 exact-c64 = 8953ad935b0dfcb7 (8953ad935b0dfcb7): pass",
+   "A10 keep0-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A10 merge0-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A10 r6-P512 = def-v8-P512 (f76e267c85963417): pass",
+   "A11 def-op-S1 = def-v8-S1 (6a48508206a61cdc): pass",
+   "A11 def-oa-S1 = def-op-S1 (6a48508206a61cdc): pass",
+   "A11 def-op-S1 planner turned MTP on: pass",
+   "A12 par-q8-mtp = par-q8 (12429824f2e34af5): pass",
+   "A12 par-iq2-mtp = par-iq2 (6016aeec93501ea8): pass",
+   "A12 par-q8-mtp drafts accepted 17 > 0: pass",
+   "A12 par-iq2-mtp drafts accepted 9 > 0: pass"
+  ],
+  "all_pass": true,
+  "mutant": [
+   "A3 eccbf067d6132b4e != 04c6fe8e573c34db: caught",
+   "parity sha unchanged (prefill-only mutation): as expected"
+  ]
+ },
+ "ctest": "test_q4x|test_moe|test_quant on HIP: 100% tests passed, 0 tests failed out of 20",
+ "quality_gate": {
+  "set": "Q5 KL set (prose, code, chat, spanish; 1989 positions)",
+  "reference": "llama.cpp CPU -ub 512 (Q5 dumps)",
+  "kl": {
+   "q8": {
+    "vulkan": {
+     "kl_test_ref": 0.011606,
+     "kl_ref_test": 0.011952,
+     "top1": 0.9628
+    },
+    "gate": {
+     "kl_test_ref": 9.9e-05,
+     "kl_ref_test": 0.000102,
+     "top1": 0.9985
+    },
+    "par": {
+     "kl_test_ref": 0.012489,
+     "kl_ref_test": 0.012784,
+     "top1": 0.9613
+    }
+   },
+   "iq2": {
+    "vulkan": {
+     "kl_test_ref": 0.00953,
+     "kl_ref_test": 0.009869,
+     "top1": 0.9598
+    },
+    "gate": {
+     "kl_test_ref": 0.009146,
+     "kl_ref_test": 0.009263,
+     "top1": 0.9618
+    }
+   }
+  },
+  "gate1_pass": {
+   "q8_0": true,
+   "iq2xs": true
+  },
+  "q8_0_parity_mode_pass": false
+ },
+ "mtp_exactness": {
+  "parity_gpu": [
+   "A12 par-q8-mtp = par-q8 (12429824f2e34af5): pass",
+   "A12 par-iq2-mtp = par-iq2 (6016aeec93501ea8): pass",
+   "A12 par-q8-mtp drafts accepted 17 > 0: pass",
+   "A12 par-iq2-mtp drafts accepted 9 > 0: pass"
+  ],
+  "default_mode_single_requests": [
+   "margin S1 plain vs op: {'rows': [135, 135], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} ",
+   "margin S1 plain vs mtp3: {'rows': [135, 135], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} ",
+   "margin S2 plain vs op: {'rows': [142, 142], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} ",
+   "margin S2 plain vs mtp3: {'rows': [142, 142], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} ",
+   "margin P512 plain vs op: {'rows': [639, 639], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} ",
+   "margin P512 plain vs mtp3: {'rows': [639, 639], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} "
+  ],
+  "default_mode_runs": [
+   "div-S1-plain rc=0 sha c4caf686dd3f8d17 VRAM 5238 slots ",
+   "div-S1-op rc=0 sha c4caf686dd3f8d17 VRAM 4583 slots drafts offered 101, accepted 88",
+   "div-S1-mtp3 rc=0 sha c4caf686dd3f8d17 VRAM 4583 slots drafts offered 101, accepted 88",
+   "div-S2-plain rc=0 sha a007febda4568973 VRAM 5234 slots ",
+   "div-S2-op rc=0 sha a007febda4568973 VRAM 4579 slots drafts offered 98, accepted 92",
+   "div-S2-mtp3 rc=0 sha a007febda4568973 VRAM 4564 slots drafts offered 98, accepted 92",
+   "div-P512-plain rc=0 sha 7ea75a763c2e5420 VRAM 5000 slots ",
+   "div-P512-op rc=0 sha 7ea75a763c2e5420 VRAM 4340 slots drafts offered 88, accepted 87",
+   "div-P512-mtp3 rc=0 sha 7ea75a763c2e5420 VRAM 4340 slots drafts offered 88, accepted 87"
+  ]
+ },
+ "determinism_hog": {
+  "g5acc-iq-off-": {
+   "ok": false,
+   "sessions": 6,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    4431,
+    4549,
+    4646,
+    4783,
+    4817,
+    4996
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "problems": [
+    "g5acc-iq-off-c1: device peak 14.499 > cap 14.34"
+   ],
+   "decode_tok_s_median": {
+    "S1": 19.395,
+    "S2": 15.105,
+    "P512": 15.411
+   }
+  },
+  "g5acc-iq-on-": {
+   "ok": true,
+   "sessions": 6,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    3774,
+    3891,
+    3992,
+    4123,
+    4156,
+    4355
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "problems": [],
+   "decode_tok_s_median": {
+    "S1": 26.032,
+    "S2": 20.68,
+    "P512": 20.38
+   }
+  },
+  "g5acc-q8-off-": {
+   "ok": true,
+   "sessions": 6,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    1010,
+    1038,
+    1039,
+    1107,
+    1116,
+    1137
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "problems": [],
+   "decode_tok_s_median": {
+    "S1": 5.299,
+    "S2": 3.474,
+    "P512": 3.595
+   }
+  },
+  "g5acc-q8-on-": {
+   "ok": true,
+   "sessions": 6,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    833,
+    860,
+    864,
+    927,
+    937,
+    960
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "problems": [],
+   "decode_tok_s_median": {
+    "S1": 3.871,
+    "S2": 3.421,
+    "P512": 2.82
+   }
+  }
+ },
+ "determinism_hog_game_era_included": {
+  "g5acc-iq-off-": {
+   "ok": false,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "tiers_distinct": [
+    142,
+    754,
+    4431,
+    4549,
+    4783,
+    4817
+   ],
+   "problems": [
+    "g5acc-iq-off-c0: device peak 14.854 > cap 14.34",
+    "g5acc-iq-off-c1: device peak 14.895 > cap 14.34"
+   ]
+  },
+  "g5acc-iq-on-": {
+   "ok": false,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "tiers_distinct": [
+    3774,
+    3891,
+    3992,
+    4123,
+    4156,
+    4355
+   ],
+   "problems": [
+    "g5acc-iq-on-c0: rc 1, json True",
+    "g5acc-iq-on-c1: rc 1, json True"
+   ]
+  },
+  "g5acc-q8-off-": {
+   "ok": false,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 2,
+    "S2": 2,
+    "P512": 2
+   },
+   "tiers_distinct": [
+    10,
+    1010,
+    1039,
+    1107,
+    1116
+   ],
+   "problems": [
+    "g5acc-q8-off-c0: device peak 14.63 > cap 14.2",
+    "g5acc-q8-off-c1: device peak 15.764 > cap 14.2"
+   ]
+  },
+  "g5acc-q8-on-": {
+   "ok": false,
+   "distinct_ids_logits_per_prompt": {
+    "S1": 2,
+    "S2": 3,
+    "P512": 3
+   },
+   "tiers_distinct": [
+    10,
+    833,
+    864,
+    927,
+    937
+   ],
+   "problems": [
+    "g5acc-q8-on-c0: device peak 15.315 > cap 14.2",
+    "g5acc-q8-on-c1: device peak 15.571 > cap 14.2"
+   ]
+  }
+ },
+ "equal_ram": "not run",
+ "lanes_ab": "not run",
+ "secondary": "not run"
+}

@@ -83,6 +83,7 @@ for arm in "$@"; do
   name=c$cyc-$arm
   [ -f $O/STOP ] && { echo "STOP"; exit 0; }
   until [ -f $FLAG ]; do sleep 60; done   # timed sessions only in the clean window (polled every 60 s)
+  bash $(dirname "$0")/memwait.sh 12 3.5   # and never under a heavy foreign GPU/RAM user (memwait.sh)
   pre=$(snap)
   copy=null; ram=null; rc=0
   case $arm in

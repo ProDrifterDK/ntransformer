@@ -24,11 +24,16 @@ if [ "$2" = run ]; then
     for m in $files; do for p in prose code chat spanish; do
       n=kl-$m-$mode-$p
       ids=$(python3 -I -c "import json,sys;print(','.join(map(str,[q for q in json.load(open(sys.argv[1]))['prompts'] if q['name']==sys.argv[2]][0]['ids'])))" $R/docs/benchmarks/parity/2026-11-24-q5/kl-set.json $p)
-      bash $(dirname "$0")/memwait.sh 13.5
+      # g5: a run whose logits and rc-0 log are already there is reused (the KL runs went ahead in their own unit
+      # while the runbook waited for the desktop's VRAM; the bits do not depend on the tier and KL has no MTP)
+      if [ -s $E/$n.logits.f32 ] && grep -q 'stage g5-'$n' rc=0' $E/$n.stage 2>/dev/null; then
+        echo "$n reused sha $(sha256sum < $E/$n.logits.f32 | cut -c1-16)"; continue
+      fi
+      bash $(dirname "$0")/memwait.sh 13.5 ${KL_VRAM_MAX:-3.5}
       STAGE_MEM=16G bash /home/prodrifterdk/.hermes/workspaces/qwen38-engine/gpu-test-mem.sh g5-$n 1500 \
         /usr/bin/ionice -c 3 /usr/bin/env Q4X_IGNORE_EOS=1 Q4X_VRAM_GB=9.95 Q4X_DEVICE_MAX_GB=14.34 Q4X_RAM_GB=9.87 \
         Q4X_PROFILE=$PROF Q4X_PROFILE_OUT=none "${x[@]}" $bin -m $(model $m) --token-ids "$ids" -n 0 -c 4096 -t 0 -v \
-        --dump-logits $E/$n.logits.f32 > /dev/null 2>&1
+        --dump-logits $E/$n.logits.f32 > $E/$n.stage 2>&1
       rc=$?
       cp /home/prodrifterdk/.hermes/workspaces/rocm-trial/stage-g5-$n.err $E/$n.err 2>/dev/null
       echo "$n rc=$rc sha $(sha256sum < $E/$n.logits.f32 | cut -c1-16)"
