@@ -1185,9 +1185,9 @@
     "n": 6
    },
    "nvme2_read_gb_per_session": {
-    "median": 1528.958,
-    "min": 1484.739,
-    "max": 1555.833,
+    "median": 1516.479,
+    "min": 1477.22,
+    "max": 1549.787,
     "n": 6
    },
    "nvme2_temp_c_max": 49.85,
@@ -1447,15 +1447,15 @@
    "pinned_gib_max": 9.936,
    "vram_tier_slots_max": 1148,
    "box_pre_vram_used_gb": {
-    "median": 1.878,
+    "median": 1.875,
     "min": 1.742,
-    "max": 13.995,
+    "max": 1.961,
     "n": 6
    },
    "nvme2_read_gb_per_session": {
-    "median": 1143.75,
+    "median": 1143.472,
     "min": 1143.276,
-    "max": 2188.596,
+    "max": 1144.457,
     "n": 6
    },
    "nvme2_temp_c_max": 49.85,
@@ -1668,9 +1668,9 @@
     "n": 6
    },
    "nvme2_read_gb_per_session": {
-    "median": 53.626,
-    "min": 52.803,
-    "max": 105.571,
+    "median": 53.45,
+    "min": 52.769,
+    "max": 54.128,
     "n": 6
    },
    "nvme2_temp_c_max": 46.85,
@@ -1691,7 +1691,7 @@
    }
   }
  },
- "lane": "q12",
+ "lane": "q12 (gate run, 07:36-12:03), scored again by q12r",
  "date": "2026-11-25",
  "box": "Box A2: Ryzen 9 9950X, RX 9070 XT PCIe 5.0 x16, 2x16 GB DDR5-4800, models on SK hynix PC801 (nvme2n1)",
  "engine": {
@@ -1711,7 +1711,10 @@
     "iq2xs": 14.34,
     "q8_0": 14.2
    },
-   "Q4X_RAM_GB": 9.87,
+   "Q4X_RAM_GB": {
+    "iq2xs": 9.87,
+    "q8_0": 9.87
+   },
    "pinned_total_gib_max": 9.939,
    "profile": "Strata expert-profile.bin",
    "io": "normal priority",
@@ -1721,7 +1724,8 @@
     "oc": 14.022,
     "oh": 14.536
    },
-   "over_14_5": "c2-ob 14.576 and c3-oh 14.536: in both the desktop grew by 0.43 GB during the session (sysfs 1.767 -> 2.195 and 1.786 -> 2.210 GB); every other session <= 14.34"
+   "over_14_5": "c2-ob 14.576 and c3-oh 14.536: in both the desktop grew by 0.43 GB during the session (sysfs 1.767 -> 2.195 and 1.786 -> 2.210 GB); every other session <= 14.34",
+   "q8_0_ram_note": "gate.sh defaults Q8RAMGB to RAMGB and gate-cycles.sh did not export 8.85 as Q11 did, so the gated Q8_0 sessions ran at 9.87 (9.94 GiB pinned, 2,024 RAM slots), while Strata (c) built 7.42-8.86 GiB copies (memory guard). The design rule (ours at Strata's cut value) is not met for Q8_0. Q11 ran Q8_0 at 8.85."
   },
   "strata": {
    "vram_reserve_mib": 3072,
@@ -1851,16 +1855,18 @@
    "iq2xs": true,
    "q8_0": false
   },
-  "note": "the Q8_0 gate-mode dumps were produced twice (both resumers), byte-identical shas"
+  "note": "the Q8_0 gate-mode dumps were produced twice (both resumers), byte-identical shas",
+  "rerun_by_q12r": "the KL logits (dumps/q12/kl/*.logits.f32) and accept's logits were deleted at 12:10:07, after q12's scoring; q12r re-ran kl.sh run gate par (12 sessions, same harness, frozen binary, 12:11-12:23): all 12 shas equal the recorded ones (kl.out); kl.sh <repo> score gives kl-*.txt byte-identical to q12's and kl-*.json differing only in the engine sha field (kept q12's). Dumps moved to hermes-cold/qwen38-dumps/q12r/kl (SHA16.txt)."
  },
  "mtp_exactness": {
-  "parity_gpu": "IQ2_XS Q4X_ACT_Q8=1 MTP depth 3: not re-run in this lane (A1 plain only); default mode: def-v6-mtp = def-v6 (S1, 1ad33de3050e6c35)",
+  "parity_gpu": "NOT measured on the merged tree: accept.sh runs the parity shas with MTP off only (Q8_0 12429824f2e34af5, IQ2_XS 6016aeec93501ea8); Q11 had IQ2_XS MTP = plain in parity mode on its tree. The gate row's parity part is open.",
   "default_single_request": "P512 alone, 128 tokens, gate budgets: plain = MTP depth 3 byte-identical over 639 positions (a34512a6420e56c4, tiers 5025 vs 4505)",
   "default_sessions": "first divergence oa vs ob: none in any measured cycle (S1, S2, P512 all -1)",
-  "planner_choice": "c135-op: MTP off (depth 0), every request bitwise c6-ob (tier 5025 vs 5199); the planner row uses ob's numbers"
+  "planner_choice": "c135-op: MTP off (depth 0), every request bitwise c6-ob (tier 5025 vs 5199); the planner row uses ob's numbers",
+  "default_sessions_last_row": "ids identical oa vs ob in all 18 measured requests; last-row logits hash equal on S1 and P512, different on S2 in every cycle (oa aebe59679e0aa076, ob 8cf79d242df40fe8; each consistent over 6 sessions). det's Q8_0 sessions: MTP on vs off ids identical, last-row hash different on S1 and S2, equal on P512. Margin not measurable (no per-position dumps in the bench JSON); no token diverges."
  },
  "secondary": {
-  "note": "non-gating; n = 2 (ours) / 3 (Strata: c102's JSONL holds two sessions, both resumers ran it) / 1 (splits)",
+  "note": "non-gating; n = 2 (ours) / 3 (Strata: c102's JSONL holds two sessions, both resumers ran it) / 1 (splits); c101-ob-cpu P512 decode 8.74 tok/s with the pool at 6.7 GB/s (35-37 on S1/S2 in the same session) is an outlier, n = 1, cause not established",
   "best_inside_16GiB": {
    "ours MTP depth 3 + Q4X_HC_Q8=1 (approximate)": {
     "S1": [
@@ -1977,6 +1983,220 @@
   "A gateway restart at ~10:31 killed run2.sh during c6-sc. c6-sc's stage unit ran to rc 0 alone on the GPU; its session record was appended by hand (pre = c6-sa's post at its start, post after the unit ended). Both main (launch-p3b/finish-q12.sh) and this lane then resumed: c6-oc and c6-oh ran twice (one at a time under the GPU lock); the summarizer keeps the last record and JSON of each name (this lane's), and that c6-oc record's pre snapshot (13.995 GB) was taken while the other c6-oc held the GPU (not desktop VRAM). KL gate-mode Q8_0 runs and post split/best ran twice as well (identical KL shas; secondary values above from the last JSONs)",
   "op not run in the gated cycles (as Q11); c135-op confirms op = ob bitwise on this tree",
   "Q8_0 gated on cycles 1-6 (Q11: 2-7)",
-  "determinism judged on 128 ids + last-row logits hash per request (Q11's rule)"
- ]
+  "determinism judged on 128 ids + last-row logits hash per request (Q11's rule)",
+  "q12r: scoring copies with re-taken box snapshots and dropped overwritten duplicates (timeline.py, scoring above); raw logs untouched",
+  "q12r: Q8_0 gated sessions at Q4X_RAM_GB 9.87 while Strata (c) had 7.42-8.86 GiB copies; IQ2_XS Strata copies cut in 5 of 12 sessions (8.77-9.45 GiB) while ours had 9.94 GiB: equal-RAM rule not met (fairness_strata_ram_copy)",
+  "q12r: c6-sc's hand-appended record had its post snapshot 21 s into the next unit (13.988 GB): re-taken at the boundary",
+  "q12r: KL sessions re-run once (dumps deleted), shas reproduce",
+  "q12r: q12 kept running after the restart and committed 99b8589 at 12:09, after this lane started; this lane re-scored and corrects it"
+ ],
+ "scoring": {
+  "by": "q12r, from the raw files only (no gate session re-run)",
+  "command": "timeline.py dumps/q12 dumps/q12/score; tools/qwen4exp_bench.py --gate dumps/q12/score/sessions.jsonl --dumps dumps/q12 --strata-runs dumps/q12/score/runs --strata-prefix q12 --op-equals-ob --extra extra.json",
+  "why": "after the 10:31 restart two harness copies ran at once (main q12-finish unit and the resumed q12 agent, run3.log), serialized by the GPU lock: names that ran twice overwrote the earlier JSON/.err (ours) or appended to one Strata JSONL, and a gate.sh that waited for the lock logged its pre snapshot inside the other copy's session",
+  "unit_windows": "journal Started rocm-stage-q12-<name> (dumps/q12/units-journal.tsv, units.tsv here): one lock, so a unit ends when the next starts",
+  "gate_fixes": [
+   {
+    "name": "c6-sc",
+    "fixes": [
+     "post <- pre snapshot of c6-oc at the unit boundary (logged post was taken 21 s into the next unit)"
+    ]
+   },
+   {
+    "name": "c6-oc",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c6-oh",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   }
+  ],
+  "other_fixes": [
+   {
+    "name": "c101-ob-hybrid",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c101-ob-cpu",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c101-oc-hybrid",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c101-oc-cpu",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c102-best-strata",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c102-best-ours",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c103-best-ours",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c103-best-strata",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c131-ob",
+    "fixes": [
+     "pre taken while another unit (no snapshot) held the GPU: box pre values invalid"
+    ]
+   },
+   {
+    "name": "c131-oc",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c132-ob",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c132-oc",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c133-ob",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c133-oc",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c134-ob",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c134-oc",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "c135-op",
+    "fixes": [
+     "pre <- post snapshot of the unit before (logged pre was taken while waiting for the lock)"
+    ]
+   },
+   {
+    "name": "q12-c102-best-strata.jsonl",
+    "fixes": [
+     "JSONL holds 2 sessions: scored the last, the first kept as .first.jsonl (its engine log was overwritten)"
+    ]
+   }
+  ],
+  "dropped_overwritten": [
+   "c6-oc (sessions.jsonl, unit start 1795613847)",
+   "c6-oh (sessions.jsonl, unit start 1795614513)",
+   "c101-ob-hybrid (sessions-post.jsonl, unit start 1795614856)",
+   "c101-ob-cpu (sessions-post.jsonl, unit start 1795614938)",
+   "c101-oc-hybrid (sessions-post.jsonl, unit start 1795615021)",
+   "c101-oc-cpu (sessions-post.jsonl, unit start 1795615447)",
+   "c102-best-strata (sessions-post.jsonl, unit start 1795615912)",
+   "c102-best-ours (sessions-post.jsonl, unit start 1795616117)"
+  ],
+  "check_against_q12": "gates section identical to q12's 99b8589 gate.json (every median, range, n, ratio, distinct count); arms differ only in box-snapshot fields: oc box_pre_vram_used_gb max 13.995 -> 1.961 GB, oc/oh/sc nvme2_read_gb_per_session max 2188.6 / 105.6 / 1555.8 -> 1144.5 / 54.1 / 1549.8"
+ },
+ "fairness_strata_ram_copy": {
+  "strata_ram_copy_gib_cycles_1_6": {
+   "sb": [
+    10.0,
+    10.0,
+    9.04,
+    9.13,
+    9.45,
+    10.0
+   ],
+   "sa": [
+    10.0,
+    10.0,
+    8.77,
+    10.0,
+    9.48,
+    10.0
+   ],
+   "sc": [
+    8.02,
+    7.42,
+    7.71,
+    8.86,
+    8.08,
+    8.69
+   ]
+  },
+  "source": "strata-data/runs/q12-c<k>-s?.engine.log \"RAM copy built (X GiB)\"; Q11: 10.00 for IQ2_XS in every session",
+  "ours_pinned_gib": {
+   "ob/oa/oh": 9.939,
+   "oc": 9.936
+  },
+  "sensitivity_strata_full_copy_only": {
+   "decode_iq2xs_nomtp (sb cycles 1, 2, 6)": {
+    "S1": "22.33 / 23.79 = 0.939 (MISS)",
+    "S2": "16.64 / 13.87 = 1.200",
+    "P512": "19.14 / 17.38 = 1.101"
+   },
+   "decode_iq2xs_mtp_depth3 (sa cycles 1, 2, 4, 6)": {
+    "S1": "1.077",
+    "S2": "1.766",
+    "P512": "1.177"
+   },
+   "decode_iq2xs_mtp_planner (sa cycles 1, 2, 4, 6)": {
+    "S1": "0.903 (MISS)",
+    "S2": "1.385",
+    "P512": "1.180"
+   },
+   "prefill_iq2xs_p512": {
+    "vs_b": "86.95 / 204.0 = 0.426",
+    "vs_a": "0.391"
+   },
+   "decode_q8_0": "no Strata (c) session had a full copy; not computable"
+  },
+  "note": "reported, not used for the verdicts: the gate rows use all 6 sessions as the harness defines them. The no-MTP S1 pass (1.030) rests on Strata sessions with cut copies; with full-copy sessions only it is 0.939."
+ },
+ "cycle6_tail": {
+  "timeline": "c6-sb 10:24:56, c6-ob 10:26:09, c6-oa 10:27:13, c6-sa 10:28:12-10:29:35; restart ~10:31; c6-sc 10:29:35-10:37:27 (its unit survived); c6-oc scored = 10:42:56-10:48:32 (run3; main's 10:37:27-10:42:56 copy was overwritten); c6-oh scored = 10:49:18-10:50:04 (run3; main's 10:48:33-10:49:18 copy overwritten)",
+  "check": "c6-oc vs cycles 1-5: decode P1 4.72 [4.56-4.73], S1 3.95 [3.84-3.96], S2 3.50 [3.42-3.48], P512 3.82 [3.72-3.82]; work ms on P1 / S1 / S2 62.1 / 62.9 / 57.2, 0.8-1.8 % below the cycle 1-5 minimum; same tier (1148), same ids and logits. c6-oh: S1 30.45 [28.51-30.58], S2 42.25 [42.00-42.74], P512 34.87 [22.85-35.01], S1 work 24.67 (0.1 % below the minimum), tier 5718 (= c5), same bits. c6-sc (across the restart): the fastest Strata (c) S1 2.77 and P512 2.81 decode of the six",
+  "verdict": "flagged, kept: at most 0.6 % outside the cycle 1-5 range, no different regime. Without the c6 Q8_0 pair (c6-sc, c6-oc) and c6-oh: Q8_0 decode 1.569 / 1.559 / 1.399 / 1.577, P1 prefill 0.902, oh medians move <= 0.16 tok/s; no verdict changes"
+ },
+ "cycle1_desktop_gpu_resets": "kernel: amdgpu ring comp_1.x timeout + ring reset for the desktop llama-server at 08:49:50 (during c1-ob), 08:50:16 (c1-sb), 08:51:43 (c1-sa) (\"device wedged, but no recovery needed\"); the guard did not abort. c1-ob is bitwise and speed-wise like the other ob sessions; c1-oa S1 20.33 is the low outlier of oa (others 26.46-28.13); c1-sb / c1-sa are inside Strata's wide spread. Flagged, kept."
 }
