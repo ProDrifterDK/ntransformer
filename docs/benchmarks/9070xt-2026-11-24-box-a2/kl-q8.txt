@@ -1,0 +1,16 @@
+        vulkan    prose: KL(test||ref) 0.009498  KL(ref||test) 0.009627  top1 0.9609  (512 pos)
+          gate    prose: KL(test||ref) 0.020745  KL(ref||test) 0.022149  top1 0.9570  (512 pos)
+           par    prose: KL(test||ref) 0.012476  KL(ref||test) 0.012883  top1 0.9629  (512 pos)
+        vulkan     code: KL(test||ref) 0.023624  KL(ref||test) 0.024599  top1 0.9336  (512 pos)
+          gate     code: KL(test||ref) 0.038781  KL(ref||test) 0.040903  top1 0.9199  (512 pos)
+           par     code: KL(test||ref) 0.022278  KL(ref||test) 0.023078  top1 0.9297  (512 pos)
+        vulkan     chat: KL(test||ref) 0.009216  KL(ref||test) 0.009509  top1 0.9718  (496 pos)
+          gate     chat: KL(test||ref) 0.020369  KL(ref||test) 0.020607  top1 0.9536  (496 pos)
+           par     chat: KL(test||ref) 0.010725  KL(ref||test) 0.010968  top1 0.9657  (496 pos)
+        vulkan  spanish: KL(test||ref) 0.003316  KL(ref||test) 0.003268  top1 0.9872  (469 pos)
+          gate  spanish: KL(test||ref) 0.006403  KL(ref||test) 0.006615  top1 0.9787  (469 pos)
+           par  spanish: KL(test||ref) 0.003681  KL(ref||test) 0.003359  top1 0.9893  (469 pos)
+        vulkan set: KL(test||ref) 0.011606  KL(ref||test) 0.011952  top1 0.9628  max 0.643418 / 1.162822  (1989 pos)
+          gate set: KL(test||ref) 0.021912  KL(ref||test) 0.022929  top1 0.9517  max 1.191706 / 2.410603  (1989 pos)  -> FAIL vs vulkan
+           par set: KL(test||ref) 0.012489  KL(ref||test) 0.012784  top1 0.9613  max 0.863899 / 1.888157  (1989 pos)  -> FAIL vs vulkan
+all pass: False

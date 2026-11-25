@@ -236,7 +236,8 @@ def ours_session(name, dumps):
     p = f'{dumps}/{name}.json'
     if not os.path.exists(p):
         return None
-    j = json.load(open(p))
+    # gen_text can end inside a UTF-8 sequence (the engine writes the decoded bytes as they are)
+    j = json.loads(open(p, errors='replace').read())
     out = {'_summary': {k: j.get(k) for k in ('split', 'regime', 'vram_tier_slots', 'ram_tier_slots', 'engine_vram_gb',
                                               'device_used_peak_gb', 'pinned_gib', 'pool_workers', 'approximate',
                                               'mtp_depth', 'repeatable')}}
@@ -270,8 +271,12 @@ def gate(a):
     probe = dict(kv.split('=') for kv in a.probe_gbps.split(','))
     file_of = lambda arm: 'q8' if arm in ('sc', 'oc', 'od') or arm.startswith('oc-') else 'iq2'
     data = {}   # arm -> cycle -> session dict
+    excl = set(a.exclude.split(',')) if a.exclude else set()
     for s in sess:
         arm = s['arm']
+        if s['name'] in excl:
+            data.setdefault('_excluded', []).append(s['name'])
+            continue
         d = strata_session(s['name'], a.strata_runs) if arm.startswith('s') else ours_session(s['name'], a.dumps)
         if d is None or s['rc'] != 0:
             data.setdefault('_failed', []).append(s['name'])
@@ -383,7 +388,8 @@ def gate(a):
                  if 'oa' in data and 'ob' in data and c in data['oa'] and c in data['ob'] and p in data['oa'][c]]
     g['mtp_default_first_divergence'] = {'note': '-1 = identical 128 ids; per measured cycle, oa vs ob', 'rows': md}
     out = {'format': 'qwen4exp-gate-v1', 'measured_cycles': measured, 'flagged_cycles': flags,
-           'failed_sessions': data.get('_failed', []), 'gates': g, 'arms': arms}
+           'failed_sessions': data.get('_failed', []), 'excluded_sessions': data.get('_excluded', []), 'gates': g,
+           'arms': arms}
     if a.extra:
         out.update(json.load(open(a.extra)))
     with open(a.out, 'w') as f:
@@ -405,6 +411,7 @@ def main():
     ap.add_argument('--op-equals-ob', action='store_true',
                     help="the planner's MTP choice is off and its session was bitwise the plain one")
     ap.add_argument('--extra', help='JSON object merged into the gate output (exactness, KL, notes)')
+    ap.add_argument('--exclude', help='session names left out of the gate, comma-separated (reported)')
     ap.add_argument('--prompt-len', type=int, default=76)
     ap.add_argument('--skip', type=int, default=32, help='decode steps excluded from the steady tail')
     ap.add_argument('--meta', help='JSON object merged into the output under "meta"')
