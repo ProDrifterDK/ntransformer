@@ -1,0 +1,88 @@
+PASS Q4X_ACT_Q8 value parsing
+INFO host std::fma fused=0, ref::fma_exact fused=1
+PASS reference fma_exact is fused
+PASS Q1 quantize X86 crafted halves bitwise
+PASS Q1 X86 rounds half to even: q[0..5]=2,-2,4,0
+PASS Q1 quantize Ref crafted halves bitwise
+PASS Q1 Ref rounds half away from zero
+PASS Q1 quantize X86 random bitwise
+PASS Q1 quantize Ref random bitwise
+PASS Q1 found a block where 127/amax and 1/d disagree
+PASS Q1 X86 quantizer uses id = 127/amax: 104 vs 104
+PASS Q2-Q4 K2 Generic gate/up 640x2560 vs CPU vec_dot_q8_0_q8_0 port: rows=640 bitwise_mismatch=0 max_rel=0
+PASS Q2-Q4 K2 Avx2 gate/up 640x2560 vs CPU vec_dot_q8_0_q8_0 port: rows=640 bitwise_mismatch=0 max_rel=0
+PASS Q4 Generic and Avx2 orders differ on this data: 553 of 640 rows
+PASS Q2-Q4 K2 Generic down 2560x640 vs CPU vec_dot_q8_0_q8_0 port: rows=2560 bitwise_mismatch=0 max_rel=0
+PASS Q2-Q4 K2 Avx2 down 2560x640 vs CPU vec_dot_q8_0_q8_0 port: rows=2560 bitwise_mismatch=0 max_rel=0
+PASS Q4 Generic and Avx2 orders differ on this data: 2010 of 2560 rows
+PASS Q2-Q4 K2 Generic 1001x2560 (rows % 8 != 0) vs CPU vec_dot_q8_0_q8_0 port: rows=1001 bitwise_mismatch=0 max_rel=0
+PASS Q2-Q4 K2 Avx2 1001x2560 (rows % 8 != 0) vs CPU vec_dot_q8_0_q8_0 port: rows=1001 bitwise_mismatch=0 max_rel=0
+PASS Q4 Generic and Avx2 orders differ on this data: 880 of 1001 rows
+PASS G1 K3 F32 router GEMV [2560,512] vs CPU double (err / sum|terms|): 0.000000
+PASS R2 router softmax top-10 renorm on GEMV logits: ids 490 335 84 374 458 160 441 377 87 221 | w_rel=0 p_rel=1.36e-07
+PASS R3 ties broken by lower index: ids 7 64 300 500 1 2 8 9 77 78 | w_rel=0 p_rel=0
+PASS R3 all 512 tied -> ids 0..9, w = 0.1: ids 0 1 2 3 4 5 6 7 8 9 | w_rel=0 p_rel=0
+PASS R1 large logits (1000 +- 4): ids 171 401 110 487 200 439 261 195 90 58 | w_rel=6.09e-08 p_rel=1.27e-07
+PASS R5 clamp: top-10 sum 5.5e-5 is clamped to 6.103515625e-5: ids 333 296 259 222 185 148 111 74 37 0 | w_rel=0 p_rel=0
+PASS R5 clamp value: w0 = p0 / 6.1e-5: 0.163840 vs 0.163840
+PASS R4/R5 unclamped small sum renormalizes by the top-10 sum: ids 369 328 287 246 205 164 123 82 41 0 | w_rel=0 p_rel=0
+PASS R6 expert_weights_scale = 0.000000: ids 490 335 84 374 458 160 441 377 87 221 | w_rel=0 p_rel=1.36e-07
+PASS R6 expert_weights_scale = 1.000000: ids 490 335 84 374 458 160 441 377 87 221 | w_rel=0 p_rel=1.36e-07
+PASS R6 expert_weights_scale = 2.500000: ids 490 335 84 374 458 160 441 377 87 221 | w_rel=0 p_rel=1.36e-07
+PASS R7 n_expert 300, n_used 16: ids 84 160 87 221 154 295 81 159 83 207 124 186 54 199 198 296 | w_rel=7.88e-08 p_rel=1.1e-07
+PASS R8 NaN entries never picked: ids 1 51 101 151 201 251 301 351 401 451
+FAIL R9 4 finite (+0/-0 tie by index), 2 -inf, the rest NaN: ids 40 7 9 300 2 12 512 513 514 515
+FAIL R10 n_expert 40, 3 non-NaN: nothing past n picked: ids 39 0 33 40 41 42 43 44 45 46
+PASS M1/M5 mailbox words carry this launch's ids, n_expert 512, n_used 10, launch 1:  45 410 274 509 319 128 183 112 234 109
+PASS M2 words carry exactly this launch's tag, n_expert 512, n_used 10, launch 1
+PASS M3 no word past n_used written, n_expert 512, n_used 10, launch 1
+PASS M4 ids and weights bitwise equal without the mailbox, n_expert 512, n_used 10, launch 1
+PASS M1/M5 mailbox words carry this launch's ids, n_expert 512, n_used 10, launch 2:  473 488 157 156 493 68 6 154 167 339
+PASS M2 words carry exactly this launch's tag, n_expert 512, n_used 10, launch 2
+PASS M3 no word past n_used written, n_expert 512, n_used 10, launch 2
+PASS M4 ids and weights bitwise equal without the mailbox, n_expert 512, n_used 10, launch 2
+PASS M1/M5 mailbox words carry this launch's ids, n_expert 300, n_used 16:  208 89 223 230 136 128 195 141 6 293 116 212 47 245 146 37
+PASS M2 words carry exactly this launch's tag, n_expert 300, n_used 16
+PASS M3 no word past n_used written, n_expert 300, n_used 16
+PASS M4 ids and weights bitwise equal without the mailbox, n_expert 300, n_used 16
+FAIL M1/M5 mailbox words carry this launch's ids, n_expert 512, n_used 10, all NaN:  512 513 514 515 516 517 518 519 520 521
+PASS M2 words carry exactly this launch's tag, n_expert 512, n_used 10, all NaN
+PASS M3 no word past n_used written, n_expert 512, n_used 10, all NaN
+PASS M4 ids and weights bitwise equal without the mailbox, n_expert 512, n_used 10, all NaN
+PASS M2 counter advanced once per mailbox launch: 4 vs 4
+INFO router top-k per launch (back to back, 200): 23.90 us plain, 24.59 us with the mailbox
+PASS G2-G5 batched gate/up GEMV (f32 act) vs CPU n=10: 0.000000
+PASS G7 SiLU-GLU silu(g)*u, no clamp n=10: 0.000000
+PASS G2-G5 batched down GEMV (f32 act) vs CPU n=10: 0.000000
+PASS S1/S2 weighted sum in slot order, bitwise n=10: 0
+PASS S1 reversed slot order gives different bits (check is sensitive) n=10: 1654 of 2560
+PASS S1 permuted per-slot completion order gives bitwise-identical moe_out n=10
+PASS Q4X_ACT_Q8 gate/up Generic n=10 vs CPU port: rows=12800 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 down Generic n=10 vs CPU port: rows=25600 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 gate/up Avx2 n=10 vs CPU port: rows=12800 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 down Avx2 n=10 vs CPU port: rows=25600 bitwise_mismatch=0 max_rel=0
+PASS G6 slot range [n/2, n) computes only those slots, same bits n=10
+PASS G2-G5 batched gate/up GEMV (f32 act) vs CPU n=16: 0.000000
+PASS G7 SiLU-GLU silu(g)*u, no clamp n=16: 0.000000
+PASS G2-G5 batched down GEMV (f32 act) vs CPU n=16: 0.000000
+PASS S1/S2 weighted sum in slot order, bitwise n=16: 0
+PASS S1 reversed slot order gives different bits (check is sensitive) n=16: 1857 of 2560
+PASS S1 permuted per-slot completion order gives bitwise-identical moe_out n=16
+PASS Q4X_ACT_Q8 gate/up Generic n=16 vs CPU port: rows=20480 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 down Generic n=16 vs CPU port: rows=40960 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 gate/up Avx2 n=16 vs CPU port: rows=20480 bitwise_mismatch=0 max_rel=0
+PASS Q4X_ACT_Q8 down Avx2 n=16 vs CPU port: rows=40960 bitwise_mismatch=0 max_rel=0
+PASS G6 slot range [n/2, n) computes only those slots, same bits n=16
+PASS H1 shared gate logit K3 rows = 1: -1.768878 vs -1.768878
+PASS H1 shared out = moe + sh * sigmoid(gate): 0.000000
+PASS H1 shared gate in place (out aliases moe), logit -3: 0.000000
+PASS K26 LM head f32 act [2560, 248320] vs CPU double: 0.000000
+PASS A1 argmax of the head logits: 246589 vs 246589
+PASS K26 Q4X_ACT_Q8 LM head Avx2 vs CPU port: rows=248320 bitwise_mismatch=0 max_rel=0
+PASS A1 tie goes to the lower index
+PASS A1 NaN never wins
+PASS A1 max in the partial last chunk
+PASS A1 all NaN -> -1
+PASS A1 all -inf -> 0
+RESULT {"checks": 84, "failed": 3, "k3_router_err": 1.99e-08, "router_w_rel": 7.88e-08, "router_p_rel": 1.36e-07, "f32_gate_up_err": 1.79e-08, "f32_down_err": 6.98e-08, "silu_rel": 2.4e-07, "shared_rel": 0, "head_f32_err": 1.83e-08, "k2_max_rel": 0, "k2_bitwise_mismatch": 0, "k2_values": 456402, "quant_x86_vs_ref_diffs": 0, "us_router_gemv_topk": 41.0, "us_experts_n10_f32": 101.9, "us_experts_n10_q8_avx2": 106.8, "us_experts_n10_q8_generic": 116.3, "us_head_f32_argmax": 2243.9, "us_head_q8_avx2_argmax": 1345.3}
+FAIL: 81/84 checks passed

@@ -1,0 +1,46 @@
+Internal ctest changing into directory: /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w5-y/build-hip
+Test project /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w5-y/build-hip
+      Start 63: test_q4x_gdn
+ 1/20 Test #63: test_q4x_gdn .....................   Passed    0.45 sec
+      Start 64: test_q4x_hc_ple
+ 2/20 Test #64: test_q4x_hc_ple ..................   Passed    0.36 sec
+      Start 65: test_q4x_attn
+ 3/20 Test #65: test_q4x_attn ....................   Passed    1.26 sec
+      Start 66: test_q4x_qsa
+ 4/20 Test #66: test_q4x_qsa .....................   Passed    0.43 sec
+      Start 67: test_q4x_moe
+ 5/20 Test #67: test_q4x_moe .....................   Passed    2.92 sec
+      Start 68: test_q4x_verify
+ 6/20 Test #68: test_q4x_verify ..................   Passed    1.21 sec
+      Start 69: test_q4x_streamer
+ 7/20 Test #69: test_q4x_streamer ................   Passed   14.42 sec
+      Start 70: test_q4x_ple_store
+ 8/20 Test #70: test_q4x_ple_store ...............   Passed    0.22 sec
+      Start 71: test_q4x_lanes
+ 9/20 Test #71: test_q4x_lanes ...................   Passed   10.10 sec
+      Start 73: test_quant_cpu
+10/20 Test #73: test_quant_cpu ...................   Passed    3.77 sec
+      Start 74: test_quant_cpu_avx512
+11/20 Test #74: test_quant_cpu_avx512 ............   Passed    0.07 sec
+      Start 75: test_quant_gpu_a
+12/20 Test #75: test_quant_gpu_a .................   Passed    0.97 sec
+      Start 76: test_quant_gpu_b
+13/20 Test #76: test_quant_gpu_b .................   Passed    1.23 sec
+      Start 77: test_moe_kernels
+14/20 Test #77: test_moe_kernels .................   Passed    0.33 sec
+      Start 79: test_moe_split
+15/20 Test #79: test_moe_split ...................   Passed    0.07 sec
+      Start 80: test_moe_store
+16/20 Test #80: test_moe_store ...................   Passed    6.46 sec
+      Start 81: test_moe_profile
+17/20 Test #81: test_moe_profile .................   Passed    2.24 sec
+      Start 82: test_moe_planner
+18/20 Test #82: test_moe_planner .................   Passed    0.10 sec
+      Start 84: test_q4x_dense
+19/20 Test #84: test_q4x_dense ...................   Passed    1.05 sec
+      Start 85: test_q4x_prefill_q8
+20/20 Test #85: test_q4x_prefill_q8 ..............   Passed    0.21 sec
+
+100% tests passed, 0 tests failed out of 20
+
+Total Test time (real) =  47.89 sec

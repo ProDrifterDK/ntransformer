@@ -1,0 +1,26 @@
+GGUF v3: 0 tensors, 67 metadata entries
+Loaded 6 split shards, 1224 tensors total
+GGUF v3: 1223 tensors, 73 metadata entries
+Loaded 2 split shards, 1224 tensors total
+reach: 163 files under src/ scanned; planner reached only from src/moe and src/model/qwen4exp
+A Q8_0 10 GiB                R2 VRAM + RAM + SSD                          VRAM  1558  RAM  2056  SSD 20962  MTP 0  shares q8_0_q8_0 0.20
+A Q8_0 14 GiB                R2 VRAM + RAM + SSD                          VRAM  1558  RAM  2878  SSD 20140  MTP 0  shares q8_0_q8_0 0.20
+A IQ2_XS 10 GiB              R2 VRAM + RAM + SSD                          VRAM  6593  RAM  7442  SSD 10541  MTP 0  shares iq2_s_q2_0 0.25 iq2_xxs_q2_0 0.20 iq1_m_q2_0 0.25
+A IQ2_XS 14 GiB              R2 VRAM + RAM + SSD                          VRAM  6593  RAM 10420  SSD  7563  MTP 0  shares iq2_s_q2_0 0.25 iq2_xxs_q2_0 0.20 iq1_m_q2_0 0.25
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w5-y/tests/test_moe_planner.cpp:409: nv >= r.vram_lo && nv <= r.vram_hi: A IQ2_XS 10 GiB + MTP head: VRAM experts 6593 not in [5700, 6400]
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w5-y/tests/test_moe_planner.cpp:411: p.mtp_depth == r.mtp: A IQ2_XS 10 GiB + MTP head: MTP depth 0, want 3
+A IQ2_XS 10 GiB + MTP head   R2 VRAM + RAM + SSD                          VRAM  6593  RAM  7442  SSD 10541  MTP 0  shares iq2_s_q2_0 0.25 iq2_xxs_q2_0 0.20 iq1_m_q2_0 0.25
+A Q8_0 10 GiB + MTP head     R2 VRAM + RAM + SSD                          VRAM  1558  RAM  2056  SSD 20962  MTP 0  shares q8_0_q8_0 0.20
+B Q8_0                       R2 VRAM + RAM + SSD                          VRAM  3304  RAM  3934  SSD 17338  MTP 0  shares q8_0_q8_0 0.15
+B IQ2_XS                     R1 VRAM + RAM, no SSD on the decode path     VRAM 12912  RAM 11664  SSD     0  MTP 0  shares iq2_s_q2_0 0.45 iq2_xxs_q2_0 0.45 iq1_m_q2_0 0.45
+B IQ2_XS + MTP head          R1 VRAM + RAM, no SSD on the decode path     VRAM 12295  RAM 12281  SSD     0  MTP 3  shares iq2_s_q2_0 0.45 iq2_xxs_q2_0 0.45 iq1_m_q2_0 0.45
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w5-y/tests/test_moe_planner.cpp:445: mi.mtp_depth == kMtpDepthDefault && mi.mtp_gain >= kMtpMinGain && has_reason(mi, "predicted decode"): Box A2 IQ2_XS R2: MTP depth 0, predicted gain 1.245
+MTP predicted gain on Box A2: IQ2_XS 1.245 (depth 0), Q8_0 0.994 (depth 0)
+split choice A Q8_0 10 GiB    gpu   6.78  hybrid  12.52  cpu  15.23 ms/token -> gpu (measured faster: gpu)
+split choice A IQ2_XS 10 GiB  gpu   1.87  hybrid   3.54  cpu   4.12 ms/token -> gpu (measured faster: gpu)
+split choice B Q8_0           gpu   6.78  hybrid  16.45  cpu  19.05 ms/token -> gpu (no measurement on this box)
+split choice B IQ2_XS         gpu   6.59  hybrid   3.95  cpu   5.66 ms/token -> gpu (no measurement on this box)
+plan_moe: 0 allocations; median 5.6 us, p99 8.5 us, max 27.2 us (IQ2_XS + MTP head, 2 passes)
+footprint from the GGUF equals the fixture: Q8_0
+footprint from the GGUF equals the fixture: IQ2_XS
+test_moe_planner: 3 FAIL
