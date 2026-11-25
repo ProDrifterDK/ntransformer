@@ -163,23 +163,38 @@ __global__ void __launch_bounds__(kThreads) k_down_q8_1(const ExpertGroup* __res
         __shared__ __align__(4) unsigned char sq_raw[NC * kDownQhMaxBlocks * sizeof(BlockQ8_1)];
         BlockQ8_1 (*sq)[kDownQhMaxBlocks] = reinterpret_cast<BlockQ8_1 (*)[kDownQhMaxBlocks]>(sq_raw);
         const int ff = nby * 32;
-        // warp w quantizes blocks w, w + kWarps, ... of every valid column (k_quantize_q8_1's body)
-        for (int i = threadIdx.x >> 5; i < NC * nby; i += kWarps) {
-            const int j = i / nby, b = i % nby;
-            if (slot[j] < 0) continue;   // warp-uniform
-            const float xi = hf[(size_t)slot[j] * ff + b * 32 + lane];
-            float amax = fabsf(xi);
+        // warp w quantizes blocks w, w + kWarps, ... of every valid column (k_quantize_q8_1's body). The
+        // loads of kQhBatch rounds go out together: one load-then-wait per round left the warp waiting
+        // out the L2 latency once per block.
+        constexpr int kQhBatch = 4;
+        for (int i0 = threadIdx.x >> 5; i0 < NC * nby; i0 += kWarps * kQhBatch) {
+            float xs[kQhBatch];
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-            const float d = amax / 127.0f;
-            const int q = amax == 0.0f ? 0 : (int)roundf(xi / d);
-            int sum = q;
+            for (int u = 0; u < kQhBatch; ++u) {
+                const int i = i0 + u * kWarps;
+                const int j = i / nby, b = i % nby;
+                xs[u] = (i < NC * nby && slot[j] >= 0) ? hf[(size_t)slot[j] * ff + b * 32 + lane] : 0.0f;
+            }
 #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-            sq[j][b].qs[lane] = (int8_t)q;
-            if (lane == 0) {
-                sq[j][b].d = __float2half_rn(d);
-                sq[j][b].s = __float2half_rn(quant::mul_rn(d, (float)sum));
+            for (int u = 0; u < kQhBatch; ++u) {
+                const int i = i0 + u * kWarps;
+                if (i >= NC * nby) break;    // warp-uniform
+                const int j = i / nby, b = i % nby;
+                if (slot[j] < 0) continue;   // warp-uniform
+                const float xi = xs[u];
+                float amax = fabsf(xi);
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+                const float d = amax / 127.0f;
+                const int q = amax == 0.0f ? 0 : (int)roundf(xi / d);
+                int sum = q;
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+                sq[j][b].qs[lane] = (int8_t)q;
+                if (lane == 0) {
+                    sq[j][b].d = __float2half_rn(d);
+                    sq[j][b].s = __float2half_rn(quant::mul_rn(d, (float)sum));
+                }
             }
         }
         __syncthreads();   // before any warp leaves: every warp reads every column's blocks

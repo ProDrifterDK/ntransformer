@@ -10,6 +10,13 @@
 //   R5 the 6.103515625e-5 clamp missing, applied as max(sum, 0) or as min
 //   R6 expert_weights_scale applied when it is 0 or 1, or not applied otherwise
 //   R7 n_expert not a multiple of the CTA size (partial last chunk)
+//   Router host mailbox (decode readback, wp3: one wave-wide store instead of n_used serial ones)
+//   M1 word k holds another pick's id, or a word is not written (lane/slot mapping)
+//   M2 a word carries the wrong tag: the counter advanced twice or not at all per launch, so the host
+//      takes a stale word or never takes the fresh one
+//   M3 a lane >= n_used writes past host[n_used - 1]
+//   M4 the mailbox path changes ids or weights (bitwise against the launch without a mailbox)
+//   M5 the only-NaN pick (-1) is not encoded as id field 0
 //   GEMV (K2, K3, K4, K5)
 //   G1 F32 router GEMV row/column transposed (ffn_gate_inp is [2560, 512]:
 //      512 rows of 2560 floats)
@@ -540,6 +547,86 @@ void test_router() {
     router_case("R7 n_expert 300, n_used 16", l7, p7);
 }
 
+// Host-mapped coherent words, as the engine's halloc_mapped makes them.
+int32_t* mapped_words(int n, int32_t** dev) {
+    void* p = nullptr;
+    void* d = nullptr;
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+    cu(hipHostMalloc(&p, n * sizeof(int32_t), hipHostMallocMapped | hipHostMallocCoherent), "hipHostMalloc");
+    cu(hipHostGetDevicePointer(&d, p, 0), "hipHostGetDevicePointer");
+#else
+    cu(cudaHostAlloc(&p, n * sizeof(int32_t), cudaHostAllocMapped), "cudaHostAlloc");
+    cu(cudaHostGetDevicePointer(&d, p, 0), "cudaHostGetDevicePointer");
+#endif
+    *dev = static_cast<int32_t*>(d);
+    return static_cast<int32_t*>(p);
+}
+
+void test_router_mailbox() {
+    constexpr int32_t kCanary = 0x7eadbeef;
+    Rng r(11);
+    int32_t* hdev = nullptr;
+    int32_t* host = mapped_words(kMaxExpertUsed + 1, &hdev);
+    Dev<int32_t> counter(1);
+    cu(cudaMemset(counter.p, 0, sizeof(int32_t)), "counter");
+    RouterMailbox mail;
+    mail.counter = counter.p;
+    mail.host = hdev;
+    uint64_t seq = 0;
+    struct Case { const char* name; int n_expert, n_used; bool nan; };
+    const Case cases[] = {{"n_expert 512, n_used 10, launch 1", 512, 10, false},
+                          {"n_expert 512, n_used 10, launch 2", 512, 10, false},
+                          {"n_expert 300, n_used 16", 300, 16, false},
+                          {"n_expert 512, n_used 10, all NaN", 512, 10, true}};
+    for (const Case& c : cases) {
+        RouterParams p; p.n_expert = c.n_expert; p.n_used = c.n_used;
+        std::vector<float> in(c.n_expert);
+        for (auto& v : in) v = c.nan ? NAN : r.gauss() * 3.0f;
+        for (int k = 0; k <= kMaxExpertUsed; ++k) host[k] = kCanary;
+        Dev<float> din(in.size()); din.up(in);
+        Dev<int32_t> i0(c.n_used), i1(c.n_used); Dev<float> w0(c.n_used), w1(c.n_used);
+        launch_router_topk(din.p, p, i0.p, w0.p, nullptr, nullptr);
+        launch_router_topk(din.p, p, i1.p, w1.p, nullptr, nullptr, &mail);
+        cu(cudaDeviceSynchronize(), "router mailbox");
+        ++seq;
+        const auto ids0 = i0.down(c.n_used), ids1 = i1.down(c.n_used);
+        const auto ws0 = w0.down(c.n_used), ws1 = w1.down(c.n_used);
+        bool words = true, stale = true, past = true;
+        std::string detail;
+        for (int k = 0; k < c.n_used; ++k) {
+            const int got = router_mail_id(host[k], seq);
+            words &= got == ids1[k] && (!c.nan || got == -1);
+            stale &= router_mail_id(host[k], seq - 1) == -2 && router_mail_id(host[k], seq + 1) == -2;
+            detail += " " + std::to_string(got);
+        }
+        for (int k = c.n_used; k <= kMaxExpertUsed; ++k) past &= host[k] == kCanary;
+        const bool same = ids0 == ids1 && !std::memcmp(ws0.data(), ws1.data(), c.n_used * sizeof(float));
+        check(words, (std::string("M1/M5 mailbox words carry this launch's ids, ") + c.name).c_str(), detail);
+        check(stale, (std::string("M2 words carry exactly this launch's tag, ") + c.name).c_str());
+        check(past, (std::string("M3 no word past n_used written, ") + c.name).c_str());
+        check(same, (std::string("M4 ids and weights bitwise equal without the mailbox, ") + c.name).c_str());
+    }
+    const auto cnt = counter.down(1);
+    check((uint64_t)cnt[0] == seq, "M2 counter advanced once per mailbox launch",
+          std::to_string(cnt[0]) + " vs " + std::to_string(seq));
+    {   // per-launch time of the decode router alone, without and with the mailbox (information only)
+        RouterParams p;
+        std::vector<float> in(p.n_expert);
+        for (auto& v : in) v = r.gauss() * 3.0f;
+        Dev<float> din(in.size()); din.up(in);
+        Dev<int32_t> di(p.n_used); Dev<float> dw(p.n_used);
+        const double plain = time_us([&] { launch_router_topk(din.p, p, di.p, dw.p, nullptr, nullptr); }, 200);
+        const double mailed = time_us([&] { launch_router_topk(din.p, p, di.p, dw.p, nullptr, nullptr, &mail); }, 200);
+        std::printf("INFO router top-k per launch (back to back, 200): %.2f us plain, %.2f us with the mailbox\n",
+                    plain, mailed);
+    }
+#if defined(USE_HIP) || defined(__HIP_PLATFORM_AMD__)
+    (void)hipHostFree(host);
+#else
+    (void)cudaFreeHost(host);
+#endif
+}
+
 // --------------------------------------------------------------- K4-K6 ----
 
 struct Experts {
@@ -896,6 +983,7 @@ int main() {
     test_quantizer();
     test_k2_gemv();
     test_router();
+    test_router_mailbox();
     test_experts(10);
     test_experts(16);
     test_shared_gate();
