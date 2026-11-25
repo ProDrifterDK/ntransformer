@@ -904,7 +904,7 @@ struct ExpertStore::Impl {
         if (cfg.check_invariants) check_state(ids, n, false);
     }
 
-    int next_ready() {
+    int next_ready(bool wait) {
         std::unique_lock<std::mutex> lk(mu);
         if (!active) throw std::logic_error("expert store: next_ready without an active batch");
         const uint64_t digest = st.vram_digest;
@@ -940,6 +940,7 @@ struct ExpertStore::Impl {
                     NT_STORE_INVARIANT(st.vram_digest == digest, "I7", "VRAM membership changed outside begin_layer");
                 return k;
             }
+            if (!wait) return -2;
             cv.wait(lk);
         }
     }
@@ -1283,10 +1284,10 @@ int ExpertStore::batch_size() const {
     return (int)impl_->items.size();
 }
 
-int ExpertStore::next_ready() { return impl_->next_ready(); }
+int ExpertStore::next_ready(bool wait) { return impl_->next_ready(wait); }
 
 void ExpertStore::wait_all() {
-    while (impl_->next_ready() >= 0) {}
+    while (impl_->next_ready(true) >= 0) {}
 }
 
 void ExpertStore::end_layer(cudaStream_t stream) { impl_->end_layer(stream); }

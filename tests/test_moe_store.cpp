@@ -21,6 +21,8 @@
 //     part's request count wrong (an H2D before every piece landed, or a batch that never ends),
 //     chunking changing a VRAM decision (stress run A has it on, run B off), or chunking not
 //     happening when a miss finds idle readers (deterministic idle-store case: exact request count)
+//   - next_ready(false) (pfx): blocking while reads are outstanding, reporting the batch done while
+//     experts are pending, or handing out a landed expert without its H2D
 //
 // Checks (each phase prints PASS/FAIL; any FAIL exits 1): every expert served is hashed
 // against the file (GPU lane: VRAM slot copied back; CPU lane: host[] in the arena), tier
@@ -459,6 +461,44 @@ int fill(int argc, char** argv) {
     return ok ? 0 : 1;
 }
 
+// next_ready(false) (the prefill's grouped launches, pfx). Failure modes: the poll blocks while reads are
+// outstanding (the caller cannot launch what it holds); it reports the batch done (-1) while experts are
+// pending; a landed expert is returned only by a blocking call, or without its H2D (wrong bytes).
+void test_poll(Env& env, std::string& js) {
+    std::printf("[poll] next_ready(false): -2 while reads are outstanding, every landed expert, then -1\n");
+    const int before = g_fail;
+    ReaderConfig rc{4, false, {}};
+    rc.test_hook = [](const ReadRequest&) { std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
+    Reader rd(rc);
+    const int f = rd.open_file(env.sy.path);
+    ExpertStore s(env.config(f, 4, 6), rd);
+    const std::vector<int32_t> ids = {0, 1, 2};
+    s.begin_layer(0, ids.data(), (int)ids.size());   // a fresh store: three file reads
+    const auto t0 = Clock::now();
+    const int k0 = s.next_ready(false);
+    const double dt = secs_since(t0);
+    check(k0 == -2, "poll with every read outstanding returns -2 (got " + std::to_string(k0) + ")");
+    check(dt < 0.05, "poll does not wait for the 150 ms reads (" + std::to_string(dt) + " s)");
+    std::vector<bool> seen(ids.size(), false);
+    int polls = 0, got = 0;
+    for (const auto t1 = Clock::now(); secs_since(t1) < 10.0;) {
+        const int k = s.next_ready(false);
+        if (k == -2) { ++polls; std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
+        if (k < 0) break;
+        check(k < (int)ids.size() && !seen[(size_t)k], "poll returns each expert once");
+        if (k >= (int)ids.size() || seen[(size_t)k]) break;
+        seen[(size_t)k] = true;
+        verify(env, s, k, 0, ids[(size_t)k], "poll");
+        ++got;
+    }
+    check(got == (int)ids.size(), "every expert came through the poll (" + std::to_string(got) + " of 3)");
+    check(polls > 0, "the poll saw pending reads more than once");
+    check(s.next_ready(false) == -1, "-1 once the batch is usable");
+    s.end_layer(env.vs);
+    js += ",\"poll\":{\"first_poll_s\":" + std::to_string(dt) + ",\"polls\":" + std::to_string(polls) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -505,6 +545,7 @@ int main(int argc, char** argv) {
         test_profile(env, js);
         test_i7_fence(env, js);
         test_i7_stress(env, js);
+        test_poll(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

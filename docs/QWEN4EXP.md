@@ -598,3 +598,34 @@ How it holds:
 - `Q4X_DEVICE_MAX_GB` holds: the tier cut leaves 0.2 GB (`kPostTierBytes`) for what the engine allocates after
   the tier (runtime code objects, BLAS and graph buffers, and the verify-window buffers MTP allocates on its first window). Q11 measured that at
   0.09-0.18 GB, and the device peak overshot the cap by up to 0.1 GB.
+
+## Batched prefill: grouped experts and the predicted next-layer stream (wave 4, lane pfx)
+
+Q11 measured IQ2_XS P512 at 0.49x Strata (b). The logs show two limits. With the CPU share at 0 (the default
+since R1), a warm P512 takes 3.8 s, and 1.5 s of that is the router sync waiting on the GPU. A cold P512 takes
+5.1 s, and 4.0 s of that is SSD wait. The GPU limit is per expert: about 12,500 experts per P512, each an FP16
+dequant (9.8 MB written, then read back) plus two hipBLAS GEMMs at N of about 20 tokens, for about 200 us. The
+SSD limit is that the next-layer stream never runs at 512 tokens (51 % union < the 90 % gate), so the drive
+idles between a layer's last read and the next layer's routing.
+
+What changed (`src/model/qwen4exp/q4x_prefill.h`):
+- `Q4X_PREFILL_MOE=gemv` (default): the routed experts of a layer whose pair has GPU expert kernels (the
+  i-quant / Q2_0 pairs of `moe/expert_kernels.h`; Q8_0 layers keep the FP16 path) run on those kernels, the same
+  ones as decode and verify windows. The m2 rows are quantized to q8_1 once per layer. An expert with n tokens
+  becomes ceil(n / 8) groups. Every expert usable at a moment goes into one launch per column bucket (1, 2, 4, 8)
+  of gate_up and down: first the resident ones and the RAM uploads, then, while reads land, whatever landed
+  since the last launch (`ExpertStore::next_ready(false)` polls without blocking). Each routed row is the
+  default decode step's arithmetic on its m2 row, whatever the grouping, the waves or the residency. No FP16
+  copy of an expert is made. `Q4X_PREFILL_MOE=f16` gives the earlier path and its bits.
+- `Q4X_PREFILL_PREDICT=1` (default): right after layer l's router, layer l + 1's router runs on layer l's m2 rows.
+  Once layer l's demand reads are queued, the store prefetches the predicted experts in neither tier (most
+  predicted tokens first, within `Q4X_PREFILL_RING_MB`) at PREFETCH priority. A layer split into several demand
+  batches also prefetches its later batches' misses. Prefetches never change VRAM membership (I7), and every
+  expert runs on the GPU, so the bits do not depend on them. `Q4X_PREFILL_PREDICT=0` restores the 90 % rule.
+- The verbose per-chunk line now reports the store's VRAM / RAM / SSD experts, the GB read, prefetches issued and
+  dropped, demand waits on a prefetch, how many predicted experts were really routed, and the grouped launches.
+
+Determinism (det's contract) holds: with the CPU share 0, no routed row's arithmetic depends on residency or
+timing. The default IQ2_XS prefill logits change (the routed rows move from FP16 GEMMs to the q8_1 kernels). The
+parity shas (`Q4X_ACT_Q8=1`, token path) and the token-path default do not change. Measurements: see the lane
+report (wave 4, pfx). On the day of this change the GPU was blocked by a guard ABORT, so they were not taken.
