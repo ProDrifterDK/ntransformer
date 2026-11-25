@@ -550,7 +550,7 @@ void test_router() {
     // non-NaN entries, -inf entries are picked (lower index first) and the rounds left over give id -1
     // and weight 0; +0 and -0 tie and go by index. Expected ids from the rule itself, on the host.
     auto nan_case = [&](const char* name, const std::vector<float>& v, const std::vector<int>& want) {
-        RouterParams q; q.input_is_probs = true;
+        RouterParams q; q.input_is_probs = true; q.n_expert = (int)v.size();
         Dev<float> din(v.size()); din.up(v);
         Dev<int32_t> di(q.n_used); Dev<float> dw(q.n_used);
         launch_router_topk(din.p, q, di.p, dw.p, nullptr, nullptr);
@@ -573,6 +573,10 @@ void test_router() {
         std::vector<float> u(E, NAN);
         u[40] = 0.5f; u[7] = 0.25f; u[300] = 0.0f; u[9] = -0.0f; u[12] = -INFINITY; u[2] = -INFINITY;
         nan_case("R9 4 finite (+0/-0 tie by index), 2 -inf, the rest NaN", u, {40, 7, 9, 300, 2, 12, -1, -1, -1, -1});
+        // R10: n_expert 40 (not a multiple of 32): the lanes' slots past n must never win.
+        std::vector<float> s(40, NAN);
+        s[39] = 0.5f; s[0] = 0.25f; s[33] = -INFINITY;
+        nan_case("R10 n_expert 40, 3 non-NaN: nothing past n picked", s, {39, 0, 33, -1, -1, -1, -1, -1, -1, -1});
     }
 }
 
