@@ -232,7 +232,9 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
     }
 
     // Step 6: miss split. Predicted critical path of each mode (hybrid with the given share mode, or
-    // fixed); unset Q4X_MISS_SPLIT -> the shortest, ties to gpu, then hybrid.
+    // fixed). Unset Q4X_MISS_SPLIT -> gpu: the default's bits must not follow VRAM residency (a miss on
+    // the CPU lane rounds differently from a hit on the GPU, and residency follows the tier size and
+    // the swaps), so hybrid and cpu are opt-in even where predicted faster; the reason says by how much.
     SplitConfig cand[3];
     cand[(int) SplitMode::Hybrid] = ov.split.mode == SplitMode::Hybrid ? ov.split : SplitConfig{};
     cand[(int) SplitMode::Gpu].mode = SplitMode::Gpu;
@@ -240,15 +242,16 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
     for (int m = 0; m < 3; ++m) p.step_s[m] = predict_moe_step(fp, p, hw, cand[m]);
     p.split = ov.split;
     if (ov.split_auto && p.regime != Regime::CpuExperts) {
-        const SplitMode order[3] = {SplitMode::Gpu, SplitMode::Hybrid, SplitMode::Cpu};
-        SplitMode best = order[0];
-        for (SplitMode m : order)
+        SplitMode best = SplitMode::Gpu;
+        for (SplitMode m : {SplitMode::Hybrid, SplitMode::Cpu})
             if (p.step_s[(int) m] < p.step_s[(int) best]) best = m;
-        p.split = cand[(int) best];
+        p.split = cand[(int) SplitMode::Gpu];
         p.split_chosen = true;
-        why(&p, "split %s chosen: predicted MoE critical path per decode token gpu %.1f, hybrid %.1f, cpu %.1f ms "
-                "(Q4X_MISS_SPLIT overrides)", split_name(p.split), p.step_s[(int) SplitMode::Gpu] * 1e3,
-            p.step_s[(int) SplitMode::Hybrid] * 1e3, p.step_s[(int) SplitMode::Cpu] * 1e3);
+        why(&p, "split gpu chosen (default: bits independent of VRAM residency): predicted MoE critical path per "
+                "decode token gpu %.1f, hybrid %.1f, cpu %.1f ms%s%s", p.step_s[(int) SplitMode::Gpu] * 1e3,
+            p.step_s[(int) SplitMode::Hybrid] * 1e3, p.step_s[(int) SplitMode::Cpu] * 1e3,
+            best == SplitMode::Gpu ? "" : "; faster opt-in: Q4X_MISS_SPLIT=",
+            best == SplitMode::Gpu ? "" : split_name(cand[(int) best]));
     }
     if (p.regime == Regime::CpuExperts && p.split.mode != SplitMode::Cpu) {
         why(&p, "split %s -> cpu: no VRAM slots to upload misses into", split_name(p.split));

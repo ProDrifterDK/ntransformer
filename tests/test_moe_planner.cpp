@@ -491,7 +491,9 @@ void test_split_choice(const platform::HwProbe& a, const platform::HwProbe& b) {
         const double g = p.step_s[(int) SplitMode::Gpu], h = p.step_s[(int) SplitMode::Hybrid],
                      u = p.step_s[(int) SplitMode::Cpu];
         const SplitMode best = g <= h && g <= u ? SplitMode::Gpu : h <= u ? SplitMode::Hybrid : SplitMode::Cpu;
-        CHECK(p.split_chosen && p.split.mode == best && p.repeatable && has_reason(p, "chosen"),
+        // The default stays gpu (bits independent of VRAM residency); a faster CPU-lane mode is named.
+        CHECK(p.split_chosen && p.split.mode == SplitMode::Gpu && p.repeatable && has_reason(p, "chosen") &&
+                  has_reason(p, "faster opt-in") == (best != SplitMode::Gpu),
               "%s: picked %s, predicted gpu %.2f hybrid %.2f cpu %.2f ms", c.name, split_name(p.split), g * 1e3, h * 1e3,
               u * 1e3);
         CHECK(g > 0.0 && h > 0.0 && u > h, "%s: predictions gpu %.3f hybrid %.3f cpu %.3f ms", c.name, g * 1e3, h * 1e3,

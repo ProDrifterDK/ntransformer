@@ -56,6 +56,13 @@ PrefillOptions PrefillOptions::from_env() {
     o.exact = env_long("Q4X_PREFILL_EXACT", 0, 0, 1) != 0;
     if (o.exact) o.cpu_share = 0.0;   // the share's lanes follow the chunk's routing counts
     if (const char* v = std::getenv("Q4X_PREFILL_SCORES"); v && *v) o.scores_path = v;
+    if (const char* v = std::getenv("Q4X_PREFILL_MOE"); v && *v) {
+        if (std::string(v) == "gemv" || std::string(v) == "f16")
+            o.moe_gemv = std::string(v) == "gemv";
+        else
+            fprintf(stderr, "qwen4exp: ignoring Q4X_PREFILL_MOE=%s (want gemv or f16)\n", v);
+    }
+    o.predict = env_long("Q4X_PREFILL_PREDICT", 1, 0, 1) != 0;
     return o;
 }
 

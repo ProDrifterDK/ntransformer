@@ -235,8 +235,10 @@ public:
     // (T2.3). Returns the index k of one more expert that became usable (GPU lane: every part
     // enqueued, ref(k).ready fires after the last; CPU lane: ref(k).host_ready); -1 when every
     // expert of the batch is usable. Blocks while reads are outstanding. Rethrows a read failure
-    // (the batch is aborted and needs no end_layer()).
-    int next_ready();
+    // (the batch is aborted and needs no end_layer()). wait == false: returns -2 instead of
+    // blocking when experts are still pending but none is usable yet (the caller can launch
+    // the ones it holds and come back).
+    int next_ready(bool wait = true);
     void wait_all();
     // Records the fence of every VRAM slot of the batch on stream (the stream that consumed the
     // experts), releases the batch's RAM claims and moves uploaded experts out of the arena.
