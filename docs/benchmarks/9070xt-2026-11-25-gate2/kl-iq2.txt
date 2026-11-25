@@ -1,0 +1,11 @@
+        vulkan    prose: KL(test||ref) 0.007231  KL(ref||test) 0.007407  top1 0.9551  (512 pos)
+          gate    prose: KL(test||ref) 0.006552  KL(ref||test) 0.006672  top1 0.9609  (512 pos)
+        vulkan     code: KL(test||ref) 0.012370  KL(ref||test) 0.012424  top1 0.9531  (512 pos)
+          gate     code: KL(test||ref) 0.013079  KL(ref||test) 0.012827  top1 0.9609  (512 pos)
+        vulkan     chat: KL(test||ref) 0.013603  KL(ref||test) 0.014439  top1 0.9556  (496 pos)
+          gate     chat: KL(test||ref) 0.009348  KL(ref||test) 0.009300  top1 0.9597  (496 pos)
+        vulkan  spanish: KL(test||ref) 0.004630  KL(ref||test) 0.004934  top1 0.9765  (469 pos)
+          gate  spanish: KL(test||ref) 0.004042  KL(ref||test) 0.004057  top1 0.9765  (469 pos)
+        vulkan set: KL(test||ref) 0.009530  KL(ref||test) 0.009869  top1 0.9598  max 0.468250 / 0.549113  (1989 pos)
+          gate set: KL(test||ref) 0.008338  KL(ref||test) 0.008295  top1 0.9643  max 0.427647 / 0.421319  (1989 pos)  -> PASS vs vulkan
+all pass: True

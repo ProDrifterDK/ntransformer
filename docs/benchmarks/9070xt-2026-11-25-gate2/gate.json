@@ -1,0 +1,1982 @@
+{
+ "format": "qwen4exp-gate-v1",
+ "measured_cycles": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6
+ ],
+ "flagged_cycles": {},
+ "failed_sessions": [],
+ "excluded_sessions": [],
+ "gates": {
+  "decode_iq2xs_nomtp": {
+   "ours": "ob",
+   "strata": "sb (b)",
+   "rows": {
+    "S1": {
+     "ours": 22.332,
+     "strata": 21.676,
+     "ratio": 1.03
+    },
+    "S2": {
+     "ours": 16.642,
+     "strata": 13.182,
+     "ratio": 1.262
+    },
+    "P512": {
+     "ours": 19.138,
+     "strata": 16.054,
+     "ratio": 1.192
+    }
+   },
+   "gate1": ">= 1.0x each",
+   "gate1_pass": true,
+   "gate2_geomean": 1.1571534246572686
+  },
+  "decode_iq2xs_mtp_planner": {
+   "ours": "op (planner choice; numbers from ob)",
+   "strata": "sa (a)",
+   "rows": {
+    "S1": {
+     "ours": 22.332,
+     "strata": 24.73,
+     "ratio": 0.903
+    },
+    "S2": {
+     "ours": 16.642,
+     "strata": 11.704,
+     "ratio": 1.422
+    },
+    "P512": {
+     "ours": 19.138,
+     "strata": 16.225,
+     "ratio": 1.18
+    }
+   },
+   "gate1": ">= 1.0x each",
+   "gate1_pass": false,
+   "gate2_geomean": 1.148567309758326
+  },
+  "decode_iq2xs_mtp_depth3": {
+   "ours": "oa (forced depth 3; numbers from oa)",
+   "strata": "sa (a)",
+   "rows": {
+    "S1": {
+     "ours": 26.631,
+     "strata": 24.73,
+     "ratio": 1.077
+    },
+    "S2": {
+     "ours": 21.212,
+     "strata": 11.704,
+     "ratio": 1.812
+    },
+    "P512": {
+     "ours": 19.094,
+     "strata": 16.225,
+     "ratio": 1.177
+    }
+   },
+   "gate1": ">= 1.0x each",
+   "gate1_pass": true,
+   "gate2_geomean": 1.319421185623399
+  },
+  "decode_q8_0": {
+   "ours": "oc",
+   "strata": "sc (c)",
+   "rows": {
+    "P1chat76": {
+     "ours": 4.7,
+     "strata": 3.013,
+     "ratio": 1.56
+    },
+    "S1": {
+     "ours": 3.926,
+     "strata": 2.605,
+     "ratio": 1.507
+    },
+    "S2": {
+     "ours": 3.45,
+     "strata": 2.451,
+     "ratio": 1.408
+    },
+    "P512": {
+     "ours": 3.787,
+     "strata": 2.415,
+     "ratio": 1.568
+    }
+   },
+   "gate1": ">= 1.2x each",
+   "gate1_pass": true,
+   "gate2": ">= 1.5x",
+   "gate2_min": 1.408
+  },
+  "prefill_iq2xs_p512": {
+   "metric": "P512 prompt tok/s, ours / strata (ob vs b, oa vs a)",
+   "rows": {
+    "vs_b": {
+     "ours": 86.949,
+     "strata": 198.047,
+     "ratio": 0.439
+    },
+    "vs_a": {
+     "ours": 80.398,
+     "strata": 205.763,
+     "ratio": 0.391
+    }
+   },
+   "gate1": ">= 1.0x",
+   "gate2": ">= 1.3x",
+   "gate1_pass": false
+  },
+  "prefill_q8_0_p1": {
+   "metric": "P1 76-token prompt time, ours / strata",
+   "row": {
+    "ours": 8.744,
+    "strata": 9.66,
+    "ratio": 0.905
+   },
+   "gate1": "<= 1.0x",
+   "gate2": "<= 0.8x",
+   "gate1_pass": true
+  },
+  "determinism": {
+   "arms": {
+    "ob": {
+     "P512": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S1": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S2": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     }
+    },
+    "oa": {
+     "P512": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S1": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S2": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     }
+    },
+    "oc": {
+     "P1chat76": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "P512": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S1": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     },
+     "S2": {
+      "n": 6,
+      "distinct_outputs": 1,
+      "distinct_logits": 1
+     }
+    }
+   },
+   "gate1": "6 of 6 sessions identical ids and logits per prompt",
+   "gate1_pass": true
+  },
+  "mtp_default_first_divergence": {
+   "note": "-1 = identical 128 ids; per measured cycle, oa vs ob",
+   "rows": {
+    "S1": [
+     -1,
+     -1,
+     -1,
+     -1,
+     -1,
+     -1
+    ],
+    "S2": [
+     -1,
+     -1,
+     -1,
+     -1,
+     -1,
+     -1
+    ],
+    "P512": [
+     -1,
+     -1,
+     -1,
+     -1,
+     -1,
+     -1
+    ]
+   }
+  }
+ },
+ "arms": {
+  "sb": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P512": {
+     "decode_tok_s": {
+      "median": 16.054,
+      "min": 14.756,
+      "max": 21.38,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 2.586,
+      "min": 2.484,
+      "max": 2.722,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 198.047,
+      "min": 188.118,
+      "max": 206.144,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 71.409,
+      "min": 48.495,
+      "max": 83.16,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.69,
+      "min": 0.671,
+      "max": 0.745,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.522,
+      "min": 1.478,
+      "max": 1.545,
+      "n": 6
+     },
+     "distinct_outputs": 5
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 21.676,
+      "min": 17.808,
+      "max": 25.156,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.335,
+      "min": 0.314,
+      "max": 0.5,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 23.925,
+      "min": 15.99,
+      "max": 25.494,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 47.531,
+      "min": 37.891,
+      "max": 69.772,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.8,
+      "min": 0.758,
+      "max": 0.824,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.092,
+      "min": 1.021,
+      "max": 1.3,
+      "n": 6
+     },
+     "distinct_outputs": 5
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 13.182,
+      "min": 11.03,
+      "max": 14.636,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.799,
+      "min": 0.733,
+      "max": 0.976,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 18.776,
+      "min": 15.367,
+      "max": 20.478,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 98.832,
+      "min": 87.479,
+      "max": 120.498,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.685,
+      "min": 0.64,
+      "max": 0.711,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.352,
+      "min": 1.34,
+      "max": 1.389,
+      "n": 6
+     },
+     "distinct_outputs": 1
+    }
+   },
+   "vram_used_peak_gb_max": 15.932,
+   "rss_peak_gib_max": 12.588,
+   "shmem_peak_gib_max": 10.977,
+   "box_pre_vram_used_gb": {
+    "median": 1.766,
+    "min": 1.48,
+    "max": 2.21,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 101.551,
+    "min": 94.319,
+    "max": 106.84,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 47.85,
+   "session_summary_first": {
+    "vram_used_peak_gb": 15.460532224,
+    "rss_peak_gib": 12.587894439697266,
+    "shmem_peak_gib": 0.9770851135253906,
+    "rc": 0,
+    "waits_found": 0,
+    "requests": 6
+   }
+  },
+  "ob": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P512": {
+     "decode_tok_s": {
+      "median": 19.138,
+      "min": 18.669,
+      "max": 19.395,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 5.889,
+      "min": 5.824,
+      "max": 6.035,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 86.949,
+      "min": 84.838,
+      "max": 87.912,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 29.25,
+      "min": 29.03,
+      "max": 29.7,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 22.585,
+      "min": 22.13,
+      "max": 23.38,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 47.25,
+      "min": 46.0,
+      "max": 49.3,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.802,
+      "min": 0.79,
+      "max": 0.807,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 2.097,
+      "min": 2.079,
+      "max": 2.109,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 22.332,
+      "min": 21.726,
+      "max": 22.649,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.513,
+      "min": 0.503,
+      "max": 0.519,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 15.595,
+      "min": 15.414,
+      "max": 15.905,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 28.08,
+      "min": 27.58,
+      "max": 28.48,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 16.13,
+      "min": 15.94,
+      "max": 17.0,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 31.16,
+      "min": 30.53,
+      "max": 33.3,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.818,
+      "min": 0.8,
+      "max": 0.824,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 1.946,
+      "min": 1.902,
+      "max": 1.959,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 16.642,
+      "min": 15.871,
+      "max": 16.877,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.879,
+      "min": 0.862,
+      "max": 0.902,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 17.065,
+      "min": 16.63,
+      "max": 17.401,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 28.1,
+      "min": 27.49,
+      "max": 30.34,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 31.685,
+      "min": 31.27,
+      "max": 33.06,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 64.18,
+      "min": 62.75,
+      "max": 67.71,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.727,
+      "min": 0.713,
+      "max": 0.734,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 2.043,
+      "min": 2.007,
+      "max": 2.052,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    }
+   },
+   "device_used_peak_gb_max": 14.576,
+   "pinned_gib_max": 9.939,
+   "vram_tier_slots_max": 5199,
+   "box_pre_vram_used_gb": {
+    "median": 1.767,
+    "min": 1.48,
+    "max": 2.21,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 91.032,
+    "min": 89.063,
+    "max": 92.899,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 47.85,
+   "session_summary_first": {
+    "split": "gpu",
+    "regime": "R2 VRAM + RAM + SSD",
+    "vram_tier_slots": 5025,
+    "ram_tier_slots": 7239,
+    "engine_vram_gb": 11.437,
+    "device_used_peak_gb": 14.129,
+    "pinned_gib": 9.939,
+    "pool_workers": 0,
+    "approximate": [],
+    "mtp_depth": 0,
+    "repeatable": true
+   }
+  },
+  "oa": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P512": {
+     "decode_tok_s": {
+      "median": 19.094,
+      "min": 17.449,
+      "max": 19.698,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 6.369,
+      "min": 6.209,
+      "max": 7.526,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 80.398,
+      "min": 68.031,
+      "max": 82.461,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 23.51,
+      "min": 22.62,
+      "max": 28.98,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 25.855,
+      "min": 25.21,
+      "max": 26.72,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 60.27,
+      "min": 58.5,
+      "max": 62.54,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.685,
+      "min": 0.668,
+      "max": 0.707,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.555,
+      "min": 0.555,
+      "max": 0.555,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 2.349,
+      "min": 2.304,
+      "max": 2.359,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 26.631,
+      "min": 20.326,
+      "max": 28.128,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.506,
+      "min": 0.496,
+      "max": 0.53,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 15.795,
+      "min": 15.094,
+      "max": 16.129,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 16.63,
+      "min": 16.29,
+      "max": 29.08,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 18.105,
+      "min": 17.17,
+      "max": 19.28,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 40.64,
+      "min": 37.95,
+      "max": 43.09,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.681,
+      "min": 0.658,
+      "max": 0.699,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.802,
+      "min": 0.802,
+      "max": 0.802,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 2.229,
+      "min": 2.21,
+      "max": 2.272,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 21.212,
+      "min": 20.78,
+      "max": 22.087,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.952,
+      "min": 0.927,
+      "max": 0.975,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 15.749,
+      "min": 15.385,
+      "max": 16.181,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 13.845,
+      "min": 13.2,
+      "max": 15.11,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 31.065,
+      "min": 29.59,
+      "max": 32.86,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 75.09,
+      "min": 71.38,
+      "max": 78.8,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.559,
+      "min": 0.532,
+      "max": 0.58,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.949,
+      "min": 0.949,
+      "max": 0.949,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 2.422,
+      "min": 2.395,
+      "max": 2.44,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    }
+   },
+   "device_used_peak_gb_max": 14.176,
+   "pinned_gib_max": 9.939,
+   "vram_tier_slots_max": 4505,
+   "box_pre_vram_used_gb": {
+    "median": 1.861,
+    "min": 1.48,
+    "max": 2.21,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 100.455,
+    "min": 97.616,
+    "max": 102.902,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 47.85,
+   "session_summary_first": {
+    "split": "gpu",
+    "regime": "R2 VRAM + RAM + SSD",
+    "vram_tier_slots": 4332,
+    "ram_tier_slots": 7239,
+    "engine_vram_gb": 11.358,
+    "device_used_peak_gb": 14.088,
+    "pinned_gib": 9.939,
+    "pool_workers": 0,
+    "approximate": [],
+    "mtp_depth": 3,
+    "repeatable": true
+   }
+  },
+  "sa": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P512": {
+     "decode_tok_s": {
+      "median": 16.225,
+      "min": 13.101,
+      "max": 17.703,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 2.488,
+      "min": 2.35,
+      "max": 2.722,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 205.763,
+      "min": 188.076,
+      "max": 217.9,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 92.743,
+      "min": 77.816,
+      "max": 129.07,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.665,
+      "min": 0.592,
+      "max": 0.694,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.85,
+      "min": 0.658,
+      "max": 0.933,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.801,
+      "min": 1.43,
+      "max": 1.904,
+      "n": 6
+     },
+     "distinct_outputs": 4
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 24.73,
+      "min": 19.735,
+      "max": 35.873,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.403,
+      "min": 0.327,
+      "max": 0.496,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 20.155,
+      "min": 16.142,
+      "max": 24.472,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 50.583,
+      "min": 26.593,
+      "max": 71.493,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.802,
+      "min": 0.707,
+      "max": 0.844,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.818,
+      "min": 0.732,
+      "max": 0.89,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.29,
+      "min": 1.044,
+      "max": 1.432,
+      "n": 6
+     },
+     "distinct_outputs": 6
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 11.704,
+      "min": 8.329,
+      "max": 12.798,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.739,
+      "min": 0.663,
+      "max": 0.888,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 20.301,
+      "min": 16.892,
+      "max": 22.638,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 152.084,
+      "min": 144.353,
+      "max": 188.688,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.603,
+      "min": 0.492,
+      "max": 0.615,
+      "n": 6
+     },
+     "mtp_acceptance": {
+      "median": 0.93,
+      "min": 0.897,
+      "max": 0.967,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 1.808,
+      "min": 1.602,
+      "max": 1.868,
+      "n": 6
+     },
+     "distinct_outputs": 2
+    }
+   },
+   "vram_used_peak_gb_max": 15.952,
+   "rss_peak_gib_max": 12.627,
+   "shmem_peak_gib_max": 0.985,
+   "box_pre_vram_used_gb": {
+    "median": 1.861,
+    "min": 1.48,
+    "max": 2.217,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 127.854,
+    "min": 120.283,
+    "max": 142.467,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 47.85,
+   "session_summary_first": {
+    "vram_used_peak_gb": 15.497609216,
+    "rss_peak_gib": 12.627227783203125,
+    "shmem_peak_gib": 0.9853897094726562,
+    "rc": 0,
+    "waits_found": 0,
+    "requests": 6
+   }
+  },
+  "sc": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P1chat76": {
+     "decode_tok_s": {
+      "median": 3.013,
+      "min": 2.963,
+      "max": 3.223,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 9.66,
+      "min": 9.435,
+      "max": 10.367,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 7.868,
+      "min": 7.331,
+      "max": 8.055,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 1001.701,
+      "min": 950.926,
+      "max": 1083.199,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.504,
+      "min": 0.475,
+      "max": 0.508,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 3.163,
+      "min": 3.041,
+      "max": 3.282,
+      "n": 6
+     },
+     "distinct_outputs": 5
+    },
+    "P512": {
+     "decode_tok_s": {
+      "median": 2.415,
+      "min": 2.23,
+      "max": 2.811,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 15.374,
+      "min": 14.718,
+      "max": 16.001,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 33.339,
+      "min": 31.999,
+      "max": 34.788,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 1325.47,
+      "min": 1144.318,
+      "max": 1380.795,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.378,
+      "min": 0.351,
+      "max": 0.435,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 3.316,
+      "min": 3.194,
+      "max": 3.423,
+      "n": 6
+     },
+     "distinct_outputs": 6
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 2.605,
+      "min": 2.452,
+      "max": 2.772,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 4.428,
+      "min": 4.195,
+      "max": 4.808,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 1.807,
+      "min": 1.664,
+      "max": 1.907,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 1212.148,
+      "min": 1155.252,
+      "max": 1253.539,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.408,
+      "min": 0.399,
+      "max": 0.412,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 3.116,
+      "min": 2.945,
+      "max": 3.17,
+      "n": 6
+     },
+     "distinct_outputs": 4
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 2.451,
+      "min": 2.358,
+      "max": 2.495,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 7.802,
+      "min": 7.231,
+      "max": 8.084,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 1.923,
+      "min": 1.856,
+      "max": 2.074,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 1338.097,
+      "min": 1319.349,
+      "max": 1348.032,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.419,
+      "min": 0.412,
+      "max": 0.42,
+      "n": 6
+     },
+     "os_read_gbps_wall": {
+      "median": 3.191,
+      "min": 3.048,
+      "max": 3.211,
+      "n": 6
+     },
+     "distinct_outputs": 1
+    }
+   },
+   "vram_used_peak_gb_max": 16.039,
+   "rss_peak_gib_max": 14.51,
+   "shmem_peak_gib_max": 2.069,
+   "box_pre_vram_used_gb": {
+    "median": 1.756,
+    "min": 1.485,
+    "max": 2.21,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 1528.958,
+    "min": 1484.739,
+    "max": 1555.833,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 49.85,
+   "session_summary_first": {
+    "vram_used_peak_gb": 15.571525632,
+    "rss_peak_gib": 13.71059799194336,
+    "shmem_peak_gib": 2.0693130493164062,
+    "rc": 0,
+    "waits_found": 0,
+    "requests": 8
+   }
+  },
+  "oc": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P1chat76": {
+     "decode_tok_s": {
+      "median": 4.7,
+      "min": 4.556,
+      "max": 4.734,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 8.744,
+      "min": 8.732,
+      "max": 8.876,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 8.692,
+      "min": 8.562,
+      "max": 8.704,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 63.46,
+      "min": 62.06,
+      "max": 70.34,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 148.945,
+      "min": 147.71,
+      "max": 150.7,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 623.39,
+      "min": 623.33,
+      "max": 623.41,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.341,
+      "min": 0.341,
+      "max": 0.341,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 4.186,
+      "min": 4.136,
+      "max": 4.22,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "P512": {
+     "decode_tok_s": {
+      "median": 3.787,
+      "min": 3.72,
+      "max": 3.823,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 12.886,
+      "min": 12.847,
+      "max": 12.983,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 39.735,
+      "min": 39.436,
+      "max": 39.854,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 65.77,
+      "min": 61.8,
+      "max": 71.57,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 198.505,
+      "min": 196.34,
+      "max": 199.37,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 861.19,
+      "min": 861.19,
+      "max": 861.19,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.153,
+      "min": 0.153,
+      "max": 0.153,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 4.338,
+      "min": 4.32,
+      "max": 4.386,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 3.926,
+      "min": 3.843,
+      "max": 3.963,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 2.362,
+      "min": 2.356,
+      "max": 3.82,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 3.387,
+      "min": 2.094,
+      "max": 3.396,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 63.74,
+      "min": 62.91,
+      "max": 71.73,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 189.85,
+      "min": 187.84,
+      "max": 190.67,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 818.21,
+      "min": 818.21,
+      "max": 818.21,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.169,
+      "min": 0.169,
+      "max": 0.169,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 4.31,
+      "min": 4.291,
+      "max": 4.356,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 3.45,
+      "min": 3.42,
+      "max": 3.502,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 3.38,
+      "min": 3.374,
+      "max": 3.859,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 4.437,
+      "min": 3.887,
+      "max": 4.446,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 60.87,
+      "min": 57.15,
+      "max": 63.28,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 228.115,
+      "min": 226.6,
+      "max": 229.42,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 1001.04,
+      "min": 1001.04,
+      "max": 1001.08,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.11,
+      "min": 0.11,
+      "max": 0.11,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 4.388,
+      "min": 4.363,
+      "max": 4.418,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    }
+   },
+   "device_used_peak_gb_max": 14.022,
+   "pinned_gib_max": 9.936,
+   "vram_tier_slots_max": 1148,
+   "box_pre_vram_used_gb": {
+    "median": 1.878,
+    "min": 1.742,
+    "max": 13.995,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 1143.75,
+    "min": 1143.276,
+    "max": 2188.596,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 49.85,
+   "session_summary_first": {
+    "split": "gpu",
+    "regime": "R2 VRAM + RAM + SSD",
+    "vram_tier_slots": 1148,
+    "ram_tier_slots": 2024,
+    "engine_vram_gb": 11.342,
+    "device_used_peak_gb": 13.812,
+    "pinned_gib": 9.936,
+    "pool_workers": 0,
+    "approximate": [],
+    "mtp_depth": 0,
+    "repeatable": true
+   }
+  },
+  "oh": {
+   "cycles": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "prompts": {
+    "P512": {
+     "decode_tok_s": {
+      "median": 34.633,
+      "min": 22.847,
+      "max": 35.009,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 4.159,
+      "min": 4.093,
+      "max": 4.219,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 123.092,
+      "min": 121.356,
+      "max": 125.092,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 23.515,
+      "min": 23.45,
+      "max": 38.32,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 5.29,
+      "min": 5.04,
+      "max": 5.38,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 10.44,
+      "min": 10.12,
+      "max": 10.71,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.972,
+      "min": 0.971,
+      "max": 0.972,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 1.981,
+      "min": 1.944,
+      "max": 2.008,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S1": {
+     "decode_tok_s": {
+      "median": 29.643,
+      "min": 28.508,
+      "max": 30.576,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.416,
+      "min": 0.402,
+      "max": 0.455,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 19.211,
+      "min": 17.582,
+      "max": 19.9,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 25.265,
+      "min": 24.67,
+      "max": 26.28,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 8.395,
+      "min": 7.94,
+      "max": 8.73,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 15.91,
+      "min": 15.25,
+      "max": 16.69,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.946,
+      "min": 0.944,
+      "max": 0.948,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 1.895,
+      "min": 1.885,
+      "max": 1.921,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    },
+    "S2": {
+     "decode_tok_s": {
+      "median": 42.421,
+      "min": 41.998,
+      "max": 42.744,
+      "n": 6
+     },
+     "prompt_s": {
+      "median": 0.588,
+      "min": 0.569,
+      "max": 0.595,
+      "n": 6
+     },
+     "prompt_tok_s": {
+      "median": 25.511,
+      "min": 25.21,
+      "max": 26.362,
+      "n": 6
+     },
+     "work_ms": {
+      "median": 21.69,
+      "min": 21.56,
+      "max": 21.84,
+      "n": 6
+     },
+     "ssd_wait_ms_per_token": {
+      "median": 1.8,
+      "min": 1.76,
+      "max": 1.91,
+      "n": 6
+     },
+     "file_mb_per_token": {
+      "median": 3.42,
+      "min": 3.37,
+      "max": 3.5,
+      "n": 6
+     },
+     "vram_hit": {
+      "median": 0.964,
+      "min": 0.962,
+      "max": 0.967,
+      "n": 6
+     },
+     "pool_gbps": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 6
+     },
+     "ssd_gbps_waiting": {
+      "median": 1.878,
+      "min": 1.832,
+      "max": 1.943,
+      "n": 6
+     },
+     "distinct_outputs": 1,
+     "distinct_logits": 1
+    }
+   },
+   "device_used_peak_gb_max": 14.536,
+   "pinned_gib_max": 9.939,
+   "vram_tier_slots_max": 5718,
+   "box_pre_vram_used_gb": {
+    "median": 1.751,
+    "min": 1.475,
+    "max": 1.943,
+    "n": 6
+   },
+   "nvme2_read_gb_per_session": {
+    "median": 53.626,
+    "min": 52.803,
+    "max": 105.571,
+    "n": 6
+   },
+   "nvme2_temp_c_max": 46.85,
+   "session_summary_first": {
+    "split": "gpu",
+    "regime": "R2 VRAM + RAM + SSD",
+    "vram_tier_slots": 5545,
+    "ram_tier_slots": 7239,
+    "engine_vram_gb": 11.598,
+    "device_used_peak_gb": 14.097,
+    "pinned_gib": 9.939,
+    "pool_workers": 0,
+    "approximate": [
+     "hc_q8"
+    ],
+    "mtp_depth": 0,
+    "repeatable": true
+   }
+  }
+ },
+ "lane": "q12",
+ "date": "2026-11-25",
+ "box": "Box A2: Ryzen 9 9950X, RX 9070 XT PCIe 5.0 x16, 2x16 GB DDR5-4800, models on SK hynix PC801 (nvme2n1)",
+ "engine": {
+  "tree": "feature/qwen4exp ca1eb4f + f60a6a6 (merge feature/q4x-p3w4-x: det 60d572b 5d62229, pfx 4cf720b a6d3546 2cc1730) + fdd43e6 (merge feature/q4x-p3w4-y: kl8 ae9c59e, wp3 f68c4f6 add987c; conflict in q4x_prefill.h resolved per layer)",
+  "binary": "dumps/q12/ntransformer-gate2 (frozen copy of build-hip/ntransformer)",
+  "sha256_16": "dfb06aa02777882d"
+ },
+ "strata": {
+  "version": "v0.2.19 engine 0.1.65, binary sha256 0f92da3a21f7deda (Q11's build, unchanged)",
+  "configs": "strata-data/scripts/run_qwen.sh (a) mtp (b) nomtp (c) q8nomtp, unchanged; runs named q12-*"
+ },
+ "budgets": {
+  "stage_mem": "16G",
+  "ours": {
+   "Q4X_VRAM_GB": 9.95,
+   "Q4X_DEVICE_MAX_GB": {
+    "iq2xs": 14.34,
+    "q8_0": 14.2
+   },
+   "Q4X_RAM_GB": 9.87,
+   "pinned_total_gib_max": 9.939,
+   "profile": "Strata expert-profile.bin",
+   "io": "normal priority",
+   "device_peak_gb_max": {
+    "ob": 14.576,
+    "oa": 14.176,
+    "oc": 14.022,
+    "oh": 14.536
+   },
+   "over_14_5": "c2-ob 14.576 and c3-oh 14.536: in both the desktop grew by 0.43 GB during the session (sysfs 1.767 -> 2.195 and 1.786 -> 2.210 GB); every other session <= 14.34"
+  },
+  "strata": {
+   "vram_reserve_mib": 3072,
+   "resident_budget_gib": 10,
+   "sysfs_peak_gb_max": {
+    "b": 15.932,
+    "a": 15.952,
+    "c": 16.039
+   }
+  },
+  "desktop_vram_gb_before_sessions": "1.48-2.21 (median 1.77); Q11: 1.785-1.797"
+ },
+ "exactness": {
+  "Q8_0 S1 Q4X_ACT_Q8=1": "12429824f2e34af5",
+  "IQ2_XS S1 Q4X_ACT_Q8=1": "6016aeec93501ea8",
+  "IQ2_XS S1 Q4X_PREFILL=0 (token path)": "53cb28b3d00dbe34",
+  "all_equal_recorded": true,
+  "IQ2_XS S1 default": "1ad33de3050e6c35 (was 41473df51153cd29: moved on purpose by pfx's grouped experts and kl8's q8_0 dense GEMMs for the Q8_0 tensors of the file; merge checks A4/A5 below tie it to each lane's own binary)",
+  "Q8_0 S1 default": "8d9975f7ad2ca7e9 (= kl8's binary at share 0)"
+ },
+ "ctest": "test_q4x|test_moe|test_quant on HIP: 20/20 passed (incl. test_q4x_prefill_q8, test_q4x_moe with wp3's M1-M5, test_moe_store with pfx's poll phase)",
+ "accept": {
+  "script": "accept.sh, correctness config (ionice idle, Q4X_RAM_GB=5, device 14.45, no profile)",
+  "A3 q8 default = kl8 v1 at share 0": "8d9975f7ad2ca7e9 both: pass",
+  "A4 IQ2_XS Q4X_PREFILL_Q8=0 = pfx v1 default": "S1 3845dad5029c7b04, P512 afc085495f1b42a8 both: pass",
+  "A5 MOE=f16 PREDICT=0 Q8=0 = Q11 binary at share 0": "S1 2c46696977198c04, P512 589de46f78bd6ded: pass",
+  "A6 Q8_0 Q4X_PREFILL_Q8=0 = Q11 binary at share 0": "c04eeb2ba8cee6e2: pass",
+  "A7 tier invariance": "IQ2_XS S1 1ad33de3050e6c35 at 5025/4099/2732 slots and with MTP depth 3; P512 2cffeb09ff8cbadd at 4852/4099/2732; Q8_0 8d9975f7ad2ca7e9 at 1146/764: pass",
+  "A8 prediction bit-neutral": "nopred = default on S1 and P512: pass",
+  "A9 chunk invariance (exact)": "c64 = c512 137a7191651f38e4: pass",
+  "A10 CPU-share bite": "share1-v8 = share1-v6 (ad1a2885f715b9c1): no bite; vacuous here (no profile: the VRAM tier starts empty, both runs give the same 1946 experts to the CPU)",
+  "merge mutant": "Q8_0 routed input rounded ActQ8Round::Ref (mutant.sh, binary 1ca884e8356a562e): 521092032c261d16 != 8d9975f7ad2ca7e9, caught"
+ },
+ "lanes": {
+  "det": {
+   "verified": [
+    "acc.sh on the merged binary: 6 sessions x {IQ2_XS, Q8_0} x {MTP off, depth 3}, a separate process holding 0/300/150/450/75/600 MB of VRAM during each session, 3 requests per prompt in one process: 1 distinct (ids, logits) per prompt over 18 requests in every group, within-session 1, at 4-5 tier sizes per group (IQ2 off 4505-5025, on 3639-4332, Q8 off 1005-1148, on 813-1005 slots)",
+    "gate: determinism 6/6 in every gated group (ob, oa, oc, 1/1 distinct)",
+    "D1/D2 shas (A1/A2), D3 (A7)",
+    "device cap: 23 of 24 acc sessions and every gated session's placement within Q4X_DEVICE_MAX_GB; acc c1 iq-off peaked 14.561 > 14.34 while the desktop grew 0.43 GB (placement 7.30 + 6.75 = 14.05 GB)"
+   ],
+   "not_verified": [
+    "D4 bite (A10 vacuous in this config)",
+    "ab.sh A/B vs ca1eb4f (replaced by attrib 134 and the gate)"
+   ]
+  },
+  "kl8": {
+   "verified": [
+    "unit test_q4x_prefill_q8 PASS; its mutant (bin/mut) FAIL on 4 cases",
+    "Q8_0 KL gate mode both directions: 0.013804 / 0.013986 vs Vulkan 0.011606 / 0.011952: MISSED (Q11 0.021912 / 0.022929)",
+    "exact-mode shas unchanged",
+    "IQ2_XS KL 0.008338 / 0.008295 <= Vulkan 0.009530 / 0.009869: pass",
+    "Q4X_PREFILL_Q8=0 restores Q8a bits (A6)"
+   ],
+   "not_verified": [
+    "per-group diagnostics (diag binary)",
+    "queue2 A/B (attrib 134: Q8_0 P1 prefill 7.50 s on Q11's binary vs 8.74 s gate median)"
+   ]
+  },
+  "pfx": {
+   "verified": [
+    "C1/C2 (A1/A2)",
+    "C3 f16 path = Q11 binary at share 0 (A5)",
+    "C4 prediction bit-neutral (A8)",
+    "C5 tier/wave invariance (A7)",
+    "C7 chunk invariance (A9)",
+    "test_moe_store PASS in ctest",
+    "P512 prefill vs Strata: 86.95 tok/s vs (b) 198.05 = 0.439, vs (a) 80.40 / 205.76 = 0.391: MISSED (Q11 0.491 / 0.451)",
+    "IQ2_XS KL pass"
+   ],
+   "findings": [
+    "the reader default 16 (planner.h kReadersDefault) reaches only the planner's plan; the engine's store takes EngineOptions::readers = 6 (q4x_forward.h:170, q4x_forward.cpp:1159): every session log says 6 readers; attrib 133 Q4X_READERS=16: P512 prompt 4.80 s vs 5.89 s gate median (n=1)",
+    "attrib 132 Q4X_PREFILL_PREDICT=0: P512 5.36 s, Q8_0 P1 7.84 s vs gate medians 5.89 / 8.74 s (n=1): the predicted prefetch did not help on these prompts"
+   ],
+   "not_verified": [
+    "cmp.py routed-row comparison",
+    "quick.sh decomposition"
+   ]
+  },
+  "wp3": {
+   "verified": [
+    "test_q4x_moe 81/81 PASS; mailbox mutant FAIL M1/M5 (3 checks)",
+    "exact shas unchanged",
+    "work part on the gate: IQ2_XS S1 work 28.08 ms, S2 28.10, P512 29.25 (Q11 26.39 / 27.55 / 29.46); gate <= 22 ms NOT met"
+   ],
+   "not_verified": [
+    "rocprofv3 per-kernel profile",
+    "Q4X_TRACE mailbox cross-check"
+   ]
+  }
+ },
+ "quality_gate": {
+  "set": "Q5 KL set (prose, code, chat, spanish; 1989 positions)",
+  "reference": "llama.cpp CPU -ub 512 (Q5 dumps)",
+  "kl": {
+   "q8": {
+    "vulkan": {
+     "kl_test_ref": 0.011606,
+     "kl_ref_test": 0.011952,
+     "top1": 0.9628
+    },
+    "gate": {
+     "kl_test_ref": 0.013804,
+     "kl_ref_test": 0.013986,
+     "top1": 0.9578
+    },
+    "par": {
+     "kl_test_ref": 0.012489,
+     "kl_ref_test": 0.012784,
+     "top1": 0.9613
+    }
+   },
+   "iq2": {
+    "vulkan": {
+     "kl_test_ref": 0.00953,
+     "kl_ref_test": 0.009869,
+     "top1": 0.9598
+    },
+    "gate": {
+     "kl_test_ref": 0.008338,
+     "kl_ref_test": 0.008295,
+     "top1": 0.9643
+    }
+   }
+  },
+  "gate1_pass": {
+   "iq2xs": true,
+   "q8_0": false
+  },
+  "note": "the Q8_0 gate-mode dumps were produced twice (both resumers), byte-identical shas"
+ },
+ "mtp_exactness": {
+  "parity_gpu": "IQ2_XS Q4X_ACT_Q8=1 MTP depth 3: not re-run in this lane (A1 plain only); default mode: def-v6-mtp = def-v6 (S1, 1ad33de3050e6c35)",
+  "default_single_request": "P512 alone, 128 tokens, gate budgets: plain = MTP depth 3 byte-identical over 639 positions (a34512a6420e56c4, tiers 5025 vs 4505)",
+  "default_sessions": "first divergence oa vs ob: none in any measured cycle (S1, S2, P512 all -1)",
+  "planner_choice": "c135-op: MTP off (depth 0), every request bitwise c6-ob (tier 5025 vs 5199); the planner row uses ob's numbers"
+ },
+ "secondary": {
+  "note": "non-gating; n = 2 (ours) / 3 (Strata: c102's JSONL holds two sessions, both resumers ran it) / 1 (splits)",
+  "best_inside_16GiB": {
+   "ours MTP depth 3 + Q4X_HC_Q8=1 (approximate)": {
+    "S1": [
+     34.39,
+     34.17
+    ],
+    "S2": [
+     56.39,
+     57.5
+    ],
+    "P512": [
+     44.45,
+     43.99
+    ],
+    "P512_prompt_s": [
+     4.53,
+     4.52
+    ]
+   },
+   "Strata (a) + --prefill 512": {
+    "S1": [
+     26.85,
+     32.63,
+     22.11
+    ],
+    "S2": [
+     11.91,
+     10.63,
+     12.11
+    ],
+    "P512": [
+     16.74,
+     18.11,
+     18.15
+    ],
+    "P512_prompt_tok_s": [
+     200.7,
+     217.9,
+     203.0
+    ]
+   }
+  },
+  "our_split_modes": {
+   "iq2xs": {
+    "gpu (gate ob medians, 5025-5199 slots)": {
+     "S1": 22.33,
+     "S2": 16.64,
+     "P512": 19.14,
+     "P512_prompt_s": 5.89
+    },
+    "hybrid fixed (5199)": {
+     "S1": 19.71,
+     "S2": 16.36,
+     "P512": 15.35,
+     "P512_prompt_s": 5.3,
+     "pool_gbps": 34.9
+    },
+    "cpu (5199)": {
+     "S1": 20.37,
+     "S2": 15.96,
+     "P512": 8.74,
+     "P512_prompt_s": 5.28
+    }
+   },
+   "q8_0": {
+    "gpu (gate oc medians, 1148)": {
+     "P1": 4.7,
+     "S1": 3.93,
+     "S2": 3.45,
+     "P512": 3.79
+    },
+    "hybrid fixed (1101)": {
+     "P1": 4.35,
+     "S1": 3.79,
+     "S2": 3.53,
+     "P512": 3.75,
+     "pool_gbps": 36.7
+    },
+    "cpu (1005)": {
+     "P1": 3.71,
+     "S1": 3.61,
+     "S2": 3.32,
+     "P512": 3.46,
+     "pool_gbps": 43.5
+    }
+   }
+  }
+ },
+ "attribution": {
+  "note": "non-gating, n = 1 each, gate budgets, sessions-attrib.jsonl; decode tok/s S1/S2/P512 (Q8_0: P1/S1/S2/P512) and prompt s (P512; Q8_0 P1)",
+  "gate medians (merged)": {
+   "ob": "22.33/16.64/19.14, P512 5.89 s, 5025-5199 slots",
+   "oc": "4.70/3.93/3.45/3.79, P1 8.74 s, 1148 slots"
+  },
+  "131 Q4X_PREFILL_CPU_SHARE=1": {
+   "ob": "18.15/9.48/16.20, 5.33 s, 5199",
+   "oc": "4.39/4.04/3.55/3.29, P1 8.90 s, 1196"
+  },
+  "132 Q4X_PREFILL_PREDICT=0": {
+   "ob": "21.29/15.96/19.01, 5.36 s, 5025",
+   "oc": "4.42/4.03/3.45/3.76, P1 7.84 s, 1101"
+  },
+  "133 Q4X_READERS=16": {
+   "ob": "21.95/16.51/18.88, 4.80 s, 5025",
+   "oc": "4.46/3.60/3.18/3.79, P1 8.72 s, 1196"
+  },
+  "134 Q11's binary (14032151252767fa)": {
+   "ob": "25.87/18.75/20.34, 5.13 s, 5283",
+   "oc": "4.42/4.26/3.65/3.84, P1 7.50 s, 1230"
+  }
+ },
+ "deviations": [
+  "The GPU was blocked by rocm-trial/ABORT (iGPU ring reset, 2026-11-24 22:29) until main cleared it at 07:36; acceptance and gate ran 07:36-12:02, past the 5 h timebox",
+  "A gateway restart at ~10:31 killed run2.sh during c6-sc. c6-sc's stage unit ran to rc 0 alone on the GPU; its session record was appended by hand (pre = c6-sa's post at its start, post after the unit ended). Both main (launch-p3b/finish-q12.sh) and this lane then resumed: c6-oc and c6-oh ran twice (one at a time under the GPU lock); the summarizer keeps the last record and JSON of each name (this lane's), and that c6-oc record's pre snapshot (13.995 GB) was taken while the other c6-oc held the GPU (not desktop VRAM). KL gate-mode Q8_0 runs and post split/best ran twice as well (identical KL shas; secondary values above from the last JSONs)",
+  "op not run in the gated cycles (as Q11); c135-op confirms op = ob bitwise on this tree",
+  "Q8_0 gated on cycles 1-6 (Q11: 2-7)",
+  "determinism judged on 128 ids + last-row logits hash per request (Q11's rule)"
+ ]
+}

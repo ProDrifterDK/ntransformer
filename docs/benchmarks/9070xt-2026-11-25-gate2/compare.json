@@ -1,0 +1,380 @@
+{
+ "rows": [
+  {
+   "gate": "Decode IQ2_XS no MTP",
+   "prompt": "S1",
+   "q11_ours": "24.34 [24.20-24.48] n6",
+   "q12_ours": "22.33 [21.73-22.65] n6",
+   "q11_strata": "23.46 [22.18-23.77] n6",
+   "q12_strata": "21.68 [17.81-25.16] n6",
+   "q11_ratio": 1.038,
+   "q12_ratio": 1.03,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS no MTP",
+   "prompt": "S2",
+   "q11_ours": "17.54 [16.90-18.21] n6",
+   "q12_ours": "16.64 [15.87-16.88] n6",
+   "q11_strata": "14.33 [12.80-14.59] n6",
+   "q12_strata": "13.18 [11.03-14.64] n6",
+   "q11_ratio": 1.224,
+   "q12_ratio": 1.262,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS no MTP",
+   "prompt": "P512",
+   "q11_ours": "18.98 [17.45-20.61] n6",
+   "q12_ours": "19.14 [18.67-19.39] n6",
+   "q11_strata": "17.22 [16.30-20.48] n6",
+   "q12_strata": "16.05 [14.76-21.38] n6",
+   "q11_ratio": 1.102,
+   "q12_ratio": 1.192,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice (MTP off: ob)",
+   "prompt": "S1",
+   "q11_ours": "24.34 [24.20-24.48] n6",
+   "q12_ours": "22.33 [21.73-22.65] n6",
+   "q11_strata": "24.22 [19.48-34.38] n6",
+   "q12_strata": "24.73 [19.73-35.87] n6",
+   "q11_ratio": 1.005,
+   "q12_ratio": 0.903,
+   "q11_gate1": "pass",
+   "q12_gate1": "MISS"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice (MTP off: ob)",
+   "prompt": "S2",
+   "q11_ours": "17.54 [16.90-18.21] n6",
+   "q12_ours": "16.64 [15.87-16.88] n6",
+   "q11_strata": "10.91 [9.31-12.13] n6",
+   "q12_strata": "11.70 [8.33-12.80] n6",
+   "q11_ratio": 1.608,
+   "q12_ratio": 1.422,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice (MTP off: ob)",
+   "prompt": "P512",
+   "q11_ours": "18.98 [17.45-20.61] n6",
+   "q12_ours": "19.14 [18.67-19.39] n6",
+   "q11_strata": "17.92 [15.53-23.66] n6",
+   "q12_strata": "16.23 [13.10-17.70] n6",
+   "q11_ratio": 1.059,
+   "q12_ratio": 1.18,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3",
+   "prompt": "S1",
+   "q11_ours": "31.58 [31.42-31.77] n6",
+   "q12_ours": "26.63 [20.33-28.13] n6",
+   "q11_strata": "24.22 [19.48-34.38] n6",
+   "q12_strata": "24.73 [19.73-35.87] n6",
+   "q11_ratio": 1.304,
+   "q12_ratio": 1.077,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3",
+   "prompt": "S2",
+   "q11_ours": "24.41 [24.37-24.75] n6",
+   "q12_ours": "21.21 [20.78-22.09] n6",
+   "q11_strata": "10.91 [9.31-12.13] n6",
+   "q12_strata": "11.70 [8.33-12.80] n6",
+   "q11_ratio": 2.238,
+   "q12_ratio": 1.812,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3",
+   "prompt": "P512",
+   "q11_ours": "23.50 [20.98-24.94] n6",
+   "q12_ours": "19.09 [17.45-19.70] n6",
+   "q11_strata": "17.92 [15.53-23.66] n6",
+   "q12_strata": "16.23 [13.10-17.70] n6",
+   "q11_ratio": 1.312,
+   "q12_ratio": 1.177,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode Q8_0",
+   "prompt": "P1chat76",
+   "q11_ours": "4.29 [4.22-4.31] n6",
+   "q12_ours": "4.70 [4.56-4.73] n6",
+   "q11_strata": "3.23 [3.11-3.40] n6",
+   "q12_strata": "3.01 [2.96-3.22] n6",
+   "q11_ratio": 1.327,
+   "q12_ratio": 1.56,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode Q8_0",
+   "prompt": "S1",
+   "q11_ours": "4.15 [4.11-4.18] n6",
+   "q12_ours": "3.93 [3.84-3.96] n6",
+   "q11_strata": "2.87 [2.72-2.94] n6",
+   "q12_strata": "2.60 [2.45-2.77] n6",
+   "q11_ratio": 1.448,
+   "q12_ratio": 1.507,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode Q8_0",
+   "prompt": "S2",
+   "q11_ours": "3.55 [3.52-3.56] n6",
+   "q12_ours": "3.45 [3.42-3.50] n6",
+   "q11_strata": "2.49 [2.46-2.54] n6",
+   "q12_strata": "2.45 [2.36-2.50] n6",
+   "q11_ratio": 1.427,
+   "q12_ratio": 1.408,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Decode Q8_0",
+   "prompt": "P512",
+   "q11_ours": "3.62 [3.59-3.76] n6",
+   "q12_ours": "3.79 [3.72-3.82] n6",
+   "q11_strata": "2.57 [2.46-2.80] n6",
+   "q12_strata": "2.42 [2.23-2.81] n6",
+   "q11_ratio": 1.409,
+   "q12_ratio": 1.568,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  },
+  {
+   "gate": "Prefill IQ2_XS P512 tok/s vs (b)",
+   "prompt": "P512",
+   "q11_ours": "99.52 [99.13-99.75] n6",
+   "q12_ours": "86.95 [84.84-87.91] n6",
+   "q11_strata": "202.57 [193.41-213.73] n6",
+   "q12_strata": "198.05 [188.12-206.14] n6",
+   "q11_ratio": 0.491,
+   "q12_ratio": 0.439,
+   "q11_gate1": "MISS",
+   "q12_gate1": "MISS"
+  },
+  {
+   "gate": "Prefill IQ2_XS P512 tok/s vs (a)",
+   "prompt": "P512",
+   "q11_ours": "92.84 [92.49-93.04] n6",
+   "q12_ours": "80.40 [68.03-82.46] n6",
+   "q11_strata": "205.72 [199.88-223.34] n6",
+   "q12_strata": "205.76 [188.08-217.90] n6",
+   "q11_ratio": 0.451,
+   "q12_ratio": 0.391,
+   "q11_gate1": "MISS",
+   "q12_gate1": "MISS"
+  },
+  {
+   "gate": "Prefill Q8_0 P1 s (time ratio)",
+   "prompt": "P1chat76",
+   "q11_ours": "7.50 [7.49-7.57] n6",
+   "q12_ours": "8.74 [8.73-8.88] n6",
+   "q11_strata": "9.53 [9.44-9.60] n6",
+   "q12_strata": "9.66 [9.44-10.37] n6",
+   "q11_ratio": 0.787,
+   "q12_ratio": 0.905,
+   "q11_gate1": "pass",
+   "q12_gate1": "pass"
+  }
+ ],
+ "determinism": {
+  "oa P512": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 3,
+    "distinct_logits": 3
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oa S1": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oa S2": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 2,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob P512": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 2,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob S1": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 2,
+    "distinct_logits": 3
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob S2": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 3
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc P1chat76": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc P512": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 2,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc S1": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 2,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc S2": {
+   "q11": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 2
+   },
+   "q12": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  }
+ },
+ "kl": {
+  "iq2 vulkan": {
+   "q11": {
+    "kl_test_ref": 0.00953,
+    "kl_ref_test": 0.009869,
+    "top1": 0.9598
+   },
+   "q12": {
+    "kl_test_ref": 0.00953,
+    "kl_ref_test": 0.009869,
+    "top1": 0.9598
+   }
+  },
+  "iq2 gate": {
+   "q11": {
+    "kl_test_ref": 0.008193,
+    "kl_ref_test": 0.008298,
+    "top1": 0.9678
+   },
+   "q12": {
+    "kl_test_ref": 0.008338,
+    "kl_ref_test": 0.008295,
+    "top1": 0.9643
+   }
+  },
+  "q8 vulkan": {
+   "q11": {
+    "kl_test_ref": 0.011606,
+    "kl_ref_test": 0.011952,
+    "top1": 0.9628
+   },
+   "q12": {
+    "kl_test_ref": 0.011606,
+    "kl_ref_test": 0.011952,
+    "top1": 0.9628
+   }
+  },
+  "q8 gate": {
+   "q11": {
+    "kl_test_ref": 0.021912,
+    "kl_ref_test": 0.022929,
+    "top1": 0.9517
+   },
+   "q12": {
+    "kl_test_ref": 0.013804,
+    "kl_ref_test": 0.013986,
+    "top1": 0.9578
+   }
+  },
+  "q8 par": {
+   "q11": {
+    "kl_test_ref": 0.012489,
+    "kl_ref_test": 0.012784,
+    "top1": 0.9613
+   },
+   "q12": {
+    "kl_test_ref": 0.012489,
+    "kl_ref_test": 0.012784,
+    "top1": 0.9613
+   }
+  }
+ }
+}

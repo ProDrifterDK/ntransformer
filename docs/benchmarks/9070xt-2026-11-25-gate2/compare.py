@@ -16,6 +16,8 @@ def cell(arms, arm, p, k):
 
 ROWS = [  # (label, gate key, ours arm, strata arm, prompt, metric, gate1 test on the ratio)
     ('Decode IQ2_XS no MTP', 'decode_iq2xs_nomtp', 'ob', 'sb', ['S1', 'S2', 'P512'], 'decode_tok_s', '>=1.0'),
+    ('Decode IQ2_XS MTP planner choice (MTP off: ob)', 'decode_iq2xs_mtp_planner', 'ob', 'sa', ['S1', 'S2', 'P512'],
+     'decode_tok_s', '>=1.0'),
     ('Decode IQ2_XS MTP depth 3', 'decode_iq2xs_mtp_depth3', 'oa', 'sa', ['S1', 'S2', 'P512'], 'decode_tok_s', '>=1.0'),
     ('Decode Q8_0', 'decode_q8_0', 'oc', 'sc', ['P1chat76', 'S1', 'S2', 'P512'], 'decode_tok_s', '>=1.2'),
     ('Prefill IQ2_XS P512 tok/s vs (b)', 'prefill_iq2xs_p512', 'ob', 'sb', ['P512'], 'prompt_tok_s', '>=1.0'),
