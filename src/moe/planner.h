@@ -39,7 +39,9 @@ inline constexpr int kMaxReasons = 24;
 inline constexpr int kReasonLen = 200;
 inline constexpr uint64_t kVramReserveDefault = 2000000000ull;   // Strata's >= 2.0 GB-free rule
 inline constexpr uint64_t kPleRamSpare = 8ull << 30;             // PLE table to RAM only with 8 GiB spare
-inline constexpr int kReadersDefault = 6;                        // T2.3 sweep
+// T2.3 swept 6 on the old box. Box A2 (PC801, kyber, 128 KiB max request), O_DIRECT reads of IQ2_XS expert parts
+// (516 / 516 / 456 KiB, random offsets, 3 interleaved reps): 6 threads 2.60 GB/s, 8 2.70, 12 3.07, 16 3.22 (pfx).
+inline constexpr int kReadersDefault = 16;
 inline constexpr int kMtpDepthDefault = 3;                       // v2b 8: depth by planner <= 3
 inline constexpr int kRamProfilePctDefault = 0;                  // SIM recommendation
 

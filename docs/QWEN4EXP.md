@@ -622,6 +622,10 @@ What changed (`src/model/qwen4exp/q4x_prefill.h`):
   predicted tokens first, within `Q4X_PREFILL_RING_MB`) at PREFETCH priority. A layer split into several demand
   batches also prefetches its later batches' misses. Prefetches never change VRAM membership (I7), and every
   expert runs on the GPU, so the bits do not depend on them. `Q4X_PREFILL_PREDICT=0` restores the 90 % rule.
+- `Q4X_READERS` default 6 -> 16 (`moe/planner.h` kReadersDefault, the reader pool shared by decode and prefill).
+  O_DIRECT reads of the IQ2_XS expert parts (516 / 516 / 456 KiB at random offsets, the drive's 128 KiB maximum
+  request, kyber) on the PC801, three interleaved repetitions: 6 threads 2.60 GB/s, 8 2.70, 12 3.07, 16 3.22.
+  Q8_0's 1.7 MB parts read 5.8 GB/s at both 6 and 16. Timing only.
 - The verbose per-chunk line now reports the store's VRAM / RAM / SSD experts, the GB read, prefetches issued and
   dropped, demand waits on a prefetch, how many predicted experts were really routed, and the grouped launches.
 
