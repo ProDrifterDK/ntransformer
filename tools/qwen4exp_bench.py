@@ -194,9 +194,9 @@ def stat(vals):
             'n': len(vals)}
 
 
-def strata_session(name, runs_dir):
+def strata_session(name, runs_dir, prefix='q11'):
     """Measured requests of one Strata session: prompt -> row."""
-    p = f'{runs_dir}/q11-{name}.jsonl'
+    p = f'{runs_dir}/{prefix}-{name}.jsonl'
     if not os.path.exists(p):
         return None
     reqs, summ = [], {}
@@ -277,7 +277,7 @@ def gate(a):
         if s['name'] in excl:
             data.setdefault('_excluded', []).append(s['name'])
             continue
-        d = strata_session(s['name'], a.strata_runs) if arm.startswith('s') else ours_session(s['name'], a.dumps)
+        d = strata_session(s['name'], a.strata_runs, a.strata_prefix) if arm.startswith('s') else ours_session(s['name'], a.dumps)
         if d is None or s['rc'] != 0:
             data.setdefault('_failed', []).append(s['name'])
             continue
@@ -406,6 +406,7 @@ def main():
     ap.add_argument('--gate', help='gate.sh sessions.jsonl (see below)')
     ap.add_argument('--dumps', default='/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/q11')
     ap.add_argument('--strata-runs', default=STRATA_RUNS)
+    ap.add_argument('--strata-prefix', default='q11', help="Strata runs are <prefix>-<session>.jsonl (gate.sh's names)")
     ap.add_argument('--probe-gbps', default='iq2=2.59,q8=5.29',
                     help="ours' SSD reference per file: the engine reader at 6 readers (box-a2 README, SSD sweep)")
     ap.add_argument('--op-equals-ob', action='store_true',
