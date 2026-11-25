@@ -575,3 +575,26 @@ C/B/A. Each cell gives cycle a / cycle b, and each value is the median prompt to
 The exact mode forces share 0. Most of its cost is the lost CPU share; the 32-token GEMM tiles cost 5-6 %
 on IQ2_XS and nothing measurable on Q8_0, which is SSD-bound. The box carried other lanes' jobs between
 runs (load average 7-15); the shared GPU lock keeps engine runs from overlapping.
+
+
+## Determinism of the default mode (wave 4, lane det)
+
+Contract: with the same prompt and settings, the default mode gives byte-identical logits and tokens across
+sessions on the same box, whatever the desktop's VRAM use within the reserve, and across repeated requests in
+one process. Residency may change speed, never bits.
+
+How it holds:
+- Every routed expert is computed on the GPU with the same kernels, whether it was a VRAM hit or an upload, and
+  each writes only its own rows; the reduce runs in k order (I4). So the bits do not depend on which experts are
+  resident, on the swaps, or on I/O timing. This covers the token path, the batched prefill and verify windows.
+- The two defaults that broke this are now opt-in: `Q4X_PREFILL_CPU_SHARE` defaults to 0 (R1 above), and an
+  unset `Q4X_MISS_SPLIT` picks `gpu`. The planner still predicts `hybrid` and `cpu` and names the faster one as
+  an opt-in in `--plan` (on Box A2 it predicts gpu fastest on both files, so nothing changes there). With
+  `hybrid` or `cpu` the lane of a miss follows residency, and the bits are repeatable only at the same residency
+  (I7).
+- The VRAM tier, which sets the speed, is cut from live device memory. Both the plan's free value and the
+  load-time cut are now rounded down to 0.25 GB steps (`kVramTierStep`), so a few MB of desktop jitter no longer
+  move the tier size.
+- `Q4X_DEVICE_MAX_GB` holds: the tier cut leaves 0.2 GB (`kPostTierBytes`) for what the engine allocates after
+  the tier (runtime code objects, BLAS and graph buffers, and the verify-window buffers MTP allocates on its first window). Q11 measured that at
+  0.09-0.18 GB, and the device peak overshot the cap by up to 0.1 GB.
