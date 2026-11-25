@@ -1,7 +1,7 @@
 # Lane x5 (Phase 3B wave 5): IQ2_XS P512 prefill, Box A2, 2026-11-25
 
-Commits: 25fc040, 5781025, 617b72b on `feature/q4x-p3w5-x` (from d0616d2). Final binary `dumps/x5/ntransformer-x5e`
-(sha256 `fc64401cf71c4baf`); d0616d2's code is `dumps/q12/ntransformer-gate2` (`dfb06aa02777882d`, Q12's gate binary).
+Commits: 25fc040, 5781025, 617b72b, c144ab4 on `feature/q4x-p3w5-x` (from d0616d2). Final binary
+`dumps/x5/ntransformer-x5f` (sha256 `2d0f51973b4d4fba`, c144ab4; x5e `fc64401cf71c4baf` = 617b72b); d0616d2's code is `dumps/q12/ntransformer-gate2` (`dfb06aa02777882d`, Q12's gate binary).
 
 **Status: the timed gate was not run.** The clean-box flag (`qwen38-engine/CLEAN_BOX`) did not appear during the
 lane. `cycles.sh` (cycle 0 + 6 cycles, Strata interleaved, the order flipped per cycle) is armed as unit
@@ -69,8 +69,13 @@ Expected gate position. 2.69 s is 190 tok/s. Q12's Strata medians were 198 (b) a
 
 Q12's Strata (c) P1 median was 9.66 s, so 7.68 s would be 0.80x, right at the 0.8 bound. Q8_0 decode after that
 76-token prompt is 5 % lower than d0616d2's. Admitting the prompt's experts helped its decode: the VRAM tier is
-only 1,196 slots, and the prompt reads 39 GB. The x5e rows (keep 2 and `Q4X_PREFILL_ADMIT=1`) are in the lane
-report if they landed.
+only 1,196 slots, and the prompt reads 39 GB. On x5e (keep 2) P1 took 7.36 s with decode 4.35 / 3.58. With `Q4X_PREFILL_ADMIT=1` it took 8.09 s with decode
+4.35 / 3.57: the same decode. So the stream batches are not the cause. Q12's attribution c133 showed the cause:
+16 readers cost Q8_0 decode 5-8 % (4.46 / 3.60 against 4.70 / 3.93). c144ab4 gives experts above 3 MB (Q8_0) 6
+readers again. Unmeasured at the lane's end: `prof11.sh` was queued.
+
+Same hour and tier (4,852 slots), IQ2_XS: x5e took 2.73 s for P512, d0616d2 5.94 s. Decode S1 / S2 / P512 was
+21.57 / 16.13 / 18.85 against 21.47 / 16.12 / 18.44.
 
 ## Correctness (`acc.sh`, ionice idle, Q12 accept.sh's configuration)
 

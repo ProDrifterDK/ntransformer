@@ -8,7 +8,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 FLAG=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/CLEAN_BOX
 export O=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/x5
 export LOG=$O/sessions.jsonl
-export NEW=${NEW:-$O/ntransformer-x5e}
+export NEW=${NEW:-$O/ntransformer-x5f}
 first=${1:-0}; last=${2:-6}
 for ((c = first; c <= last; c++)); do
   if ((c % 2 == 0)); then arms="sb on sa ob sc oc-n oc-b"; else arms="ob sa on sb oc-b sc oc-n"; fi
