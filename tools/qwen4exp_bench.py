@@ -374,7 +374,7 @@ def gate(a):
     g['prefill_q8_0_p1'] = {'metric': 'P1 76-token prompt time, ours / strata', 'row': r, 'gate1': '<= 1.0x',
                             'gate2': '<= 0.8x', 'gate1_pass': bool(r['ratio'] and r['ratio'] <= 1.0)}
     det = {}
-    for arm in ('ob', 'oa', 'oc', 'od'):
+    for arm in ('ob', 'oa', 'op', 'oc', 'od'):
         if arm in arms:
             det[arm] = {p: {'n': v.get('decode_tok_s', {}).get('n'), 'distinct_outputs': v['distinct_outputs'],
                             'distinct_logits': v.get('distinct_logits')} for p, v in arms[arm]['prompts'].items()}
