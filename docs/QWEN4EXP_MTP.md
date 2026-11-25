@@ -247,12 +247,46 @@ Q8_0 fine-tune):
   for this model to compare bits with): within +/-0.05 of Strata's 0.805 / 0.921 / 0.656 on the
   same prompts and head, plus a forced-wrong-draft test. A wrong MTP block cannot change committed
   output (verify guarantees it); it only lowers acceptance.
+- **The comparator (main's ruling, 2026-11-25).** The gated comparison is acceptance teacher-forced
+  on Strata's own token ids (`Q4X_MTP_REF`), so both drafters score identical text. On that protocol
+  ours is within the band on every prompt: S1 0.853 vs 0.805 (+0.048), S2 0.958 vs 0.921 (+0.037),
+  P512 0.671 vs 0.656 (+0.015) (Q7c, medians over Strata's reps 1-6, Box A,
+  `docs/benchmarks/9070xt-2026-11-24-q7c/README.md`). Free-running acceptance on our own greedy text
+  is **reported, not gated**. The two engines produce different texts, and Strata's own free-running
+  acceptance varies widely from rep to rep: S1 0.74-0.91 on Box A, 0.70-0.90 on Box A2.
+- Free-running acceptance on Box A2, n = 6 sessions per prompt, depth 3, min-p 0.5, 128 tokens, the
+  section-10 gate budgets. These are Q11's gated cycles 1-6: ours is arm `oa` (binary
+  `14032151252767fa`, tree `ca1eb4f` without the KL8 prefill change), Strata is config (a). Raw data:
+  `qwen38-engine/dumps/q11/c{1..6}-oa.json`, `strata-data/runs/q11-c{1..6}-sa.jsonl`.
+
+  | prompt | ours: median [min-max], distinct texts | Strata (a): median [min-max] |
+  |---|---|---|
+  | S1 | 0.924 [0.924-0.924], 1 text in 6 | 0.733 [0.696-0.903] |
+  | S2 | 0.949 [0.948-0.949], 2 | 0.908 [0.885-0.935] |
+  | P512 | 0.731 [0.581-0.989], 3 | 0.844 [0.629-0.929] |
+
+  Ours repeats its text when the VRAM tier repeats (4,534-4,537 slots here), so its spread on S1 and S2
+  is the spread of one or two texts, not of the drafter. Six more sessions at `Q4X_VRAM_GB=8.5`
+  (Q11 `detfix`, `c12{1..6}-oa-fix.json`, tiers 4,079-4,274) give six S1 texts: S1 0.940 [0.580-1.000],
+  S2 0.963 [0.949-0.979], P512 0.658 [0.589-0.989]. On S1, ours on its own text ranges from 0.58 to 1.00,
+  wider than the gap to Strata's median. The free-running numbers therefore describe the text more
+  than the drafter. The teacher-forced row is the one that compares drafters.
 - Exactness (decision 4): in single-lane modes (parity-gpu, parity-cpu) greedy with MTP is
   token-identical to greedy without; in default mixed mode it is repeatable (I7) and any
   difference from plain greedy is reported with its first step and the margin there.
 - On Q8_0, MTP **loses** speed on this box (Strata: S1 decode 1.92 -> 1.50 tok/s; a 4-token verify
   window routes more distinct experts and the extra misses come from the NVMe). The planner keeps
   MTP off there; MTP is a Box B / RAM-resident lever (DESIGN-v2b 1.5, L5).
+- Speed with MTP in R2, by tree. In Q7c, verify rows were token-major (a window cost about T decode steps),
+  and forced depth 3 lost on IQ2_XS: S1 20.29 vs plain 24.65 tok/s, P512 19.40 vs 33.31 (0.82x / 0.58x,
+  Box A). Q7d batches the window rows (multi-column GEMVs, `launch_verify_attn`, the MoE union). On Box A2
+  at the gate budgets (Q11), forced depth 3 now beats plain on IQ2_XS: 31.58 / 24.41 / 23.50 vs
+  24.34 / 17.54 / 18.98 tok/s (S1 / S2 / P512, 1.30x / 1.39x / 1.24x). On Q8_0 it still loses
+  (3.1-3.7 vs 4.2 tok/s, Q11 `od`). The planner still keeps MTP off in R2 (`plan_engine`), so the
+  planner's choice equals plain on this box. Whether R2 should enable MTP on files where it measures
+  faster (IQ2_XS) is left to the planner owner. MTP in the default mode is repeatable per request
+  (byte-identical logits for one P512 request, Q11 `mtpdiv`), but it holds a smaller VRAM tier (0.9 GB
+  reservation), so it is not bitwise equal to plain across sessions.
 
 ## 7a. The engine side (Q7c)
 

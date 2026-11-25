@@ -33,12 +33,12 @@ Strata). No cycle was flagged for an SSD slowdown.
 | | S1 | 4.15 [4.11-4.18] | 2.87 [2.72-2.94] | 1.45 | pass | |
 | | S2 | 3.55 [3.52-3.56] | 2.49 [2.46-2.54] | 1.43 | pass | |
 | | P512 | 3.62 [3.59-3.76] | 2.57 [2.46-2.80] | 1.41 | pass | min 1.33 < 1.5: miss |
-| Prefill IQ2_XS | P512 prompt tok/s vs (b) | 99.5 [99.1-99.8] | 202.6 [193.4-213.7] | **0.49** | >= 1.0: **MISS** | |
+| Prefill IQ2_XS | P512 prompt tok/s vs (b) | 99.5 [99.1-99.7] | 202.6 [193.4-213.7] | **0.49** | >= 1.0: **MISS** | |
 | | vs (a) (MTP sessions) | 92.8 [92.5-93.0] | 205.7 [199.9-223.3] | **0.45** | **MISS** | |
 | Prefill Q8_0 | P1 prompt s | 7.50 [7.49-7.57] | 9.53 [9.44-9.60] | 0.79 | <= 1.0: pass | <= 0.8: pass |
 | Determinism | exact default, both files, MTP on and off | see below | Strata: 1-6 distinct outputs of 6 per prompt | | 6 of 6: **MISS** | |
 | MTP exactness | parity-gpu (`Q4X_ACT_Q8=1`) | IQ2_XS MTP = plain `6016aeec93501ea8` (this tree); Q8_0 plain `12429824f2e34af5` (this tree), Q8_0 MTP = plain (q7d's E2E on its final code, not re-run here) | | | pass | |
-| | default mode | sessions: first divergence at token 3 (S1, 2 of 6 cycles), 35 (S2, 1 of 6), 11-29 (P512, 5 of 6); one request alone: none | | | reported | |
+| | default mode | sessions: first divergence at token 3 (S1, 3 of 6 cycles), 35 (S2, 1 of 6), 11-29 (P512, 5 of 6); one request alone: none | | | reported | |
 | Quality | KL(ours ‖ llama.cpp CPU) on Q5's KL set, exact default at the gate budgets | IQ2_XS 0.008193 / 0.008298; Q8_0 0.021912 / 0.022929 | Vulkan: IQ2_XS 0.009530 / 0.009869; Q8_0 0.011606 / 0.011952 | | IQ2_XS pass; Q8_0 **MISS** (parity mode 0.012489 / 0.012784: also above) | |
 
 A missed gate is reported as missed. Nothing in this table was re-run selectively or re-scored after a miss.
