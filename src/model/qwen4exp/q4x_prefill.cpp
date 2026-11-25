@@ -54,6 +54,7 @@ PrefillOptions PrefillOptions::from_env() {
             o.cpu_share = d;
     }
     o.exact = env_long("Q4X_PREFILL_EXACT", 0, 0, 1) != 0;
+    o.q8 = env_long("Q4X_PREFILL_Q8", 1, 0, 1) != 0;
     if (o.exact) o.cpu_share = 0.0;   // the share's lanes follow the chunk's routing counts
     if (const char* v = std::getenv("Q4X_PREFILL_SCORES"); v && *v) o.scores_path = v;
     if (const char* v = std::getenv("Q4X_PREFILL_MOE"); v && *v) {

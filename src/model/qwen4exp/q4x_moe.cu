@@ -131,8 +131,6 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     __shared__ float  s_s[kRouterMaxExperts];   // Q4X_ROUTE_PRIOR: the selection scores
     __shared__ double s_red[kWarps];
     __shared__ float  s_redf[kWarps];
-    __shared__ float  s_selw[kMaxExpertUsed];
-    __shared__ int    s_seli[kMaxExpertUsed];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = p.n_expert;
     const bool prior = p.prior_res && p.prior > 0.0f && !p.input_is_probs;
@@ -193,30 +191,34 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
         if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
         if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = prior ? s_p[c.i] : c.v; }   // only NaN left: -1 / 0
     }
-    if (lane < p.n_used) { s_seli[lane] = sel_i; s_selw[lane] = sel_w; }
-    __syncwarp();
 
-    if (tid == 0) {
-        // ggml_sum_rows (double accumulate, float result), ggml_clamp, ggml_div.
-        double acc = 0.0;
-        for (int k = 0; k < p.n_used; ++k) acc += (double)s_selw[k];
-        float wsum = (float)acc;
-        wsum = fmaxf(fminf(wsum, INFINITY), kRouterSumClamp);
-        const bool scaled = p.w_scale != 0.0f && p.w_scale != 1.0f;
-        for (int k = 0; k < p.n_used; ++k) {
-            float w = s_selw[k] / wsum;
-            if (scaled) w = gemv::mul_rn(w, p.w_scale);
-            ids[k] = s_seli[k];
-            weights[k] = w;
-        }
-        if (mail.host) {
-            // Each word carries this launch's tag next to its id, so the host accepts a word only
-            // once it holds this launch's value and needs no ordering between the stores (no
-            // system-scope fence).
-            const uint32_t tag = (uint32_t)(atomicAdd(mail.counter, 1) + 1) & kRouterMailTagMask;
+    // Lane k < n_used owns round k's pick. ggml_sum_rows (double accumulate in k order, float result),
+    // ggml_clamp, ggml_div: every lane runs the same k-ordered sum over the shuffled weights, so each
+    // gets the bits one thread's loop gave, and the n_used divisions and stores run in parallel.
+    double acc = 0.0;
+    for (int k = 0; k < p.n_used; ++k) acc += (double)__shfl_sync(0xffffffffu, sel_w, k);
+    float wsum = (float)acc;
+    wsum = fmaxf(fminf(wsum, INFINITY), kRouterSumClamp);
+    const bool scaled = p.w_scale != 0.0f && p.w_scale != 1.0f;
+    if (mail.host) {
+        // Each word carries this launch's tag next to its id, so the host accepts a word only once it
+        // holds this launch's value and needs no ordering between the stores (no system-scope fence).
+        // One wave-wide store: a volatile host store waits for its PCIe completion, and one store per
+        // word from a single thread paid that n_used times (gfx1201 ISA: s_wait_storecnt 0 around each
+        // flat_store scope:SCOPE_SYS).
+        int seq = 0;
+        if (lane == 0) seq = atomicAdd(mail.counter, 1) + 1;   // one increment per launch
+        const uint32_t tag = (uint32_t)__shfl_sync(0xffffffffu, seq, 0) & kRouterMailTagMask;
+        if (lane < p.n_used) {
             volatile int32_t* h = mail.host;
-            for (int k = 0; k < p.n_used; ++k) h[k] = (int32_t)(tag << kRouterMailIdBits | (uint32_t)(s_seli[k] + 1));
+            h[lane] = (int32_t)(tag << kRouterMailIdBits | (uint32_t)(sel_i + 1));
         }
+    }
+    if (lane < p.n_used) {
+        float w = sel_w / wsum;
+        if (scaled) w = gemv::mul_rn(w, p.w_scale);
+        ids[lane] = sel_i;
+        weights[lane] = w;
     }
 }
 

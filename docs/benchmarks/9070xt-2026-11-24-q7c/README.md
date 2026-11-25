@@ -56,3 +56,8 @@ rows are token-major: a window of T rows costs about T decode steps, with no mul
 no MoE union. The rows per committed token were 137/127, 131/127 and 160/127 (S1, S2, P512). In addition,
 the draft chain costs 2.0-2.4 ms per committed token (5.5-6.1 ms per chain, one host sync per draft step). These speed
 numbers come from a loaded box and are an A/B only; the authoritative gates are Q11's.
+
+Later (wp3, 2026-11-25): Q7d batched the verify rows. On Box A2, Q11 measured forced depth 3 above plain
+on IQ2_XS (1.30x / 1.39x / 1.24x) and still below it on Q8_0. The planner keeps MTP off in R2 either way.
+The acceptance comparator is now main's ruling: teacher-forced on Strata's ids is gated, and free-running
+is reported with its n = 6 spread. Both are in `docs/QWEN4EXP_MTP.md` section 7.
