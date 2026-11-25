@@ -41,6 +41,7 @@ struct GdnConvArgs {
     int T = 0;
     float eps = 1e-6f;              // f_norm_rms_eps; the L2 norm is x / sqrt(sum x^2 + eps)
     bool write_state = true;        // false (verify window): conv_state is read, never written
+    bool ggml = false;              // the llama.cpp CPU oracle's arithmetic (Q4X_PREFILL_Q8 prefill)
 };
 
 struct GdnDeltaArgs {
@@ -61,6 +62,7 @@ struct GdnDeltaArgs {
     int T = 0;
     float eps = 1e-6f;               // f_norm_rms_eps for the gated RMSNorm
     bool write_state = true;         // false (verify window): state is read, never written
+    bool ggml = false;               // the CPU oracle's arithmetic (Q4X_PREFILL_Q8 prefill)
 };
 
 // Verify windows (DESIGN-v2 5): with write_state = false both kernels run the T tokens of the

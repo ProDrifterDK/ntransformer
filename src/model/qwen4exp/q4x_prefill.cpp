@@ -57,6 +57,7 @@ PrefillOptions PrefillOptions::from_env() {
     o.q8 = env_long("Q4X_PREFILL_Q8", 1, 0, 1) != 0;
     if (o.exact) o.cpu_share = 0.0;   // the share's lanes follow the chunk's routing counts
     if (const char* v = std::getenv("Q4X_PREFILL_SCORES"); v && *v) o.scores_path = v;
+    if (const char* v = std::getenv("Q4X_PREFILL_DUMP"); v && *v) o.dump_dir = v;
     if (const char* v = std::getenv("Q4X_PREFILL_MOE"); v && *v) {
         if (std::string(v) == "gemv" || std::string(v) == "f16")
             o.moe_gemv = std::string(v) == "gemv";
@@ -78,6 +79,24 @@ void prefill_dump_scores(const std::string& path, int layer, int p0, int T, int6
     need(f != nullptr, "cannot open Q4X_PREFILL_SCORES");
     const bool ok = fwrite(hdr, sizeof hdr, 1, f) == 1 && fwrite(h.data(), sizeof(float), h.size(), f) == h.size();
     need(fclose(f) == 0 && ok, "short write to Q4X_PREFILL_SCORES");
+}
+
+void prefill_dump_rows(const std::string& dir, const char* name, int layer, int occ, const float* dev, size_t n,
+                       cudaStream_t s) {
+    std::vector<float> h(n);
+    need(cudaMemcpyAsync(h.data(), dev, n * sizeof(float), cudaMemcpyDeviceToHost, s) == cudaSuccess, "dump D2H");
+    need(cudaStreamSynchronize(s) == cudaSuccess, "dump sync");
+    prefill_dump_host(dir, name, layer, occ, h.data(), n);
+}
+
+void prefill_dump_host(const std::string& dir, const char* name, int layer, int occ, const float* h, size_t n) {
+    std::string key = name;
+    if (layer >= 0) key += "-" + std::to_string(layer);
+    if (occ > 0) key += ".dup" + std::to_string(occ);
+    FILE* f = fopen((dir + "/" + key + ".bin").c_str(), "ab");
+    need(f != nullptr, "cannot open a Q4X_PREFILL_DUMP file");
+    const bool ok = fwrite(h, sizeof(float), n, f) == n;
+    need(fclose(f) == 0 && ok, "short write to Q4X_PREFILL_DUMP");
 }
 
 PrefillGemm::PrefillGemm(cudaStream_t s, __half* wh, size_t wh_n, __half* xh, size_t xh_n, int tile, void* xpad,

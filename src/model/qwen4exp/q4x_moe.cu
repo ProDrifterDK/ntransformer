@@ -131,6 +131,7 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     __shared__ float  s_s[kRouterMaxExperts];   // Q4X_ROUTE_PRIOR: the selection scores
     __shared__ double s_red[kWarps];
     __shared__ float  s_redf[kWarps];
+    __shared__ float  s_run[kRouterMaxExperts / 16];   // RouterParams::ggml_avx512: the run sums
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int n = p.n_expert;
     const bool prior = p.prior_res && p.prior > 0.0f && !p.input_is_probs;
@@ -152,21 +153,54 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
         __syncthreads();
         m = s_redf[0];
         for (int w = 1; w < kWarps; ++w) m = fmaxf(m, s_redf[w]);
-        double sum = 0.0;
-        for (int e = tid; e < n; e += kThreads) {
-            const float y = expf(s_p[e] - m);
-            s_p[e] = y;
-            sum += (double)y;
-        }
+        if (p.ggml_avx512) {
+            // ggml_vec_soft_max_f32, __AVX512F__: y = ggml_v_expf(x - max) per 16-entry run, the run
+            // summed by _mm512_reduce_add_ps (float), sum += double(run sum) in run order; the tail
+            // (n % 16) as its scalar loop. One thread adds the runs, the order of the CPU loop.
+            const int runs = n / 16;
+            for (int e = tid; e < n; e += kThreads) {
+                const float d = gemv::add_rn(s_p[e], -m);
+                s_p[e] = e < runs * 16 ? gemv::expf_ggml_avx512(d) : gemv::expf_glibc(d);
+            }
+            __syncthreads();
+            for (int c = tid; c < runs; c += kThreads) {
+                float v[16];
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-        if (lane == 0) s_red[warp] = sum;
-        __syncthreads();
-        sum = 0.0;
-        for (int w = 0; w < kWarps; ++w) sum += s_red[w];
-        const float scale = (float)(1.0 / sum);
-        for (int e = tid; e < n; e += kThreads) s_p[e] = gemv::mul_rn(s_p[e], scale);
-        __syncthreads();
+                for (int q = 0; q < 16; ++q) v[q] = s_p[c * 16 + q];
+#pragma unroll
+                for (int q = 0; q < 8; ++q) v[q] = gemv::add_rn(v[q + 8], v[q]);
+#pragma unroll
+                for (int q = 0; q < 4; ++q) v[q] = gemv::add_rn(v[q + 4], v[q]);
+                s_run[c] = gemv::add_rn(gemv::add_rn(v[0], v[2]), gemv::add_rn(v[1], v[3]));
+            }
+            __syncthreads();
+            if (tid == 0) {
+                double acc = 0.0;
+                for (int c = 0; c < runs; ++c) acc += (double)s_run[c];
+                for (int e = runs * 16; e < n; ++e) acc += (double)s_p[e];
+                s_red[0] = acc;
+            }
+            __syncthreads();
+            const float scale = (float)(1.0 / s_red[0]);
+            for (int e = tid; e < n; e += kThreads) s_p[e] = gemv::mul_rn(s_p[e], scale);
+            __syncthreads();
+        } else {
+            double sum = 0.0;
+            for (int e = tid; e < n; e += kThreads) {
+                const float y = expf(s_p[e] - m);
+                s_p[e] = y;
+                sum += (double)y;
+            }
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+            if (lane == 0) s_red[warp] = sum;
+            __syncthreads();
+            sum = 0.0;
+            for (int w = 0; w < kWarps; ++w) sum += s_red[w];
+            const float scale = (float)(1.0 / sum);
+            for (int e = tid; e < n; e += kThreads) s_p[e] = gemv::mul_rn(s_p[e], scale);
+            __syncthreads();
+        }
     }
     if (probs_out)
         for (int e = tid; e < n; e += kThreads) probs_out[e] = s_p[e];
