@@ -230,8 +230,8 @@ uint64_t verify(Env& env, ExpertStore& s, int k, int layer, int expert, const ch
 // One batch end to end; sources: V/R/N per k, lowercase for the CPU lane.
 std::vector<uint64_t> run_batch(Env& env, ExpertStore& s, int layer, const std::vector<int32_t>& ids,
                                 const std::vector<uint8_t>& cpu, const char* phase, std::string* sources = nullptr,
-                                std::vector<int>* slots = nullptr) {
-    s.begin_layer(layer, ids.data(), (int)ids.size(), cpu.empty() ? nullptr : cpu.data());
+                                std::vector<int>* slots = nullptr, bool stream = false) {
+    s.begin_layer(layer, ids.data(), (int)ids.size(), cpu.empty() ? nullptr : cpu.data(), stream);
     std::vector<uint64_t> h(ids.size(), 0);
     std::vector<bool> done(ids.size(), false);
     for (size_t k = 0; k < ids.size(); ++k) {

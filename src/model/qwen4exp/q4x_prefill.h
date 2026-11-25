@@ -38,9 +38,14 @@
 // scan, attention and the reduce are the decode kernels on T rows.
 //
 // Expert loads go through the expert store (moe/expert_store.h) in demand batches of the union, so
-// I1-I3/I5 and the exclusive tiers hold unchanged. With Q4X_PREFILL_CPU_SHARE > 0 (Q8b) the CPU pool
-// computes a fixed share of the non-VRAM experts few tokens route to, from their host bytes (CPU lane
-// of the store: no VRAM slot, no dequant), while the GPU runs the rest; their rows are uploaded into Y.
+// I1-I3/I5 and the exclusive tiers hold unchanged. The batches are stream batches (Q4X_PREFILL_ADMIT=0,
+// the default): a 512-token chunk routes ~260 of a layer's 512 experts, ~12.5k over the model, about what
+// VRAM and RAM hold together, so admitting them evicted the experts the later layers would hit (an LRU scan:
+// IQ2_XS P512 read 15 GB, Box A2 Q12). A stream batch computes the resident experts in place and stages the
+// rest without changing either tier (moe/expert_store.h), and its prefetches are transient. With
+// Q4X_PREFILL_CPU_SHARE > 0 (Q8b) the CPU pool computes a fixed share of the non-VRAM experts few tokens
+// route to, from their host bytes (CPU lane of the store: no VRAM slot, no dequant), while the GPU runs the
+// rest; their rows are uploaded into Y.
 // Next-layer streaming (Q4X_PREFILL_PREDICT=1, the default): right after layer l's router, layer
 // l + 1's router runs on layer l's m2 rows (one SGEMM + top-k, read back with l's ids). Once layer l's
 // demand reads are queued, the store prefetches the predicted experts of layer l + 1 that are in
@@ -76,6 +81,10 @@
 //                        engine allocates at load, before the expert tier (0.37 GB at 512 tokens), so a
 //                        short prompt leaves that VRAM to the tier. Longer prompts run in several chunks.
 //   Q4X_PREFILL_RING_MB  next-layer stream budget in MB (default 1024; 0: no next-layer prefetch)
+//   Q4X_PREFILL_PREDICT_MIN  the predicted stream reads only experts that many of the chunk's rows predict
+//                        (default 2; a mispredicted read costs drive time the routed ones need). Timing only.
+//   Q4X_PREFILL_KEEP_TOKENS  stream batches admit the experts of the chunk's last N rows like a decode step
+//                        (default 2; 0 = stage every miss): decode goes on from there. Timing only.
 //   Q4X_PREFILL_PREDICT  1 (default): the next-layer stream reads the experts layer l + 1's router predicts
 //                        on layer l's rows; 0: the >= 90 % union rule. Timing only, never bits.
 //   Q4X_PREFILL_MOE      gemv (default): grouped expert kernels on q8_1 rows where the layer's pair has them
@@ -92,6 +101,9 @@
 //                        P512 1.5x, Q8_0 P76 ~5 %. 0 = every expert on the GPU, bits independent of residency.
 //   Q4X_PREFILL_Q8       1 (default): Q8_0 weights on q8_0 activations (above); 0: the FP16 GEMM for them
 //                        too (Q8a's arithmetic, the bits before KL8). Exact and repeatable either way.
+//   Q4X_PREFILL_ADMIT    0 (default): stream batches (above); 1: the prompt's misses are admitted to the
+//                        tiers like a decode step's (the rule before this option). Timing only at CPU share 0
+//                        (a share's lanes follow the VRAM residency, which admission changes).
 //   Q4X_PREFILL_EXACT    0 (default) / 1: chunk-invariant bits (C-set, DESIGN-v2 I6): every GEMM runs in
 //                        column tiles of kPrefillExactTile tokens (a partial last tile through padded
 //                        scratch), so the BLAS library sees one shape per call site whatever the chunk
@@ -143,7 +155,10 @@ struct PrefillOptions {
     bool   exact = false;      // Q4X_PREFILL_EXACT (forces cpu_share 0)
     bool   moe_gemv = true;    // Q4X_PREFILL_MOE=gemv (grouped expert kernels where the pair has them)
     bool   predict = true;     // Q4X_PREFILL_PREDICT (router-predicted next-layer stream)
+    int    predict_min = 2;    // Q4X_PREFILL_PREDICT_MIN (predicted tokens an expert needs to be prefetched)
+    int    keep_tokens = 2;    // Q4X_PREFILL_KEEP_TOKENS (stream batches admit the last rows' experts)
     bool   q8 = true;          // Q4X_PREFILL_Q8
+    bool   admit = false;      // Q4X_PREFILL_ADMIT (0: stream batches, the tiers keep their experts)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
     static PrefillOptions from_env();
 };
@@ -514,13 +529,16 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     if (I.opt.verbose)
         fprintf(stderr, "qwen4exp: prefill: chunk %d tokens (prompt %d, at most %d), %.2f GB of device scratch, "
                         "next-layer stream %.0f MB (%s), CPU share %.2f of the non-VRAM experts of <= %d tokens, exact %d, "
-                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d) (Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, "
-                        "Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, Q4X_PREFILL_EXACT, Q4X_PREFILL_MOE, Q4X_PREFILL_Q8)\n",
+                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d), admit %d, keep %d, predict-min %d "
+                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, "
+                        "Q4X_PREFILL_EXACT, Q4X_PREFILL_MOE, Q4X_PREFILL_Q8, Q4X_PREFILL_ADMIT, Q4X_PREFILL_KEEP_TOKENS, "
+                        "Q4X_PREFILL_PREDICT_MIN)\n",
                 P->C, I.opt.prefill_tokens,
                 I.opt.plan.prefill_chunk > 0 ? I.opt.plan.prefill_chunk : moe::kPrefillChunkMax, P->dev_bytes / 1e9,
                 P->opt.ring_bytes / 1048576.0, P->opt.predict ? "router-predicted" : ">= 90 % union rule",
                 P->opt.cpu_share, kPrefillCpuMaxTokens, (int)P->opt.exact, any_gemv ? " grouped kernels" : "",
-                any_q8x ? " q8_0 GEMMs" : "", any_f16 ? " FP16 GEMMs" : "", (int)q8, (int)f16_dense);
+                any_q8x ? " q8_0 GEMMs" : "", any_f16 ? " FP16 GEMMs" : "", (int)q8, (int)f16_dense,
+                (int)P->opt.admit, P->opt.keep_tokens, P->opt.predict_min);
     return P;
 }
 
@@ -600,7 +618,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     std::vector<int> cnt(NE), off(NE + 1), fill(NE), order, pend;
     std::vector<int32_t> batch_ids;
     std::vector<char> done;
-    std::vector<uint8_t> on_cpu(NE), cpu_flags;
+    std::vector<uint8_t> on_cpu(NE), cpu_flags, keep_e(NE), keep_flags;
     std::vector<moe::MissExpert> miss;
     std::vector<moe::CpuExpertJob> jobs;
     moe::ExpertStore& st = *I.streamer;
@@ -789,6 +807,11 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int e = 0; e < NE; ++e)
             if (cnt[e] && !st.in_vram(l, e)) order.push_back(e);
         union_sum += order.size();
+        // Q4X_PREFILL_KEEP_TOKENS: the experts the chunk's last rows route to are admitted as a decode step's
+        // (the next tokens route much like them); the rest of a stream batch is staged.
+        std::fill(keep_e.begin(), keep_e.end(), 0);
+        for (int t = std::max(0, T - P.opt.keep_tokens); t < T; ++t)
+            for (int k = 0; k < nu; ++k) keep_e[P.h_eids[t * nu + k]] = 1;
         // CPU share (Q4X_PREFILL_CPU_SHARE, DESIGN-v2b 6): of the experts not in VRAM that at most
         // kPrefillCpuMaxTokens tokens route to, the stable split (count desc, id asc; miss_split.h)
         // leaves the trailing share to the CPU pool, wherever they are stored (RAM or SSD): the lane,
@@ -928,7 +951,9 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             batch_ids.assign(order.begin() + (long)b0, order.begin() + (long)b0 + nb);
             cpu_flags.resize((size_t)nb);
             for (int k = 0; k < nb; ++k) cpu_flags[k] = on_cpu[batch_ids[k]];
-            st.begin_layer(l, batch_ids.data(), nb, share_l ? cpu_flags.data() : nullptr);
+            keep_flags.resize((size_t)nb);
+            for (int k = 0; k < nb; ++k) keep_flags[k] = keep_e[batch_ids[k]];
+            st.begin_layer(l, batch_ids.data(), nb, share_l ? cpu_flags.data() : nullptr, !P.opt.admit, keep_flags.data());
             ++batches;
             if (b0 == 0 && P.opt.predict && P.opt.ring_bytes > 0) {
                 // behind this batch's demand reads: the later batches' misses of a layer split by the slot
@@ -937,7 +962,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 pre.clear();
                 for (size_t i = (size_t)nb; i < order.size() && (pre.size() + 1) * eb <= P.opt.ring_bytes; ++i)
                     if (!st.in_vram(l, order[i]) && !st.in_ram(l, order[i])) pre.push_back(order[i]);
-                if (!pre.empty()) st.prefetch(l, pre.data(), (int)pre.size());
+                if (!pre.empty()) st.prefetch(l, pre.data(), (int)pre.size(), !P.opt.admit);
                 prefetched += pre.size();
                 if (pred_l) {
                     const auto tr = PClock::now();
@@ -950,13 +975,14 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                     for (int e = 0; e < NE; ++e)
                         if (cnt2[e]) {
                             pred_prev.push_back(e);
-                            if (!st.in_vram(l + 1, e) && !st.in_ram(l + 1, e)) pre.push_back(e);
+                            if (cnt2[e] >= P.opt.predict_min && !st.in_vram(l + 1, e) && !st.in_ram(l + 1, e))
+                                pre.push_back(e);
                         }
                     pred_n += pred_prev.size();
                     std::stable_sort(pre.begin(), pre.end(), [&](int a, int b) { return cnt2[a] > cnt2[b]; });
                     const size_t eb1 = I.streamer->ram_slot_bytes(l + 1);
                     pre.resize(std::min(pre.size(), P.opt.ring_bytes / eb1));
-                    if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size());
+                    if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                     prefetched += pre.size();
                 }
             }
@@ -969,7 +995,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 pre.clear();
                 for (int e = 0; e < NE && (pre.size() + 1) * eb <= P.opt.ring_bytes; ++e)
                     if (!st.in_vram(l + 1, e) && !st.in_ram(l + 1, e)) pre.push_back(e);
-                if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size());
+                if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                 prefetched += pre.size();
             }
             done.assign(nb, 0);

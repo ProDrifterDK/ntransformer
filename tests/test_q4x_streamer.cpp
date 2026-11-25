@@ -695,7 +695,9 @@ void test_union_and_errors(Env& env, Json& js) {
         check(threw, "I3: expert id out of range rejected");
     }
     {
-        Streamer s(env.config(f, 12, 12), rd);
+        ExpertStoreConfig ec = env.config(f, 12, 12);
+        ec.merge_max = 0;   // one failed request = one failed expert here (merged failures: test_moe_store [merge])
+        Streamer s(ec, rd);
         fail_off = dio_span(env.sy.base[5][1] + 33 * kLen, kLen, 4096).offset;   // layer 5 expert 33, part up
         std::vector<int32_t> ids{31, 32, 33, 34};
         bool threw = false;

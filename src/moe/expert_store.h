@@ -43,6 +43,14 @@
 //
 // Refs stay in the caller's k order whatever the arrival order (I4).
 //
+// Stream batches (begin_layer(..., stream = true), the prefill's under Q4X_PREFILL_ADMIT=0): a prompt
+// routes about half of every layer's experts, more than both tiers hold, so admitting them would evict
+// the experts later layers (and the next prompt) hit. A stream batch stages instead: a GPU-lane expert
+// not in VRAM takes a VRAM slot (a free one, else the SLRU tail as in a normal batch) and leaves VRAM
+// again at end_layer (the slot returns free); a RAM hit is copied up and stays in the arena; a file read
+// (either lane) and a consumed transient prefetch (prefetch(..., transient = true)) leave the arena at
+// end_layer. Once a prompt's first layers have freed staging slots, later stream batches evict nothing.
+//
 // Invariants. I1-I3 and I5 are checked in every build (the cost is noise next to a read); a
 // violation throws std::logic_error naming the invariant. With check_invariants (default on in
 // builds without NDEBUG) the store also scans its whole state after every batch:
@@ -56,8 +64,9 @@
 //   I5  every O_DIRECT buffer, offset and length is DIO-aligned (direct_reader).
 //   I7  (VictimPolicy::Ordered, the default) the VRAM tier is a function of the demand sequence
 //       alone: the victim is the SLRU tail outside the current batch, waited for when fenced,
-//       never chosen by fence or I/O timing, and only begin_layer and commit_tokens (swaps)
-//       change VRAM membership (prefetch, reads, demotions, end_layer never do).
+//       never chosen by fence or I/O timing, and only begin_layer, commit_tokens (swaps) and the
+//       end_layer of a stream batch (its staged experts leave) change VRAM membership (prefetch,
+//       reads, demotions and other end_layers never do).
 //       stats().vram_digest hashes every VRAM membership change so runs can be compared.
 //       VictimPolicy::SkipFenced (T1.5)
 //       passes over fenced victims and is timing-dependent.
@@ -142,6 +151,11 @@ struct ExpertStoreConfig {
     // while the store has fewer reads in flight than reader threads, each part is split into
     // about idle / parts requests of at least chunk_min bytes. 0 = off.
     size_t chunk_min = 0;
+    // Merged reads (only with read_chunk == 0 and chunk_min == 0): the file reads one begin_layer or
+    // prefetch call submits are sorted by offset, and parts whose aligned spans touch (the same part of
+    // consecutive experts) are read in one request of at most merge_max bytes, copied out of the reader's
+    // bounce buffer (Strata's merge rule). 0 = one request per part.
+    size_t merge_max = size_t(4) << 20;
     // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
     // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
     bool part_h2d = true;
@@ -227,8 +241,10 @@ public:
     // Demand batch for one layer; ids may repeat (repeats share a slot and a lane: the lane of
     // the first occurrence). cpu may be null (all GPU lane); cpu[k] is ignored for experts
     // already in VRAM (the lane split covers non-VRAM experts only, DESIGN-v2b 4.2).
-    // Must be followed by end_layer() before the next begin_layer().
-    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu = nullptr);
+    // Must be followed by end_layer() before the next begin_layer(). stream: a stream batch (above);
+    // keep[k] != 0 (may be null) admits expert k of a stream batch as a normal batch would.
+    void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu = nullptr, bool stream = false,
+                     const uint8_t* keep = nullptr);
     const ExpertRef& ref(int k) const;
     int batch_size() const;
     // GPU lane: enqueues the H2D of every expert part whose reads have landed, as each lands
@@ -247,8 +263,8 @@ public:
 
     // Prefetch into the admission part at PREFETCH priority. Never blocks, never evicts a busy
     // or claimed slot (I2); experts already in either tier are skipped, and requests that find
-    // no evictable slot are dropped.
-    void prefetch(int layer, const int32_t* ids, int n);
+    // no evictable slot are dropped. transient: the entry leaves the arena once a stream batch used it.
+    void prefetch(int layer, const int32_t* ids, int n, bool transient = false);
 
     // Blocks until every read this store submitted has finished.
     void drain_reads();

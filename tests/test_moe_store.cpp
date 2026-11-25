@@ -323,11 +323,12 @@ Run stress(Env& env, int threads, int max_delay_us, uint64_t seed, int batches, 
         if (b % 3 == 0) {
             int32_t pf[4];
             for (auto& p : pf) p = (int32_t)(rng() % kE);
-            s.prefetch((layer + 1) % kL, pf, 4);
+            s.prefetch((layer + 1) % kL, pf, 4, b % 2 == 0);   // every other one transient (stream reads)
         }
         std::string src;
         std::vector<int> sl;
-        out.hashes.push_back(run_batch(env, s, layer, ids, cpu, "stress", &src, &sl));
+        // every fifth batch a stream batch (the prefill's): staged misses, VRAM decisions still I7
+        out.hashes.push_back(run_batch(env, s, layer, ids, cpu, "stress", &src, &sl, b % 5 == 4));
         out.sources.push_back(src);
         out.slots.push_back(sl);
     }
@@ -499,6 +500,141 @@ void test_poll(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// Stream batches (the prefill's, Q4X_PREFILL_ADMIT=0). Failure modes: a staged miss left in VRAM after
+// end_layer (the prompt grows into the tier); a VRAM-resident expert evicted, or an arena entry evicted, by a
+// stream batch that finds the free slots it needs; a RAM hit moved out of the arena (exclusive-tier upload);
+// a stream file read (either lane) or a consumed transient prefetch left in the arena; a non-transient arena
+// entry freed because a stream batch read it; wrong bytes from a staging slot; a normal batch after a stream
+// one not admitting again; VRAM decisions of stream batches depending on reader timing (I7, in i7_stress).
+std::string tiers_of(ExpertStore& s, int l0, int l1) {
+    std::string m;
+    for (int l : {l0, l1})
+        for (int e = 0; e < kE; ++e) m += s.in_vram(l, e) ? (s.in_ram(l, e) ? 'B' : 'V') : (s.in_ram(l, e) ? 'R' : '.');
+    return m;
+}
+
+void test_stream(Env& env, std::string& js) {
+    std::printf("[stream] stream batches stage their misses: tier membership unchanged once free slots exist\n");
+    const int before = g_fail;
+    Reader rd(ReaderConfig{4, false, {}});
+    const int f = rd.open_file(env.sy.path);
+    ExpertStore s(env.config(f, 4, 6), rd);   // class 0 (layers 0, 3): 8 VRAM, 12 RAM slots
+    std::string src;
+    run_batch(env, s, 0, range_ids(0, 8), {}, "stream-fill", &src);
+    run_batch(env, s, 3, range_ids(0, 6), {}, "stream-fill", &src);   // (0,0..5) demoted into the arena
+    check(s.in_vram(0, 6) && s.in_ram(0, 0) && !s.in_vram(0, 0), "setup: VRAM (0,6..7) (3,0..5), arena (0,0..5)");
+    const std::vector<int32_t> mix = {6, 0, 1, 20, 21};   // VRAM hit, two RAM hits, two file reads
+    // First stream batch: no free slot yet, so its 4 staged experts take the 4 coldest VRAM slots (their
+    // experts demoted into the arena, not lost); afterwards those slots and the 2 file staging slots are free.
+    run_batch(env, s, 0, mix, {}, "stream-1", &src, nullptr, true);
+    check(src.substr(src.size() - 5) == "VRRNN", "stream sources V R R N N (got " + src.substr(src.size() - 5) + ")");
+    check(s.in_vram(0, 6) && !s.in_vram(0, 0) && !s.in_vram(0, 20) && !s.in_vram(0, 21),
+          "staged experts left VRAM at end_layer, the hit stayed");
+    check(s.in_ram(0, 0) && s.in_ram(0, 1), "RAM hits stayed in the arena");
+    check(!s.in_ram(0, 20) && !s.in_ram(0, 21), "stream file reads left the arena");
+    check(exclusive(s), "exclusive after a stream batch");
+    // Second identical stream batch: free slots exist, so nothing is evicted or demoted.
+    const std::string m1 = tiers_of(s, 0, 3);
+    const StoreStats a = s.stats();
+    run_batch(env, s, 0, mix, {}, "stream-2", &src, nullptr, true);
+    const StoreStats b = s.stats();
+    check(tiers_of(s, 0, 3) == m1, "membership unchanged by a stream batch with free slots");
+    check(b.vram_evictions == a.vram_evictions && b.ram_evictions == a.ram_evictions && b.demotions == a.demotions,
+          "no eviction or demotion (" + std::to_string(b.vram_evictions - a.vram_evictions) + " / " +
+              std::to_string(b.ram_evictions - a.ram_evictions) + " / " + std::to_string(b.demotions - a.demotions) + ")");
+    check(b.nvme_misses == a.nvme_misses + 2 && b.ram_hits == a.ram_hits + 2 && b.vram_hits == a.vram_hits + 1,
+          "the second stream batch read its 2 misses again");
+    // CPU lane in a stream batch: the file read is transient, the RAM hit stays.
+    run_batch(env, s, 0, {40, 0}, {1, 1}, "stream-cpu", &src, nullptr, true);
+    check(!s.in_ram(0, 40) && !s.in_vram(0, 40) && s.in_ram(0, 0), "CPU-lane stream read left the arena, hit stayed");
+    // Transient prefetch: freed once a stream batch used it; an unused one stays as an admission entry; a
+    // normal prefetch read by a stream batch stays.
+    const int32_t tp[2] = {30, 31}, np[1] = {32};
+    s.prefetch(0, tp, 2, true);
+    s.prefetch(0, np, 1);
+    s.drain_reads();
+    check(s.in_ram(0, 30) && s.in_ram(0, 31) && s.in_ram(0, 32), "prefetches landed in the arena");
+    run_batch(env, s, 0, {30, 32}, {}, "stream-prefetched", &src, nullptr, true);
+    check(src.substr(src.size() - 2) == "RR", "prefetched experts are RAM hits");
+    check(!s.in_ram(0, 30) && s.in_ram(0, 31) && s.in_ram(0, 32) && !s.in_vram(0, 30) && !s.in_vram(0, 32),
+          "consumed transient prefetch freed; unused transient and normal prefetch kept");
+    // A normal batch afterwards admits as before (into a free slot: no eviction).
+    const uint64_t ev = s.stats().vram_evictions;
+    run_batch(env, s, 0, {20, 31}, {}, "stream-then-admit", &src);
+    check(s.in_vram(0, 20) && s.in_vram(0, 31) && !s.in_ram(0, 31) && s.stats().vram_evictions == ev,
+          "normal batch admits into the free slots");
+    // keep[k] (Q4X_PREFILL_KEEP_TOKENS): that expert of a stream batch is admitted like a normal batch's.
+    {
+        const int32_t kid[2] = {50, 51};
+        const uint8_t keep[2] = {1, 0};
+        s.begin_layer(0, kid, 2, nullptr, true, keep);
+        s.wait_all();
+        for (int k = 0; k < 2; ++k) verify(env, s, k, 0, kid[k], "stream-keep");
+        s.end_layer(env.vs);
+        check(s.in_vram(0, 50) && !s.in_vram(0, 51) && !s.in_ram(0, 51), "kept expert admitted, the other staged");
+    }
+    check(exclusive(s), "exclusive after the stream phase");
+    js += ",\"stream\":{\"sources\":\"" + src + "\",\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
+// Merged reads (merge_max, the default; every other phase but i7_stress run A reads merged and checks the bytes).
+// Failure modes: consecutive experts' parts not merged (one request per part), parts merged across a gap (bytes
+// read for nothing) or past merge_max, a merged piece copied to the wrong slot or offset (the shared page of two
+// touching spans), a part completed twice or never (an H2D before its bytes, or a batch that never ends).
+void test_merge(Env& env, std::string& js) {
+    std::printf("[merge] touching parts of consecutive experts read in one request, gaps and merge_max respected\n");
+    const int before = g_fail;
+    Reader rd(ReaderConfig{4, false, {}});
+    const int f = rd.open_file(env.sy.path);
+    auto requests = [&](size_t merge_max, int layer, const std::vector<int32_t>& ids, const std::vector<uint8_t>& cpu) {
+        ExpertStoreConfig cfg = env.config(f, 8, 8);
+        cfg.merge_max = merge_max;
+        ExpertStore s(cfg, rd);
+        run_batch(env, s, layer, ids, cpu, "merge");   // every expert's bytes checked against the file
+        const StoreStats st = s.stats();
+        check(exclusive(s), "exclusive after a merged batch");
+        return st.read_requests;
+    };
+    const uint64_t m4 = requests(4 << 20, 0, range_ids(10, 4), {});   // 3 parts x 4 x 368,672 B: one request per part
+    const uint64_t m0 = requests(0, 0, range_ids(10, 4), {});
+    const uint64_t gap = requests(4 << 20, 0, {10, 12, 14}, {});        // no two spans touch
+    const uint64_t cap = requests(800 << 10, 0, range_ids(10, 4), {});  // two parts per request at most
+    const uint64_t cpu = requests(4 << 20, 2, range_ids(20, 3), {1, 1, 1});   // fused gate_up layer, CPU lane
+    check(m4 == 3 && m0 == 12, "4 consecutive misses: 3 merged requests (got " + std::to_string(m4) + "), 12 unmerged (" +
+                                   std::to_string(m0) + ")");
+    check(gap == 9, "spans with gaps are not merged (got " + std::to_string(gap) + " requests for 9 parts)");
+    check(cap == 6, "merge_max caps a request (got " + std::to_string(cap) + ", want 6)");
+    check(cpu == 2, "CPU-lane reads merge too (got " + std::to_string(cpu) + ", want 2)");
+    {   // a failed merged request fails every expert in it: all dropped, the batch aborts, a retry reads them
+        std::atomic<bool> fail{true};
+        Reader bad(ReaderConfig{2, false, [&](const ReadRequest& q) {
+                                    if (fail.load() && !q.pieces.empty()) throw std::runtime_error("injected merged failure");
+                                }});
+        ExpertStore s(env.config(bad.open_file(env.sy.path), 8, 8), bad);
+        const std::vector<int32_t> ids = range_ids(10, 4);
+        bool threw = false;
+        try {
+            s.begin_layer(0, ids.data(), (int)ids.size());
+            s.wait_all();
+            s.end_layer(env.vs);
+        } catch (const std::runtime_error& e) {
+            threw = std::strstr(e.what(), "injected") != nullptr;
+        }
+        bool dropped = true;
+        for (int e : ids) dropped = dropped && !s.in_vram(0, e) && !s.in_ram(0, e);
+        check(threw && dropped && s.stats().read_errors == 4, "merged failure: surfaced, 4 experts dropped (" +
+                                                                   std::to_string(s.stats().read_errors) + " errors)");
+        fail = false;
+        s.drain_reads();
+        run_batch(env, s, 0, ids, {}, "merge-retry");
+        check(exclusive(s) && s.in_vram(0, 10), "merged retry after a failure");
+    }
+    js += ",\"merge\":{\"requests\":[" + std::to_string(m4) + "," + std::to_string(m0) + "," + std::to_string(gap) + "," +
+          std::to_string(cap) + "," + std::to_string(cpu) + "]}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -546,6 +682,8 @@ int main(int argc, char** argv) {
         test_i7_fence(env, js);
         test_i7_stress(env, js);
         test_poll(env, js);
+        test_stream(env, js);
+        test_merge(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

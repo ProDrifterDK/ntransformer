@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <stdexcept>
 #include <system_error>
@@ -187,7 +188,21 @@ struct Reader::Impl {
             if (cfg.test_hook) cfg.test_hook(job.req);
             const File& f = file(job.req.file);
             const auto t0 = std::chrono::steady_clock::now();
-            pread_full(f, job.req.offset, job.req.len, job.req.dst);
+            if (job.req.pieces.empty()) {
+                pread_full(f, job.req.offset, job.req.len, job.req.dst);
+            } else {   // merged read: this thread's bounce buffer, kept for its next one
+                thread_local std::unique_ptr<uint8_t, decltype(&std::free)> bounce(nullptr, &std::free);
+                thread_local size_t cap = 0;
+                if (job.req.len > cap) {
+                    void* p = nullptr;
+                    const size_t want = round_up(job.req.len, size_t(1) << 20);
+                    if (posix_memalign(&p, std::max<size_t>(f.mem_align, 4096), want) != 0) throw std::bad_alloc();
+                    bounce.reset(static_cast<uint8_t*>(p));
+                    cap = want;
+                }
+                pread_full(f, job.req.offset, job.req.len, bounce.get());
+                for (const ReadPiece& pc : job.req.pieces) std::memcpy(pc.dst, bounce.get() + pc.off, pc.len);
+            }
             const auto t1 = std::chrono::steady_clock::now();
             busy_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count(),
                               std::memory_order_relaxed);
@@ -254,7 +269,11 @@ int Reader::threads() const { return (int)impl_->workers.size(); }
 
 void Reader::submit(const ReadRequest& req, ReadGroup* group) {
     const File& f = impl_->file(req.file);
-    impl_->check_i5(f, req.offset, req.len, req.dst);
+    // A merged read's pieces are copied out of the aligned bounce buffer: only offset and length are I5's.
+    impl_->check_i5(f, req.offset, req.len, req.pieces.empty() ? req.dst : reinterpret_cast<void*>(f.mem_align));
+    for (const ReadPiece& pc : req.pieces)
+        if (!pc.dst || !pc.len || pc.off + pc.len > req.len)
+            throw std::invalid_argument("direct reader: merged read piece outside the request");
     const int p = (int)req.prio;
     if (p < 0 || p >= kReadPriorityCount) throw std::invalid_argument("direct reader: bad priority");
     if (group) group->add();
