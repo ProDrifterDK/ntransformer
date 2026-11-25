@@ -1,0 +1,176 @@
+{
+ "format": "qwen4exp-kl-v1",
+ "rule": "per label, mean over every position of every prompt: KL(test || ref) and KL(ref || test) each <= the 'vulkan' label's (ref = llama.cpp CPU oracle); no non-finite logits",
+ "baseline": "vulkan",
+ "summary": {
+  "vulkan": {
+   "prompts": [
+    "prose",
+    "code",
+    "chat",
+    "spanish"
+   ],
+   "positions": 1989,
+   "kl_test_ref_mean": 0.00952958801934436,
+   "kl_ref_test_mean": 0.009868763585617946,
+   "top1_agree": 0.9597787833081951,
+   "kl_test_ref_max": 0.4682497949807103,
+   "kl_ref_test_max": 0.5491127976758053,
+   "nonfinite": 0
+  },
+  "n-iq2": {
+   "prompts": [
+    "prose",
+    "code",
+    "chat",
+    "spanish"
+   ],
+   "positions": 1989,
+   "kl_test_ref_mean": 0.009145593739258991,
+   "kl_ref_test_mean": 0.009263487136013564,
+   "top1_agree": 0.9617898441427853,
+   "kl_test_ref_max": 0.6915785667711468,
+   "kl_ref_test_max": 0.7671397868944962,
+   "nonfinite": 0
+  }
+ },
+ "gate": {
+  "n-iq2": {
+   "same_prompts_as_baseline": true,
+   "kl_test_ref": [
+    0.009145593739258991,
+    0.00952958801934436
+   ],
+   "kl_ref_test": [
+    0.009263487136013564,
+    0.009868763585617946
+   ],
+   "pass": true
+  }
+ },
+ "all_pass": true,
+ "entries": [
+  {
+   "prompt": "prose",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-prose-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-prose-vk/result_output.bin",
+   "positions": 512,
+   "test_sha256": "16ffc086d9ff936c01e69b92e6a3001e9f47fdf3b5659f2546770a1eae3dc392",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.007231381603282634,
+   "kl_ref_test_mean": 0.007406928543919909,
+   "kl_test_ref_median": 0.002047713352962081,
+   "kl_test_ref_p99": 0.06420537733760025,
+   "kl_test_ref_max": 0.13245890450886472,
+   "top1_agree": 0.955078125
+  },
+  {
+   "prompt": "prose",
+   "label": "n-iq2",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-prose-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-iq2-prose.logits.f32",
+   "positions": 512,
+   "test_sha256": "2311401a6314608911c9b84c7e4047fca4fbf3c27d1c20bb2dc01b85de1a8696",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.006883805265209784,
+   "kl_ref_test_mean": 0.007016922565729299,
+   "kl_test_ref_median": 0.0017347184318722288,
+   "kl_test_ref_p99": 0.06628099036886662,
+   "kl_test_ref_max": 0.11578703375781256,
+   "top1_agree": 0.9609375
+  },
+  {
+   "prompt": "code",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-code-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-code-vk/result_output.bin",
+   "positions": 512,
+   "test_sha256": "3516bc7e8d85bfa66f1c3be0f6fbb2e989e27be90050d78dc39bb8c7598d23a2",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.012369941570014316,
+   "kl_ref_test_mean": 0.012423649092034797,
+   "kl_test_ref_median": 0.0049391458282012956,
+   "kl_test_ref_p99": 0.07343041082222505,
+   "kl_test_ref_max": 0.15308250952190483,
+   "top1_agree": 0.953125
+  },
+  {
+   "prompt": "code",
+   "label": "n-iq2",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-code-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-iq2-code.logits.f32",
+   "positions": 512,
+   "test_sha256": "393cca7d275351cbdc8b04ff7faf22df52223f32bc6f79615ec27f6f1d5d4fb4",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.011714455494694008,
+   "kl_ref_test_mean": 0.011844766090506255,
+   "kl_test_ref_median": 0.005008938987692119,
+   "kl_test_ref_p99": 0.07821851172721395,
+   "kl_test_ref_max": 0.1533313922221041,
+   "top1_agree": 0.947265625
+  },
+  {
+   "prompt": "chat",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-chat-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-chat-vk/result_output.bin",
+   "positions": 496,
+   "test_sha256": "d67e0e1ef94d3beb52a305b945add144380cb0319333d85dbe545c43513865ed",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.013602838239790829,
+   "kl_ref_test_mean": 0.014438768373785823,
+   "kl_test_ref_median": 0.004482900668219151,
+   "kl_test_ref_p99": 0.10822805304240052,
+   "kl_test_ref_max": 0.4682497949807103,
+   "top1_agree": 0.9556451612903226
+  },
+  {
+   "prompt": "chat",
+   "label": "n-iq2",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-chat-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-iq2-chat.logits.f32",
+   "positions": 496,
+   "test_sha256": "ba9299d8b0b01d801dcbb9c418d58d0e6e55fe6ff7d5d997ffce663f468081c4",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.01098090011401955,
+   "kl_ref_test_mean": 0.011458185544957377,
+   "kl_test_ref_median": 0.0037166839038093626,
+   "kl_test_ref_p99": 0.11737431941224998,
+   "kl_test_ref_max": 0.6915785667711468,
+   "top1_agree": 0.9637096774193549
+  },
+  {
+   "prompt": "spanish",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-spanish-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-spanish-vk/result_output.bin",
+   "positions": 469,
+   "test_sha256": "55cae7e739fed5745bbd180d1781e9c4d113f1b5cd1630c0d0bb36b08965097a",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.004629990061432074,
+   "kl_ref_test_mean": 0.004934085093363573,
+   "kl_test_ref_median": 0.00012247933284645482,
+   "kl_test_ref_p99": 0.062051267171306566,
+   "kl_test_ref_max": 0.21816086787479855,
+   "top1_agree": 0.976545842217484
+  },
+  {
+   "prompt": "spanish",
+   "label": "n-iq2",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-iq2-spanish-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-iq2-spanish.logits.f32",
+   "positions": 469,
+   "test_sha256": "0238725e6a301162e997db34bfc5a1641f2b041f084ab52a860b4f2c4454e0e6",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.006869402946186983,
+   "kl_ref_test_mean": 0.006577039000510698,
+   "kl_test_ref_median": 0.00010345641009275929,
+   "kl_test_ref_p99": 0.12784486346830873,
+   "kl_test_ref_max": 0.6756162563724039,
+   "top1_agree": 0.976545842217484
+  }
+ ],
+ "ntransformer_sha": "none",
+ "tool_sha": "d7be2351b16f36e5c25a9b859e4df0d61f461c8c"
+}

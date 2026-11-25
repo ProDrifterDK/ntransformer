@@ -1,9 +1,13 @@
 # z5: Q8_0 batched prefill in the CPU oracle's exact arithmetic (Phase 3B wave 5)
 
-Engine commit 5a1b164 (`feature/q4x-p3w5-z`, from d0616d2), HIP binary sha256 `738afeac69ece10c`. KL set: Q5's
+Validated binary: commit d7be235 (`feature/q4x-p3w5-z`, from d0616d2: 5a1b164 + d7be235), HIP binary sha256
+`aff53fb2461de20c` (frozen as the z5 lane's `outputs/bin/n`). The first KL run below used 5a1b164's binary
+(`738afeac69ece10c`); d7be235 changes only the K18 table-form instantiation (decode bits restored, see Acceptance), and
+the final KL and acceptance runs (`kl-n.txt`, `kl-n-iq2.txt`, `acc.txt`) are from `aff53fb2461de20c`. KL set: Q5's
 four prompts (`../2026-11-24-q5/kl-set.json`, 1,989 prompt positions), references: Q5's llama.cpp CPU dumps
-(`-ub 512`, e6d624b9a) and its Vulkan dumps. Correctness runs only (ionice idle), Q12 kl.sh budgets.
-
+(`-ub 512`, e6d624b9a) and its Vulkan dumps. Correctness runs only (ionice idle), Q12 kl.sh budgets. The final
+logits are in `hermes-cold/qwen38-dumps/z5/kl-n/` (`SHA256.txt`), the oracle chat per-op dump in
+`hermes-cold/qwen38-dumps/z5/oracle-chat/`.
 ## Result
 
 | | KL(ours ‖ cpu) | KL(cpu ‖ ours) | top-1 | logits vs the CPU oracle |
@@ -11,8 +15,50 @@ four prompts (`../2026-11-24-q5/kl-set.json`, 1,989 prompt positions), reference
 | llama.cpp Vulkan (baseline) | 0.011606 | 0.011952 | 0.9628 | |
 | d0616d2 default (Q12 gate) | 0.013804 | 0.013986 | 0.9578 | |
 | **5a1b164 default** | **0.000099** | **0.000102** | 0.9985 | prose, code, spanish: byte-identical (sha256 equal); chat: rows 0-457 byte-identical |
+| **d7be235 default** (`kl-n.txt`) | **0.000099** | **0.000102** | 0.9985 | same as 5a1b164 |
 
-Per prompt (5a1b164): prose 0 / 0, code 0 / 0, spanish 0 / 0, chat 0.000397 / 0.000408.
+Per prompt (5a1b164 and d7be235): prose 0 / 0, code 0 / 0, spanish 0 / 0, chat 0.000397 / 0.000408.
+
+IQ2_XS on d7be235 (`kl-n-iq2.txt`): KL 0.009146 / 0.009263 against Vulkan's 0.009530 / 0.009869: still a pass, with a
+thinner margin than d0616d2's 0.008193 / 0.008298 (Q12 gate: 0.008338 / 0.008295). IQ2_XS's own weight-type paths are
+not oracle-exact, so the shared changes (exp, norms, router order, attention) reshuffle its noise rather than remove
+it. Per prompt: prose 0.006884, code 0.011714, chat 0.010981, spanish 0.006869 (Vulkan 0.007231 / 0.012370 / 0.013603 /
+0.004630).
+
+## Acceptance (`acc.txt`, binary `aff53fb2461de20c`)
+
+| check | sha (first 16) | expected |
+|---|---|---|
+| Q8_0 parity `Q4X_ACT_Q8=1` S1 | `12429824f2e34af5` | recorded, unchanged |
+| IQ2_XS parity `Q4X_ACT_Q8=1` S1 | `6016aeec93501ea8` | recorded, unchanged |
+| token path (`Q4X_PREFILL=0`) | `53cb28b3d00dbe34` | recorded, unchanged |
+| Q8_0 `Q4X_PREFILL_Q8=0` | `c04eeb2ba8cee6e2` | Q8a's bits, unchanged |
+| IQ2_XS `Q4X_PREFILL_Q8=0` S1 | `3845dad5029c7b04` | unchanged |
+| Q8_0 default S1, VRAM 6 / 6 again / 4 | `04c6fe8e573c34db` x3 | new default, repeatable and tier-invariant |
+| IQ2_XS default S1 VRAM 8 | `6a48508206a61cdc` | new default (d0616d2: `1ad33de3050e6c35`) |
+| `Q4X_PREFILL_EXACT=1` P512 chunk 512 / 64 | `8953ad935b0dfcb7` both | chunk invariance holds |
+
+5a1b164 alone moved the Q8_0 parity sha (par-q8 read `09a945ea`): the compiler folded a `sqrtf` / `__fsqrt_rn` select
+inside a kernel shared with decode. Bisected with frozen intermediate binaries; d7be235 splits that kernel into two
+instantiations and restores the recorded sha.
+
+Unit test `test_q4x_prefill_q8` (78 checks): the GEMMs match bitwise, and the math ports match this host's glibc and
+AVX-512 bitwise over 3.1M inputs each; a deliberate mutant (wrong GEMM sum order) failed 65 of 78. Both builds pass with
+no warnings in touched files; `ctest -R "test_q4x|test_moe|test_quant"` on HIP 20/20.
+
+## Open items
+
+- **Chat row 458, layer 15**: one mismatch remains (`ffn_out-15` row 458, 403 of 2,560 values off by one ulp). Its
+  inputs, expert ids and router weights are all bit-equal; the row's router weights hold an exact tie (experts 503 and
+  65). Cause not found. It is the only source of the chat prompt's KL 0.000397 (rows 458-495).
+- **Not mirrored**: chunks under 64 tokens (the oracle's one-chunk FA; K21 instead, except under
+  `Q4X_PREFILL_EXACT`), the sparse QSA attention past 2,051 cells, and the BF16-weight indexer GEMMs.
+- **Host-specific exactness**: the byte-identical match holds for this oracle host kind only (libggml-cpu at
+  e6d624b9a built `-march=native` on an AVX-512 Zen host, glibc 2.39).
+- **Speed cost not measured by z5** (no clean-box flag during the lane). Untimed, contended correctness logs suggest
+  about +1 s of GPU time per 512-token Q8_0 chunk (router-sync 1.34 -> 2.40 s), roughly 5 % on SSD-bound Q8_0 prompts;
+  IQ2_XS prefill is GPU-bound, so its cost could be larger. `scripts/qbench.sh` is the A/B against d0616d2; lane g5
+  runs it in the clean window.
 
 ## Why d0616d2 sat above Vulkan
 

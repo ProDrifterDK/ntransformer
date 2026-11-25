@@ -1,0 +1,759 @@
+ple_embd                       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-0                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-0        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-0                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-0             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-0              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-0              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-0                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-0                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-0                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-0                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-0              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-0                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-0.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-0                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-0         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-0                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-0.dup1              missing or shape differs (None / (496, 10240))
+ple_gate-1                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ple_gated_value-1              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ple_conv_out-1                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-1                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-1        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-1                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-1             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-1              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-1              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-1                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-1                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-1                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-1                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-1              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-1                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-1.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-1                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-1         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-1                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-1.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-2                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-2        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-2                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-2             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-2              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-2              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-2                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-2                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-2                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-2                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-2              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-2                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-2.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-2                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-2         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-2                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-2.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-3                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-3                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_gated-3                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-3                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-3                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-3.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-3                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-3         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-3                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-3.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-4                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-4        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-4                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-4             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-4              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-4              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-4                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-4                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-4                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-4                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-4              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-4                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-4.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-4                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-4         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-4                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-4.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-5                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-5        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-5                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-5             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-5              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-5              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-5                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-5                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-5                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-5                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-5              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-5                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-5.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-5                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-5         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-5                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-5.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-6                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-6        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-6                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-6             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-6              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-6              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-6                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-6                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-6                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-6                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-6              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-6                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-6.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-6                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-6         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-6                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-6.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-7                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-7                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_gated-7                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-7                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-7                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-7.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-7                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-7         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-7                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-7.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-8                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-8        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-8                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-8             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-8              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-8              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-8                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-8                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-8                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-8                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-8              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-8                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-8.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-8                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-8         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-8                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-8.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-9                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-9        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-9                            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-9             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-9              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-9              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-9                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-9                         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-9                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-9                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-9              bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-9                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-9.dup1                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-9                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-9         bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-9                      bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-9.dup1              missing or shape differs (None / (496, 10240))
+hc_mixed-10                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-10       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-10                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-10            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-10             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-10             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-10                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-10                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-10                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-10                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-10             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-10                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-10.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-10                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-10        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-10                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-10.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-11                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-11                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_gated-11                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-11                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-11                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-11.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-11                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-11        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-11                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-11.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-12                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-12       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-12                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-12            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-12             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-12             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-12                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-12                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-12                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-12                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-12             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-12                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-12.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-12                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-12        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-12                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-12.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-13                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-13       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-13                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-13            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-13             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-13             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-13                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-13                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-13                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-13                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-13             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-13                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-13.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-13                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-13        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-13                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-13.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-14                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-14       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-14                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-14            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-14             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-14             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-14                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-14                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-14                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-14                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-14             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-14                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-14.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-14                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-14        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-14                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-14.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-15                    bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-15                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_gated-15                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-15                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-15                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-15.dup1               bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-15                bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-15        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-15                     bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-15.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-16                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-16       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-16                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-16            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-16             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-16             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-16                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-16                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-16                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-16                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-16             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-16                  bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-16.dup1               bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-16                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-16        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+ffn_out-16                     bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-16.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-17                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-17       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-17                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-17            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-17             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-17             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-17                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-17                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-17                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-17                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-17             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-17                  bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-17.dup1               bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-17                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-17        bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-17                     bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-17.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-18                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-18       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-18                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-18            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-18             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-18             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-18                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-18                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-18                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-18                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-18             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-18                  bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-18.dup1               bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-18                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-18        bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-18                     bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-18.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-19                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-19                   bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_gated-19                  bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-19                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-19                  bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-19.dup1               bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-19                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-19        bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-19                     bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-19.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-20                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-20       bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+z-20                           bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-20            bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-20             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-20             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-20                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+gate-20                        bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+attn_output-20                 bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+final_output-20                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-20             bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00
+hc_combine-20                  bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-20.dup1               bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-20                bitwise rows 496/496 first-unequal   -1 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-20        bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-20                     bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-20.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-21                    bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-21       bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-21                           bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-21            bitwise rows 492/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-21             bitwise rows 492/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-21             bitwise rows 492/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-21                bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-21                        bitwise rows 495/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-21                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-21                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-21             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-21                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-21.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-21                bitwise rows 494/496 first-unequal  481 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-21        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-21                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-21.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-22                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-22       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-22                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-22            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-22             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-22             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-22                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-22                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-22                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-22                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-22             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-22                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-22.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-22                bitwise rows 493/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 495/496
+ffn_moe_weights_norm-22        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-22                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-22.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-23                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-23                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-23                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-23                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-23                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-23.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-23                bitwise rows 489/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 495/496
+ffn_moe_weights_norm-23        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-23                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-23.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-24                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-24       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-24                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-24            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-24             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-24             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-24                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-24                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-24                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-24                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-24             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-24                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-24.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-24                bitwise rows 488/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 496/496
+ffn_moe_weights_norm-24        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-24                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-24.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-25                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-25       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-25                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-25            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-25             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-25             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-25                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-25                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-25                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-25                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-25             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-25                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-25.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-25                bitwise rows 485/496 first-unequal  465 rel row0 0.000e+00 median 0.000e+00 same-set rows 493/496
+ffn_moe_weights_norm-25        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-25                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-25.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-26                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-26       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-26                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-26            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-26             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-26             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-26                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-26                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-26                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-26                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-26             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-26                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-26.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-26                bitwise rows 479/496 first-unequal  461 rel row0 0.000e+00 median 0.000e+00 same-set rows 492/496
+ffn_moe_weights_norm-26        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-26                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-26.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-27                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-27                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-27                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-27                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-27                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-27.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-27                bitwise rows 477/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 490/496
+ffn_moe_weights_norm-27        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-27                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-27.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-28                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-28       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-28                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-28            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-28             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-28             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-28                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-28                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-28                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-28                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-28             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-28                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-28.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-28                bitwise rows 479/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 492/496
+ffn_moe_weights_norm-28        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-28                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-28.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-29                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-29       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-29                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-29            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-29             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-29             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-29                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-29                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-29                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-29                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-29             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-29                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-29.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-29                bitwise rows 475/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 492/496
+ffn_moe_weights_norm-29        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-29                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-29.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-30                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-30       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-30                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-30            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-30             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-30             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-30                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-30                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-30                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-30                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-30             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-30                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-30.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-30                bitwise rows 474/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 492/496
+ffn_moe_weights_norm-30        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-30                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-30.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-31                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-31                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-31                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-31                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-31                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-31.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-31                bitwise rows 474/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 488/496
+ffn_moe_weights_norm-31        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-31                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-31.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-32                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-32       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-32                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-32            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-32             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-32             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-32                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-32                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-32                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-32                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-32             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-32                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-32.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-32                bitwise rows 469/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 491/496
+ffn_moe_weights_norm-32        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-32                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-32.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-33                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-33       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-33                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-33            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-33             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-33             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-33                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-33                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-33                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-33                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-33             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-33                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-33.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-33                bitwise rows 474/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 485/496
+ffn_moe_weights_norm-33        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-33                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-33.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-34                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-34       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-34                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-34            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-34             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-34             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-34                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-34                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-34                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-34                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-34             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-34                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-34.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-34                bitwise rows 478/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 490/496
+ffn_moe_weights_norm-34        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-34                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-34.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-35                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-35                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-35                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-35                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-35                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-35.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-35                bitwise rows 473/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 489/496
+ffn_moe_weights_norm-35        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-35                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-35.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-36                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-36       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-36                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-36            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-36             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-36             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-36                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-36                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-36                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-36                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-36             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-36                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-36.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-36                bitwise rows 477/496 first-unequal  460 rel row0 0.000e+00 median 0.000e+00 same-set rows 491/496
+ffn_moe_weights_norm-36        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-36                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-36.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-37                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-37       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-37                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-37            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-37             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-37             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-37                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-37                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-37                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-37                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-37             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-37                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-37.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-37                bitwise rows 481/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 493/496
+ffn_moe_weights_norm-37        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-37                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-37.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-38                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-38       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-38                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-38            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-38             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-38             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-38                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-38                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-38                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-38                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-38             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-38                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-38.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-38                bitwise rows 478/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 493/496
+ffn_moe_weights_norm-38        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-38                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-38.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-39                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-39                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-39                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-39                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-39                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-39.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-39                bitwise rows 474/496 first-unequal  459 rel row0 0.000e+00 median 0.000e+00 same-set rows 490/496
+ffn_moe_weights_norm-39        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-39                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-39.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-40                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-40       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-40                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-40            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-40             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-40             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-40                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-40                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-40                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-40                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-40             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-40                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-40.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-40                bitwise rows 470/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 483/496
+ffn_moe_weights_norm-40        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-40                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-40.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-41                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-41       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-41                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-41            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-41             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-41             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-41                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-41                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-41                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-41                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-41             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-41                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-41.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-41                bitwise rows 472/496 first-unequal  459 rel row0 0.000e+00 median 0.000e+00 same-set rows 489/496
+ffn_moe_weights_norm-41        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-41                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-41.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-42                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-42       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-42                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-42            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-42             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-42             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-42                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-42                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-42                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-42                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-42             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-42                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-42.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-42                bitwise rows 482/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 493/496
+ffn_moe_weights_norm-42        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-42                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-42.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-43                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-43                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-43                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-43                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-43                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-43.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-43                bitwise rows 469/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 491/496
+ffn_moe_weights_norm-43        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-43                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-43.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-44                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-44       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-44                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-44            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-44             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-44             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-44                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-44                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-44                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-44                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-44             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-44                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-44.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-44                bitwise rows 480/496 first-unequal  459 rel row0 0.000e+00 median 0.000e+00 same-set rows 488/496
+ffn_moe_weights_norm-44        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-44                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-44.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-45                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-45       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-45                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-45            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-45             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-45             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-45                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-45                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-45                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-45                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-45             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-45                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-45.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-45                bitwise rows 479/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00 same-set rows 487/496
+ffn_moe_weights_norm-45        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-45                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-45.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-46                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_qkv_mixed-46       bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+z-46                           bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+conv_output_silu-46            bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+q_conv_predelta-46             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+k_conv_predelta-46             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+beta_sigmoid-46                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+gate-46                        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-46                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+final_output-46                bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+linear_attn_out-46             bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-46                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-46.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-46                bitwise rows 481/496 first-unequal  461 rel row0 0.000e+00 median 0.000e+00 same-set rows 490/496
+ffn_moe_weights_norm-46        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-46                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-46.dup1             missing or shape differs (None / (496, 10240))
+hc_mixed-47                    bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+Qcur_full-47                   bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_gated-47                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+attn_output-47                 bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-47                  bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_mixed-47.dup1               bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_moe_topk-47                bitwise rows 478/496 first-unequal  461 rel row0 0.000e+00 median 0.000e+00 same-set rows 492/496
+ffn_moe_weights_norm-47        bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+ffn_out-47                     bitwise rows 458/496 first-unequal  458 rel row0 0.000e+00 median 0.000e+00
+hc_combine-47.dup1             missing or shape differs (None / (496, 10240))
+first op whose row 0 differs from the oracle: None
+  ple_embd                 layer-median of the row-median rel-L2 0.000e+00 (layers 1)
+  hc_mixed                 layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  linear_attn_qkv_mixed    layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  z                        layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  conv_output_silu         layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  q_conv_predelta          layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  k_conv_predelta          layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  beta_sigmoid             layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  gate                     layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  attn_output              layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  final_output             layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  linear_attn_out          layer-median of the row-median rel-L2 0.000e+00 (layers 36)
+  hc_combine               layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  hc_mixed.dup1            layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  ffn_moe_topk             layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  ffn_moe_weights_norm     layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  ffn_out                  layer-median of the row-median rel-L2 0.000e+00 (layers 48)
+  ple_gate                 layer-median of the row-median rel-L2 0.000e+00 (layers 1)
+  ple_gated_value          layer-median of the row-median rel-L2 0.000e+00 (layers 1)
+  ple_conv_out             layer-median of the row-median rel-L2 0.000e+00 (layers 1)
+  Qcur_full                layer-median of the row-median rel-L2 0.000e+00 (layers 12)
+  attn_gated               layer-median of the row-median rel-L2 0.000e+00 (layers 12)
