@@ -19,8 +19,8 @@
 //   Q4X_VRAM_PROT    VRAM SLRU protected percent (default 75, T0.4 recommendation)
 //   Q4X_RAM_PROT     RAM SLRU protected percent (default 50, T0.4 recommendation)
 //   Q4X_DEVICE_MAX_GB      cap on total device use (all processes) after the VRAM tier (default 14); the
-//                    tier leaves 0.2 GB for the engine's later allocations and is rounded down to
-//                    0.25 GB steps (kVramTierStep), so the desktop's VRAM jitter does not move it.
+//                    tier leaves 0.12 GB for the engine's later allocations (kPostTierBytes) and
+//                    follows the live device memory (the desktop's few MB move it by a few slots).
 //                    The default mode's bits never depend on the tier (docs/QWEN4EXP.md, determinism)
 //   Q4X_DEVICE_RESERVE_GB  device memory left free (default 2.0, Strata's >= 2.0 GB-free rule)
 //   Q4X_RAM_PROFILE_PCT  profile-ranked part of the arena, 0-99 (default 0, task SIM); the rest is SLRU
@@ -253,6 +253,10 @@ struct EngineStats {
     size_t   engine_vram_bytes = 0;     // everything this engine cudaMalloc'd (incl. expert tier)
     size_t   pinned_bytes = 0;          // pinned host memory (expert RAM tier + staging)
     size_t   device_used_peak = 0;      // device total - free, peak seen (includes other processes)
+    // This process alone (amdgpu drm fdinfo; 0 where unavailable): right after the VRAM tier is
+    // allocated, and the peak seen; others_at_tier = device used - this process, before the tier.
+    // The engine holds Q4X_DEVICE_MAX_GB when engine_own_peak <= max - others_at_tier.
+    size_t   engine_own_at_tier = 0, engine_own_peak = 0, others_at_tier = 0;
     size_t   vram_tier_slots = 0, ram_tier_slots = 0;
     uint64_t tail_skipped = 0;          // Q4X_ROUTE_TAIL_SKIP: routed entries dropped
     size_t   hc_q8_tensors = 0;         // Q4X_HC_Q8: BF16 projections quantized at load

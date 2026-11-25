@@ -276,15 +276,17 @@ Q8_0 fine-tune):
   difference from plain greedy is reported with its first step and the margin there.
 - On Q8_0, MTP **loses** speed on this box (Strata: S1 decode 1.92 -> 1.50 tok/s; a 4-token verify
   window routes more distinct experts and the extra misses come from the NVMe). The planner keeps
-  MTP off there; MTP is a Box B / RAM-resident lever (DESIGN-v2b 1.5, L5).
+  MTP off there (predicted 0.99x).
 - Speed with MTP in R2, by tree. In Q7c, verify rows were token-major (a window cost about T decode steps),
   and forced depth 3 lost on IQ2_XS: S1 20.29 vs plain 24.65 tok/s, P512 19.40 vs 33.31 (0.82x / 0.58x,
   Box A). Q7d batches the window rows (multi-column GEMVs, `launch_verify_attn`, the MoE union). On Box A2
   at the gate budgets (Q11), forced depth 3 now beats plain on IQ2_XS: 31.58 / 24.41 / 23.50 vs
   24.34 / 17.54 / 18.98 tok/s (S1 / S2 / P512, 1.30x / 1.39x / 1.24x). On Q8_0 it still loses
-  (3.1-3.7 vs 4.2 tok/s, Q11 `od`). The planner still keeps MTP off in R2 (`plan_engine`), so the
-  planner's choice equals plain on this box. Whether R2 should enable MTP on files where it measures
-  faster (IQ2_XS) is left to the planner owner. MTP in the default mode is repeatable per request
+  (3.1-3.7 vs 4.2 tok/s, Q11 `od`). Since wave 5 (y5) the planner decides R2 by DESIGN-v2 3.3's window
+  cost model (`moe/planner.h`, kMtpAcceptPrior and the constants beside it): MTP stays on when
+  A * pass(plain plan, 1) / (pass(plan with the head, T) + drafts) >= 1.05. On Box A2 at the gate budgets it
+  predicts 1.17-1.25x for IQ2_XS (on, depth 3; Q12 measured forced depth 3 at 1.19 / 1.27 / 1.00x plain)
+  and 0.99x for Q8_0 (off). MTP in the default mode is repeatable per request
   (byte-identical logits for one P512 request, Q11 `mtpdiv`), but it holds a smaller VRAM tier (0.9 GB
   reservation), so it is not bitwise equal to plain across sessions.
 
@@ -293,8 +295,9 @@ Q8_0 fine-tune):
 - `Q4X_MTP_HEAD=<gguf>` or `--mtp-head <gguf>`: `plan_engine` checks the head against section 4 with
   shapes derived from the model's hparams (`mtp_head_check`, `q4x_mtp.cu`). A refused head is an
   error naming the tensor or key. Its device bytes (0.898 GB at ctx 4096) become the planner's MTP
-  reservation. The planner keeps MTP on in R0/R1 and off in R2 (this box at 10 GiB RAM) unless
-  `Q4X_MTP_DEPTH` forces it. With MTP off, nothing is allocated.
+  reservation. The planner keeps MTP on in R0/R1, and in R2 where the window cost model predicts >= 1.05x
+  plain (this box: IQ2_XS on, Q8_0 off); `Q4X_MTP_DEPTH` forces it (0: off). With MTP off, nothing is
+  allocated; with it on, the verify-window buffers are allocated before the VRAM tier is cut.
 - The block (`MtpBlock`) reuses the engine's kernels: HC K9-K11, K18-K20 (dense attention over its own
   f16 K/V), the router, S4's fused Q2_0 expert instance and the dense BF16 GEMVs. It adds two small kernels:
   expert groups built from device ids, and the softmax probability of the argmax. Norms are loaded as `1 + w`.

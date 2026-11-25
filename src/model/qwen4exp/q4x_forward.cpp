@@ -63,6 +63,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <regex>
@@ -468,15 +469,47 @@ namespace {
 constexpr uint64_t kScratchBytes = 256ull << 20;
 // Q4X_READ_CHUNK_KB=0 (adaptive, Q10): smallest piece a demand read is split into.
 constexpr size_t kAdaptiveChunkMin = size_t(128) << 10;
-// The VRAM tier is cut from live device memory, which follows the desktop by a few MB: the plan's
-// free value and the load-time cut are rounded down to this step, so that jitter does not move the
-// tier size (speed); the default's bits do not depend on the tier at all.
-constexpr double kVramTierStep = 0.25e9;
 // Device memory the engine takes after the tier is placed (runtime code objects, BLAS and graph
-// allocations on the first requests): measured 0.08-0.14 GB on Box A2 (Q11 sessions, peak minus
-// used-at-tier); the Q4X_DEVICE_MAX_GB cut leaves this much so the cap holds.
-constexpr double kPostTierBytes = 0.2e9;
-double floor_step(double b) { return b > 0 ? std::floor(b / kVramTierStep) * kVramTierStep : 0.0; }
+// allocations on the first requests; the MTP window buffers are allocated before the tier): the
+// engine's own growth past the tier, measured from its drm fdinfo on Box A2 (y5); the
+// Q4X_DEVICE_MAX_GB cut leaves this much so the engine's own use holds the cap. The tier is cut from
+// live device memory as it is: the default's bits do not depend on the tier size (docs/QWEN4EXP.md,
+// determinism), so no rounding step is needed to keep them.
+constexpr double kPostTierBytes = 0.12e9;
+
+// This process's device memory on the GPU at `pci`: the amdgpu drm fdinfo `drm-memory-vram` of its
+// clients, each client counted once (the sysfs total adds the desktop's). The fds are found once,
+// after the runtime opened them; none on other drivers (read() then returns 0).
+struct OwnVram {
+    std::vector<int> fds;
+    void init(const std::string& pci) {
+        fds.clear();
+        if (pci.empty()) return;
+        std::set<std::string> clients;
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator("/proc/self/fdinfo", ec)) {
+            std::ifstream f(e.path());
+            std::string line, id;
+            bool dev = false, vram = false;
+            while (std::getline(f, line)) {
+                if (line.rfind("drm-pdev:", 0) == 0) dev = line.find(pci) != std::string::npos;
+                else if (line.rfind("drm-client-id:", 0) == 0) id = line.substr(14);
+                else if (line.rfind("drm-memory-vram:", 0) == 0) vram = true;
+            }
+            if (dev && vram && clients.insert(id).second) fds.push_back(std::atoi(e.path().filename().c_str()));
+        }
+    }
+    size_t read() const {
+        size_t b = 0;
+        for (int fd : fds) {
+            std::ifstream f("/proc/self/fdinfo/" + std::to_string(fd));
+            std::string line;
+            while (std::getline(f, line))
+                if (line.rfind("drm-memory-vram:", 0) == 0) b += (size_t)std::strtoull(line.c_str() + 16, nullptr, 10) << 10;
+        }
+        return b;
+    }
+};
 
 // Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
 // row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
@@ -575,13 +608,12 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     bool cached = true;
     const platform::HwProbe hw = platform::probe_hw(po, &cached);
     // Q4X_DEVICE_MAX_GB caps total device use: free counts at most max - used - post-tier + reserve.
-    // Either value is rounded down to kVramTierStep (the desktop's jitter does not move the plan).
     const double reserve = ov.reserve_gb >= 0.0 ? ov.reserve_gb : (double)moe::kVramReserveDefault / 1e9;
     const uint64_t used = hw.vram_total > hw.vram_free ? hw.vram_total - hw.vram_free : 0;
     const double cap = opt->device_max_gb * 1e9 - (double)used - kPostTierBytes + reserve * 1e9;
     platform::HwProbe hp = hw;
     const bool capped = cap < (double)hw.vram_free;
-    hp.vram_free = (uint64_t)floor_step(capped ? cap : (double)hw.vram_free);
+    if (capped) hp.vram_free = cap > 0 ? (uint64_t)cap : 0;
     moe::Plan p = moe::plan_moe(fp, hp, ov);
     if (!p.ok) {
         *err = "plan_moe refused the footprint:";
@@ -671,6 +703,7 @@ struct Engine::Impl {
     std::vector<int> shard_file;       // GGUF shard index -> reader file id
     size_t io_align = 4096;
     std::unique_ptr<ExpertStore> streamer;
+    OwnVram own_vram;   // this process's device memory (fdinfo), for the cap's engine/others split
     std::unique_ptr<PleRowStore> ple_store;
     std::unique_ptr<PleHasher> hasher;
 
@@ -1459,6 +1492,9 @@ struct Engine::Impl {
                 mrow_d = dalloc<uint8_t>((size_t)kMtpEmbSlots * tok_row_bytes, false);
             }
             h_mout = halloc<int32_t>(2);
+            // The verify windows' buffers, before the VRAM tier is cut (kPostTierBytes excludes them).
+            window_alloc();
+            if (opt.verify_batch) window_batch_alloc();
             if (opt.verbose)
                 fprintf(stderr, "qwen4exp: MTP head %s: %.3f GB in VRAM, depth %d, min-p %.2f\n", opt.mtp_head.c_str(),
                         mtp->device_bytes() / 1e9, opt.plan.mtp_depth, (double)opt.mtp_min_p);
@@ -1516,14 +1552,18 @@ struct Engine::Impl {
             }
             // The plan's slots (task Q4). The VRAM tier is capped again by the device memory left now
             // (after the dense upload and the states; sysfs-aware like the probe): free - reserve and
-            // Q4X_DEVICE_MAX_GB - used - what the engine takes after the tier (kPostTierBytes), rounded
-            // down to kVramTierStep so the desktop's few MB of jitter do not move the tier.
+            // Q4X_DEVICE_MAX_GB - used - what the engine takes after the tier (kPostTierBytes). The
+            // engine's own share of `used` (fdinfo) is recorded: the cap left to the engine is
+            // Q4X_DEVICE_MAX_GB minus the other processes' use now.
+            own_vram.init(opt.hw.gpu_pci);
             platform::HwProbe now;
             now.gpu_pci = opt.hw.gpu_pci;
             platform::read_dynamic(&now);
+            const size_t own_before = own_vram.read();
             const double used_now = now.vram_total > now.vram_free ? (double)(now.vram_total - now.vram_free) : 0.0;
-            const double vram_cap = floor_step(std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
-                                                        opt.device_max_gb * 1e9 - used_now - kPostTierBytes));
+            st.others_at_tier = own_vram.fds.empty() ? 0 : (size_t)std::max(0.0, used_now - (double)own_before);
+            const double vram_cap = std::min((double)now.vram_free - opt.device_reserve_gb * 1e9,
+                                             opt.device_max_gb * 1e9 - used_now - kPostTierBytes);
             const moe::Plan& pl = opt.plan;
             // Budget in slots: the same count for every layer, then the bytes left over go one
             // slot per layer in layer order (the store sums the counts per slot class). With equal
@@ -1593,6 +1633,7 @@ struct Engine::Impl {
             streamer = std::make_unique<ExpertStore>(sc, *reader);
             dev_bytes += streamer->vram_bytes();
             pinned_bytes += streamer->pinned_bytes();
+            st.engine_own_at_tier = own_vram.read();
             st.vram_tier_slots = vram_total;
             st.ram_tier_slots = ram_total;
             // Q4X_ROUTE_TAIL_SKIP is off when the VRAM tier holds 90 % or more of the experts (Strata).
@@ -1606,13 +1647,15 @@ struct Engine::Impl {
                 const moe::MoeFootprint fp = engine_footprint(cfg, inv, opt.ctx, opt.hc_q8);
                 fprintf(stderr,
                         "qwen4exp: expert tiers (%s): VRAM %zu slots = %.2f GB (SLRU protected %d%%), pinned RAM %zu "
-                        "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB; "
+                        "slots = %.2f GiB (profile part %d%%, admission protected %d%%); device used before tier %.2f GB "
+                        "(this process %.2f, others %.2f; after the tier this process %.2f); "
                         "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
                         "%d readers, read chunk %zu KiB (0 = whole matrix), adaptive chunks >= %zu KiB (0 = off), "
                         "merged reads <= %zu KiB (0 = off), next-layer prefetch %s\n",
                         moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
                         sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
-                        pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, engine_before / 1e9,
+                        pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, own_before / 1e9,
+                        st.others_at_tier / 1e9, st.engine_own_at_tier / 1e9, engine_before / 1e9,
                         (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024,
                         sc.chunk_min / 1024, sc.merge_max / 1024, prefetch_on ? "on" : "off");
             }
@@ -1749,6 +1792,7 @@ struct Engine::Impl {
         size_t free_b = 0, total_b = 0;
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
             st.device_used_peak = std::max(st.device_used_peak, total_b - free_b);
+        if (!own_vram.fds.empty()) st.engine_own_peak = std::max(st.engine_own_peak, own_vram.read());
         if (opt.hw.gpu_pci.empty()) return;
         if (FILE* f = fopen(("/sys/bus/pci/devices/" + opt.hw.gpu_pci + "/mem_info_vram_used").c_str(), "r")) {
             unsigned long long v = 0;
@@ -3499,7 +3543,8 @@ std::string Engine::stats_line() const {
              "experts: VRAM hit %.1f%%, RAM hit %.1f%%, NVMe miss %.1f%% (%llu accesses) | "
              "NVMe %.2f GB read, %.2f GB/s over decode wall, %.2f GB/s per busy reader set (%d readers) | "
              "H2D %.2f GB | PLE rows %llu (LRU hits %llu) | "
-             "VRAM: engine %.2f GB (resident %.2f GB, expert tier %zu slots), device used peak %.2f GB | "
+             "VRAM: engine %.2f GB (resident %.2f GB, expert tier %zu slots), device used peak %.2f GB "
+             "(this process %.2f at the tier, peak %.2f; others %.2f before the tier) | "
              "pinned RAM %.2f GiB (expert tier %zu slots), process RSS peak %.2f GiB",
              (unsigned long long)e.tokens, sp_tok, sp_tok > 0 ? 1.0 / sp_tok : 0.0,
              e.tokens ? e.io_wait_seconds / (double)e.tokens : 0.0,
@@ -3507,7 +3552,8 @@ std::string Engine::stats_line() const {
              pct(e.nvme_misses), (unsigned long long)acc, e.read_bytes / 1e9, gbps_wall, gbps_busy, threads,
              e.h2d_bytes / 1e9, (unsigned long long)e.ple_rows, (unsigned long long)e.ple_lru_hits,
              e.engine_vram_bytes / 1e9, e.resident_bytes / 1e9, e.vram_tier_slots, e.device_used_peak / 1e9,
-             e.pinned_bytes / 1073741824.0, e.ram_tier_slots, hwm_kb > 0 ? hwm_kb / 1048576.0 : -1.0);
+             e.engine_own_at_tier / 1e9, e.engine_own_peak / 1e9, e.others_at_tier / 1e9, e.pinned_bytes / 1073741824.0,
+             e.ram_tier_slots, hwm_kb > 0 ? hwm_kb / 1048576.0 : -1.0);
     return buf;
 }
 

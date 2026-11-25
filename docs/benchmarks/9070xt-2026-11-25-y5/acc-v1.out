@@ -1,0 +1,8 @@
+par-q8 rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 1337 slots  
+par-q8-mtp rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 1139 slots mtp: 14 windows, 39 rows, 31 committed, drafts offered 25, accepted 17 
+par-iq2 rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 5454 slots  
+par-iq2-mtp rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 4798 slots mtp: 22 windows, 34 rows, 31 committed, drafts offered 12, accepted 9 
+def-v8-S1 rc=0 sha=1ad33de3050e6c35 expert tiers (R2 VRAM + RAM + SSD): VRAM 5457 slots  
+def-op-S1 rc=0 sha=1ad33de3050e6c35 expert tiers (R2 VRAM + RAM + SSD): VRAM 4505 slots mtp: 9 windows, 31 rows, 31 committed, drafts offered 22, accepted 22 MTP depth 3: predicted decode 1.17x plain with the head in R2 VRAM + RAM + SSD (>= 1.05)
+def-v8-P512 rc=0 sha=2cffeb09ff8cbadd expert tiers (R2 VRAM + RAM + SSD): VRAM 4928 slots  
+q8def-v6 rc=0 sha=8d9975f7ad2ca7e9 expert tiers (R2 VRAM + RAM + SSD): VRAM 1146 slots  

@@ -175,18 +175,25 @@ k_router_topk(const float* __restrict__ in, RouterParams p, int32_t* __restrict_
     // `better` is a strict total order on the non-NaN entries (larger p, then lower index) and never
     // prefers a NaN, so each round's winner is unique whatever the reduction tree: one warp scanning
     // every entry from LDS (lane l: entries l + 32 j) gives the rounds of the block-wide version
-    // without its 2 n_used barriers. (A register copy float v[32] of the entries ran 50 us.)
+    // without its 2 n_used barriers. y5: with the entries read from LDS in a loop of n / 32 trips per
+    // round it ran 46-52 us per launch on gfx1201 (2.2 ms of each IQ2_XS decode token, on the host's
+    // critical path through the mailbox); the unrolled register copy below runs 22.6 us.
     if (warp != 0) return;   // no barrier below
     uint32_t taken = 0;
     int sel_i = -1;      // lane k < n_used: round k's winner
     float sel_w = 0.0f;
     const float* score = prior ? s_s : s_p;
+    // The lane's entries l + 32 j in registers, loaded once (constant indices after unrolling, no LDS
+    // round trip or branch per entry and round); past n a NaN, which never wins.
+    constexpr int kPerLane = kRouterMaxExperts / 32;
+    float pv[kPerLane];
+#pragma unroll
+    for (int j = 0; j < kPerLane; ++j) pv[j] = lane + 32 * j < n ? score[lane + 32 * j] : NAN;
     for (int k = 0; k < p.n_used; ++k) {
         Cand c{-INFINITY, kNoIndex};
-        for (int j = 0, e = lane; e < n; ++j, e += 32) {
-            const float pe = score[e];
-            if (!((taken >> j) & 1u) && better(pe, e, c)) { c.v = pe; c.i = e; }
-        }
+#pragma unroll
+        for (int j = 0; j < kPerLane; ++j)
+            if (!((taken >> j) & 1u) && better(pv[j], lane + 32 * j, c)) { c.v = pv[j]; c.i = lane + 32 * j; }
         c = warp_best(c);
         if (c.i != kNoIndex && (c.i & 31) == lane) taken |= 1u << (c.i >> 5);
         if (lane == k && c.i != kNoIndex) { sel_i = c.i; sel_w = prior ? s_p[c.i] : c.v; }   // only NaN left: -1 / 0

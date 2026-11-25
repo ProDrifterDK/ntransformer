@@ -101,6 +101,24 @@ void place(const MoeFootprint& fp, const Overrides& ov, uint64_t mtp_bytes, Plan
     p->ssd_bytes = p->routed_bytes - p->vram_cache_bytes - p->ram_arena_bytes;
 }
 
+// One decode forward pass of T tokens on the placement in p (v2 3.3, gpu lane): the fixed cost and the
+// dense weights once, and the routed experts' work, uploads and SSD reads times the union factor of
+// the T tokens' experts. Seconds.
+double predict_pass(const MoeFootprint& fp, const Plan& p, const platform::HwProbe& hw, int T) {
+    double experts = 0.0;
+    for (int l = 0; l < fp.n_layers; ++l) {
+        const double b = (double) fp.expert_bytes[l];
+        const double cv = (double) p.vram_slots[l] / p.n_expert;
+        const double cvr = (double) (p.vram_slots[l] + p.ram_slots[l]) / p.n_expert;
+        const double m = fp.n_used * (1.0 - std::pow(cv, kMissSkewAlpha));
+        const double m_ssd = fp.n_used * (1.0 - std::pow(cvr, kMissSkewAlpha));
+        experts += fp.n_used * b / (kGpuExpertGBs * kGB);
+        if (hw.h2d > 0.0) experts += m * b / (hw.h2d * kGB);
+        if (hw.nvme_rd > 0.0) experts += m_ssd * b / (hw.nvme_rd * kGB);
+    }
+    return kDecodePassFixedS + (double) fp.dense_gpu / (kGpuExpertGBs * kGB) + kMtpUnion[T] * experts;
+}
+
 // Appends one formatted line.
 void line(std::string* s, const char* fmt, ...) NT_PLAN_PRINTF(2, 3);
 void line(std::string* s, const char* fmt, ...) {
@@ -182,19 +200,41 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
     why(&p, "RAM arena budget %.2f GiB (%s)", gib(p.ram_budget),
         ov.ram_gib >= 0.0 ? "Q4X_RAM_GB" : "probe: min(MemAvailable, cgroup) - (2 GiB + RAM/64)");
 
-    // Step 2: MTP head, kept only where no SSD sits on the decode path.
+    // Step 2: MTP head. Kept where no SSD sits on the decode path; in R2 where the predicted decode
+    // gain (Plan::mtp_gain, planner.h) reaches kMtpMinGain.
     const bool forced_mtp = ov.mtp_depth > 0;
     if (fp.mtp_head > 0 && ov.mtp_depth != 0) {
+        Plan plain = p;
+        place(fp, ov, 0, &plain);
         place(fp, ov, fp.mtp_head, &p);
         const bool fast = p.regime == Regime::AllVram || p.regime == Regime::VramRam;
-        if (fast || (forced_mtp && p.regime != Regime::CpuExperts)) {
+        if (!fast && p.regime == Regime::ThreeTier) {
+            // tokens per window over the window's time, against plain steps on the plan without the head
+            const int d = kMtpDepthDefault;
+            double a = 1.0, tokens = 1.0;
+            for (int i = 0; i < d; ++i) tokens += (a *= kMtpAcceptPrior);
+            p.mtp_gain = tokens * predict_pass(fp, plain, hw, 1) / (predict_pass(fp, p, hw, d + 1) + d * kMtpDraftS);
+        }
+        const bool pays = fast || p.mtp_gain >= kMtpMinGain;
+        if (pays || (forced_mtp && p.regime != Regime::CpuExperts)) {
             p.mtp_depth = forced_mtp ? ov.mtp_depth : kMtpDepthDefault;
-            why(&p, "MTP depth %d (%s), head %.2f GB reserved in VRAM", p.mtp_depth,
-                forced_mtp ? "Q4X_MTP_DEPTH" : "no SSD on the decode path", gb(fp.mtp_head));
+            if (fast || forced_mtp)
+                why(&p, "MTP depth %d (%s), head %.2f GB reserved in VRAM", p.mtp_depth,
+                    forced_mtp ? "Q4X_MTP_DEPTH" : "no SSD on the decode path", gb(fp.mtp_head));
+            else
+                why(&p, "MTP depth %d: predicted decode %.2fx plain with the head in %s (>= %.2f), head %.2f GB in VRAM",
+                    p.mtp_depth, p.mtp_gain, regime_name(p.regime), kMtpMinGain, gb(fp.mtp_head));
         } else {
-            place(fp, ov, 0, &p);
-            why(&p, "MTP off: with the head the plan is %s; the SSD wait dominates, MTP worth 0.9-1.1x (v2b 1.5)%s",
-                regime_name(p.regime), forced_mtp ? "; Q4X_MTP_DEPTH ignored, VRAM below the dense part" : "");
+            const Regime with_head = p.regime;
+            const double gain = p.mtp_gain;
+            p = plain;
+            p.mtp_gain = gain;
+            if (with_head == Regime::ThreeTier)
+                why(&p, "MTP off: predicted decode %.2fx plain with the head in %s (< %.2f; Q4X_MTP_DEPTH forces it)",
+                    gain, regime_name(with_head), kMtpMinGain);
+            else
+                why(&p, "MTP off: with the head the plan is %s%s", regime_name(with_head),
+                    forced_mtp ? "; Q4X_MTP_DEPTH ignored, VRAM below the dense part" : "");
         }
     } else {
         place(fp, ov, 0, &p);
