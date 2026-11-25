@@ -592,12 +592,17 @@ How it holds:
   an opt-in in `--plan` (on Box A2 it predicts gpu fastest on both files, so nothing changes there). With
   `hybrid` or `cpu` the lane of a miss follows residency, and the bits are repeatable only at the same residency
   (I7).
-- The VRAM tier, which sets the speed, is cut from live device memory. Both the plan's free value and the
-  load-time cut are now rounded down to 0.25 GB steps (`kVramTierStep`), so a few MB of desktop jitter no longer
-  move the tier size.
-- `Q4X_DEVICE_MAX_GB` holds: the tier cut leaves 0.2 GB (`kPostTierBytes`) for what the engine allocates after
-  the tier (runtime code objects, BLAS and graph buffers, and the verify-window buffers MTP allocates on its first window). Q11 measured that at
-  0.09-0.18 GB, and the device peak overshot the cap by up to 0.1 GB.
+- The VRAM tier, which sets the speed, is cut from live device memory as it is (wave 5, y5). det had rounded
+  it down to 0.25 GB steps; since the bits never depend on the tier, the step only cost slots (avg 0.125 GB,
+  ~75 IQ2_XS slots) and made the tier jump by ~170 slots between sessions. Now the desktop's few MB move it by
+  a few slots.
+- `Q4X_DEVICE_MAX_GB` holds for the engine's own use: the tier cut leaves 0.12 GB (`kPostTierBytes`) for what
+  the engine allocates after the tier (runtime code objects, BLAS and graph buffers); the MTP verify-window
+  buffers are now allocated before the tier. The engine reads its own device memory from its drm fdinfo
+  (`engine_own_at_tier_gb`, `engine_own_peak_gb`, `others_at_tier_gb` in the bench JSON and the stats line),
+  so a session can tell the engine's growth from the desktop's: the engine holds the cap when
+  `engine_own_peak <= Q4X_DEVICE_MAX_GB - others_at_tier`. Growth of other processes during a session (Q12: the
+  desktop +0.43 GB in 3 sessions) is outside the engine's control and shows as `device_used_peak` above the cap.
 
 ## Batched prefill: grouped experts and the predicted next-layer stream (wave 4, lane pfx)
 

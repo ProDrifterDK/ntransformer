@@ -545,6 +545,35 @@ void test_router() {
     RouterParams p7; p7.n_expert = 300; p7.n_used = 16;
     std::vector<float> l7(logits.begin(), logits.begin() + 300);
     router_case("R7 n_expert 300, n_used 16", l7, p7);
+
+    // R8/R9 (y5, the rank form of the top-k): NaN entries are never picked; with fewer than n_used
+    // non-NaN entries, -inf entries are picked (lower index first) and the rounds left over give id -1
+    // and weight 0; +0 and -0 tie and go by index. Expected ids from the rule itself, on the host.
+    auto nan_case = [&](const char* name, const std::vector<float>& v, const std::vector<int>& want) {
+        RouterParams q; q.input_is_probs = true;
+        Dev<float> din(v.size()); din.up(v);
+        Dev<int32_t> di(q.n_used); Dev<float> dw(q.n_used);
+        launch_router_topk(din.p, q, di.p, dw.p, nullptr, nullptr);
+        cu(cudaDeviceSynchronize(), "router NaN");
+        const auto ids = di.down(q.n_used);
+        const auto w = dw.down(q.n_used);
+        bool ok = ids == want;
+        std::string d = "ids";
+        for (int k = 0; k < q.n_used; ++k) {
+            d += " " + std::to_string(ids[k]);
+            if (want[k] < 0) ok &= w[k] == 0.0f;
+        }
+        check(ok, name, d);
+    };
+    {
+        std::vector<float> v(E, 1e-4f);
+        for (int e : {0, 3, 5, 100, 200, 511}) v[e] = NAN;
+        for (int k = 0; k < 10; ++k) v[k * 50 + 1] = 0.05f * (float)(10 - k);   // 1, 51, ..., 451 descending
+        nan_case("R8 NaN entries never picked", v, {1, 51, 101, 151, 201, 251, 301, 351, 401, 451});
+        std::vector<float> u(E, NAN);
+        u[40] = 0.5f; u[7] = 0.25f; u[300] = 0.0f; u[9] = -0.0f; u[12] = -INFINITY; u[2] = -INFINITY;
+        nan_case("R9 4 finite (+0/-0 tie by index), 2 -inf, the rest NaN", u, {40, 7, 9, 300, 2, 12, -1, -1, -1, -1});
+    }
 }
 
 // Host-mapped coherent words, as the engine's halloc_mapped makes them.
