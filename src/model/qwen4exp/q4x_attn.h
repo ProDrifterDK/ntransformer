@@ -48,6 +48,13 @@ struct AttnKvCache {
     int capacity = 0;
 };
 
+// Q4X_PREFILL_Q8: K18 with cos / sin from a host table, cs[(t * n_rot / 2 + d) * 2 + {0, 1}] = the host
+// libm's cosf / sinf (the CPU oracle's) of the kernel's theta (attn_rope_theta_table); the rest as K18.
+void attn_rope_theta_table(const AttnShape& shape, const int32_t* pos4, int T, float* cs);
+cudaError_t launch_attn_qk_norm_rope_tab(const AttnShape& shape, const float* q_full, const float* k_raw,
+                                         const float* q_norm, const float* k_norm, const int32_t* pos4, const float* cs,
+                                         int T, float* q_out, float* gate_out, float* k_out, cudaStream_t stream);
+
 // Host helper: llama.cpp's M-RoPE positions for text tokens, [p, p, p, 0]
 // stream-major (llama-batch.cpp:180-193): pos4[s * T + t].
 void attn_text_positions(const int32_t* pos, int T, int32_t* pos4);

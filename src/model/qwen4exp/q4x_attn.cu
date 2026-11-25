@@ -27,13 +27,16 @@ static_assert(kThreads == 256, "the kernels assume 256 threads");
 // ---------------------------------------------------------------- K18
 
 // One block per (token, row): rows [0, n_head) are query heads, rows
-// [n_head, n_head + n_head_kv) key heads.
+// [n_head, n_head + n_head_kv) key heads. kTab (Q4X_PREFILL_Q8 prefill, launch_attn_qk_norm_rope_tab):
+// the CPU oracle's arithmetic, cos / sin from cs_tab; kTab = false is the decode kernel, unchanged.
+template <bool kTab>
 __global__ void k_qk_norm_rope(const float* __restrict__ q_full, const float* __restrict__ k_raw,
                                const float* __restrict__ q_norm, const float* __restrict__ k_norm,
                                const int32_t* __restrict__ pos4, int T, int n_head, int n_head_kv,
                                int n_rot, int sec0, int sec1, int sec2, int sec3, float theta_scale,
                                float freq_scale, float mscale, float eps, float* __restrict__ q_out,
-                               float* __restrict__ gate_out, float* __restrict__ k_out) {
+                               float* __restrict__ gate_out, float* __restrict__ k_out,
+                               const float* __restrict__ cs_tab) {
     __shared__ double red[kThreads];
     __shared__ float y[D];
     const int t = blockIdx.x, r = blockIdx.y, d = threadIdx.x;
@@ -54,7 +57,11 @@ __global__ void k_qk_norm_rope(const float* __restrict__ q_full, const float* __
         __syncthreads();
     }
     const float mean = (float)(red[0] / (double)D);
-    const float scale = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(mean, eps)));
+    // the table form takes the correctly rounded sqrtf: HIP's __fsqrt_rn is the native approximation unless
+    // OCML_BASIC_ROUNDED_OPERATIONS is defined (separate instantiations keep the decode kernel's code)
+    float scale;
+    if constexpr (kTab) scale = __fdiv_rn(1.0f, sqrtf(__fadd_rn(mean, eps)));
+    else scale = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(mean, eps)));
     y[d] = __fmul_rn(__fmul_rn(x, scale), w[d]);
     __syncthreads();
 
@@ -68,15 +75,26 @@ __global__ void k_qk_norm_rope(const float* __restrict__ q_full, const float* __
         if (sector % 3 == 1 && sector < 3 * sec1) stream = 1;
         else if (sector % 3 == 2 && sector < 3 * sec2) stream = 2;
         else if (sector % 3 == 0 && sector < 3 * sec0) stream = 0;
-        float theta = (float)pos4[(size_t)stream * T + t];
-        for (int i = 0; i < d; ++i) theta = __fmul_rn(theta, theta_scale);
-        // rope_yarn with ext_factor 0: theta = freq_scale * theta; cos/sin * mscale.
-        theta = __fmul_rn(freq_scale, theta);
-        const float c = __fmul_rn(cosf(theta), mscale);
-        const float s = __fmul_rn(sinf(theta), mscale);
+        float c, s;
+        if constexpr (kTab) {   // the host's libm cosf / sinf of the same theta (launch_attn_qk_norm_rope_tab)
+            c = __fmul_rn(cs_tab[((size_t)t * half + d) * 2], mscale);
+            s = __fmul_rn(cs_tab[((size_t)t * half + d) * 2 + 1], mscale);
+        } else {
+            float theta = (float)pos4[(size_t)stream * T + t];
+            for (int i = 0; i < d; ++i) theta = __fmul_rn(theta, theta_scale);
+            // rope_yarn with ext_factor 0: theta = freq_scale * theta; cos/sin * mscale.
+            theta = __fmul_rn(freq_scale, theta);
+            c = __fmul_rn(cosf(theta), mscale);
+            s = __fmul_rn(sinf(theta), mscale);
+        }
         const float x0 = y[d], x1 = y[d + half];
-        dst[d] = __fsub_rn(__fmul_rn(x0, c), __fmul_rn(x1, s));
-        dst[d + half] = __fadd_rn(__fmul_rn(x0, s), __fmul_rn(x1, c));
+        if constexpr (kTab) {   // rotate_pairs as the oracle's libggml-cpu has it: x0*c - x1*s and x0*s + x1*c fused
+            dst[d] = __fmaf_rn(x0, c, -__fmul_rn(x1, s));
+            dst[d + half] = __fmaf_rn(x0, s, __fmul_rn(x1, c));
+        } else {
+            dst[d] = __fsub_rn(__fmul_rn(x0, c), __fmul_rn(x1, s));
+            dst[d + half] = __fadd_rn(__fmul_rn(x0, s), __fmul_rn(x1, c));
+        }
     } else if (d >= n_rot) {
         dst[d] = y[d];
     }
@@ -275,10 +293,44 @@ cudaError_t launch_attn_qk_norm_rope(const AttnShape& shape, const float* q_full
     // Same host powf as ggml_compute_forward_rope_flt (ops.cpp:6391).
     const float theta_scale = powf(shape.rope_theta, -2.0f / (float)shape.n_rot);
     const dim3 grid(T, shape.n_head + shape.n_head_kv);
-    k_qk_norm_rope<<<grid, kThreads, 0, stream>>>(
+    k_qk_norm_rope<false><<<grid, kThreads, 0, stream>>>(
         q_full, k_raw, q_norm, k_norm, pos4, T, shape.n_head, shape.n_head_kv, shape.n_rot,
         shape.rope_sections[0], shape.rope_sections[1], shape.rope_sections[2], shape.rope_sections[3],
-        theta_scale, shape.rope_freq_scale, shape.rope_attn_factor, shape.rms_eps, q_out, gate_out, k_out);
+        theta_scale, shape.rope_freq_scale, shape.rope_attn_factor, shape.rms_eps, q_out, gate_out, k_out, nullptr);
+    return cudaGetLastError();
+}
+
+void attn_rope_theta_table(const AttnShape& shape, const int32_t* pos4, int T, float* cs) {
+    const int half = shape.n_rot / 2;
+    const int sec0 = shape.rope_sections[0], sec1 = shape.rope_sections[1], sec2 = shape.rope_sections[2];
+    const int sect_dims = sec0 + sec1 + sec2 + shape.rope_sections[3];
+    const float theta_scale = powf(shape.rope_theta, -2.0f / (float)shape.n_rot);
+    for (int t = 0; t < T; ++t)
+        for (int d = 0; d < half; ++d) {
+            const int sector = d % sect_dims;
+            int stream = 3;
+            if (sector % 3 == 1 && sector < 3 * sec1) stream = 1;
+            else if (sector % 3 == 2 && sector < 3 * sec2) stream = 2;
+            else if (sector % 3 == 0 && sector < 3 * sec0) stream = 0;
+            volatile float theta = (float)pos4[(size_t)stream * T + t];   // one rounded product per step
+            for (int i = 0; i < d; ++i) theta = theta * theta_scale;
+            const float th = shape.rope_freq_scale * theta;
+            cs[((size_t)t * half + d) * 2] = cosf(th);
+            cs[((size_t)t * half + d) * 2 + 1] = sinf(th);
+        }
+}
+
+cudaError_t launch_attn_qk_norm_rope_tab(const AttnShape& shape, const float* q_full, const float* k_raw,
+                                         const float* q_norm, const float* k_norm, const int32_t* pos4, const float* cs,
+                                         int T, float* q_out, float* gate_out, float* k_out, cudaStream_t stream) {
+    if (!shape_ok(shape) || T < 0 || !cs) return cudaErrorInvalidValue;
+    if (T == 0) return cudaSuccess;
+    const float theta_scale = powf(shape.rope_theta, -2.0f / (float)shape.n_rot);
+    const dim3 grid(T, shape.n_head + shape.n_head_kv);
+    k_qk_norm_rope<true><<<grid, kThreads, 0, stream>>>(
+        q_full, k_raw, q_norm, k_norm, pos4, T, shape.n_head, shape.n_head_kv, shape.n_rot,
+        shape.rope_sections[0], shape.rope_sections[1], shape.rope_sections[2], shape.rope_sections[3],
+        theta_scale, shape.rope_freq_scale, shape.rope_attn_factor, shape.rms_eps, q_out, gate_out, k_out, cs);
     return cudaGetLastError();
 }
 

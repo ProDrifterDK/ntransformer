@@ -1,0 +1,11 @@
+par-q8 rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 1244 slots device used peak 14.11 GB
+par-iq2 rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 5199 slots device used peak 14.12 GB
+tok rc=0 sha=53cb28b3d00dbe34 expert tiers (R2 VRAM + RAM + SSD): VRAM 5372 slots device used peak 14.23 GB
+q8-q8off rc=0 sha=c04eeb2ba8cee6e2 expert tiers (R2 VRAM + RAM + SSD): VRAM 1146 slots device used peak 13.74 GB
+iq2-q8off-S1 rc=0 sha=3845dad5029c7b04 expert tiers (R2 VRAM + RAM + SSD): VRAM 5199 slots device used peak 14.17 GB
+q8def-v6 rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 1146 slots device used peak 13.62 GB
+q8def-v6b rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 1146 slots device used peak 13.63 GB
+q8def-v4 rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 764 slots device used peak 11.63 GB
+iq2def-v8 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 5199 slots device used peak 14.18 GB
+exact-c512 rc=0 sha=8953ad935b0dfcb7 expert tiers (R2 VRAM + RAM + SSD): VRAM 5025 slots device used peak 14.25 GB
+exact-c64 rc=0 sha=8953ad935b0dfcb7 expert tiers (R2 VRAM + RAM + SSD): VRAM 5199 slots device used peak 14.21 GB

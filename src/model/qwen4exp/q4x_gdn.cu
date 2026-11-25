@@ -10,6 +10,7 @@
 // results do not depend on ubatch boundaries.
 
 #include "q4x_gdn.h"
+#include "q4x_gemv.cuh"
 
 #include <cstdint>
 
@@ -231,6 +232,156 @@ k_gdn_delta(DeltaParams p) {
     }
 }
 
+// ---------------------------------------------------------------- ggml forms (GdnConvArgs / GdnDeltaArgs::ggml)
+// The llama.cpp CPU oracle's arithmetic (libggml-cpu at e6d624b9a; for d_conv = 4 its ssm_conv runs the
+// scalar loop as an fma chain). Same grids and state layout as the kernels above.
+
+// ssm_conv (sum = 0; sum = fma(s_k, w_k, sum)), ggml_silu (ggml_v_silu on 16-wide runs: the 10240 channels are
+// whole runs), then for q / k build_gdn_l2_norm: rms_norm with eps / 128 (double sum in channel order,
+// one thread), times 1 / sqrtf(128).
+template <bool kWriteState>
+__global__ void __launch_bounds__(kConvThreads)
+k_gdn_conv_ggml(const float* __restrict__ qkv, int qkv_stride, const float* __restrict__ conv_w,
+                float* __restrict__ conv_state, float* __restrict__ out, float* __restrict__ silu_out, int T,
+                float l2_eps) {
+    Q4X_NO_CONTRACT
+    constexpr int C = kGdnConvDim;
+    const int head = blockIdx.x;
+    const int c = head * kGdnHeadDim + threadIdx.x;
+    const int t0 = blockIdx.y * kConvTokensPerBlock;
+    const int t1 = min(T, t0 + kConvTokensPerBlock);
+    const bool is_qk = head < 2 * kGdnKHeads;
+    __shared__ float sq[kGdnHeadDim];
+    __shared__ float s_scale;
+    const float* wc = conv_w + (size_t)c * kGdnConvK;
+    auto seq = [&](int i) -> float {
+        return i < kGdnConvK - 1 ? conv_state[(size_t)i * C + c] : qkv[(size_t)(i - 3) * qkv_stride + c];
+    };
+    float a0 = seq(t0), a1 = seq(t0 + 1), a2 = seq(t0 + 2);
+    const float s_old[3] = {a0, a1, a2};
+    const float eps_n = __fdiv_rn(l2_eps, (float)kGdnHeadDim);
+    const float inv_sqrt_n = __fdiv_rn(1.0f, sqrtf((float)kGdnHeadDim));
+    for (int t = t0; t < t1; ++t) {
+        const float x = qkv[(size_t)t * qkv_stride + c];
+        // ssm_conv's scalar loop for d_conv = 4: sumf = fma(s_k, c_k, sumf) from 0 (vfmadd231ss)
+        float sumf = __fmaf_rn(a0, wc[0], 0.0f);
+        sumf = __fmaf_rn(a1, wc[1], sumf);
+        sumf = __fmaf_rn(a2, wc[2], sumf);
+        sumf = __fmaf_rn(x, wc[3], sumf);
+        const float y = __fdiv_rn(sumf, gemv::add_rn(1.0f, gemv::expf_ggml_avx512(gemv::add_rn(0.0f, -sumf))));
+        if (silu_out) silu_out[(size_t)t * C + c] = y;
+        float r = y;
+        if (is_qk) {
+            sq[threadIdx.x] = gemv::mul_rn(y, y);
+            __syncthreads();
+            if (threadIdx.x == 0) {
+                double sum = 0.0;
+                for (int i = 0; i < kGdnHeadDim; ++i) sum = __dadd_rn(sum, (double)sq[i]);
+                const float mean = (float)(sum / (double)kGdnHeadDim);
+                s_scale = __fdiv_rn(1.0f, sqrtf(gemv::add_rn(mean, eps_n)));
+            }
+            __syncthreads();
+            r = gemv::mul_rn(gemv::mul_rn(y, s_scale), inv_sqrt_n);
+        }
+        out[(size_t)t * C + c] = r;
+        a0 = a1;
+        a1 = a2;
+        a2 = x;
+    }
+    if (kWriteState && blockIdx.y == 0) {
+#pragma unroll
+        for (int i = 0; i < kGdnConvK - 1; ++i) {
+            const int idx = T + i;
+            conv_state[(size_t)i * C + c] = idx < kGdnConvK - 1 ? s_old[idx] : qkv[(size_t)(idx - 3) * qkv_stride + c];
+        }
+    }
+}
+
+// ggml_vec_dot_f32 on AVX-512 for 128 entries: 64 chains q = i mod 64 (i, then i + 64, by fma), folded
+// (s0 + s2) + (s1 + s3) per lane, then _mm512_reduce_add_ps.
+__device__ __forceinline__ float vec_dot128_ggml(const float* a, const float* b) {
+    Q4X_NO_CONTRACT
+    float v[16];
+#pragma unroll
+    for (int p = 0; p < 16; ++p) {
+        float s[4];
+#pragma unroll
+        for (int jj = 0; jj < 4; ++jj) {
+            const int i = jj * 16 + p;
+            s[jj] = __fmaf_rn(a[i + 64], b[i + 64], gemv::mul_rn(a[i], b[i]));
+        }
+        v[p] = gemv::add_rn(gemv::add_rn(s[0], s[2]), gemv::add_rn(s[1], s[3]));
+    }
+#pragma unroll
+    for (int p = 0; p < 8; ++p) v[p] = gemv::add_rn(v[p + 8], v[p]);
+#pragma unroll
+    for (int p = 0; p < 4; ++p) v[p] = gemv::add_rn(v[p + 4], v[p]);
+    return gemv::add_rn(gemv::add_rn(v[0], v[2]), gemv::add_rn(v[1], v[3]));
+}
+
+// One block per v-head, thread j owns column j of S (s[h][j][i] = S[i][j], 128 registers). Per token as
+// ggml_compute_forward_gated_delta_net_one_chunk (K = 1, scalar g): S *= expf(g); d_j = (v_j - S[:, j] . k)
+// * beta; S[i][j] = fma(k_i, d_j, S[i][j]) (ggml_vec_mad_f32); o_j = (S[:, j] . q) * (1 / sqrtf(128)).
+// Gates: beta = sigmoid(b), g = softplus(a + dt) * A with softplus = x > 20 ? x : log1pf(expf(x)) (libm).
+// Output: build_norm_gated = rms_norm (double sum over j in order) * norm_w * sigmoid(z).
+template <bool kWriteState>
+__global__ void __launch_bounds__(kGdnHeadDim)
+k_gdn_delta_ggml(DeltaParams p) {
+    Q4X_NO_CONTRACT
+    constexpr int C = kGdnConvDim;
+    constexpr int D = kGdnHeadDim;
+    const int h = blockIdx.x, kh = h % kGdnKHeads, j = threadIdx.x;
+    __shared__ float sk[D], sqv[D], so[D];
+    __shared__ float s_scale;
+    float* S = p.state + (size_t)h * D * D + (size_t)j * D;
+    float col[D];
+#pragma unroll
+    for (int i = 0; i < D; ++i) col[i] = S[i];
+    const float dt = p.dt_bias[h], A = p.ssm_a[h], nw = p.norm_w[j];
+    const float o_scale = __fdiv_rn(1.0f, sqrtf((float)D));
+    for (int t = 0; t < p.T; ++t) {
+        const float* row = p.qkv_conv + (size_t)t * C;
+        __syncthreads();   // sk / sqv / so of the previous token are consumed
+        sk[j] = row[kGdnKeyDim + kh * D + j];
+        sqv[j] = row[kh * D + j];
+        __syncthreads();
+        const float b_in = p.beta_raw[(size_t)t * p.ba_stride + h];
+        const float a_in = gemv::add_rn(p.alpha_raw[(size_t)t * p.ba_stride + h], dt);
+        const float beta = gemv::sigmoid_glibc(b_in);
+        const float sp = a_in > 20.0f ? a_in : gemv::log1pf_glibc(gemv::expf_glibc(a_in));
+        const float gg = gemv::mul_rn(sp, A);
+        const float eg = gemv::expf_glibc(gg);
+        if (j == 0) {
+            if (p.beta_out) p.beta_out[(size_t)t * kGdnVHeads + h] = beta;
+            if (p.g_out) p.g_out[(size_t)t * kGdnVHeads + h] = gg;
+        }
+#pragma unroll
+        for (int i = 0; i < D; ++i) col[i] = gemv::mul_rn(col[i], eg);
+        const float vj = row[2 * kGdnKeyDim + h * D + j];
+        const float d = gemv::mul_rn(gemv::add_rn(vj, -vec_dot128_ggml(col, sk)), beta);
+#pragma unroll
+        for (int i = 0; i < D; ++i) col[i] = __fmaf_rn(sk[i], d, col[i]);
+        const float oj = gemv::mul_rn(vec_dot128_ggml(col, sqv), o_scale);
+        so[j] = gemv::mul_rn(oj, oj);
+        __syncthreads();
+        if (j == 0) {
+            double sum = 0.0;
+            for (int i = 0; i < D; ++i) sum = __dadd_rn(sum, (double)so[i]);
+            const float mean = (float)(sum / (double)D);
+            s_scale = __fdiv_rn(1.0f, sqrtf(gemv::add_rn(mean, p.eps)));
+        }
+        __syncthreads();
+        const size_t oi = (size_t)t * kGdnValueDim + (size_t)h * D + j;
+        const float zv = p.z[(size_t)t * p.z_stride + h * D + j];
+        if (p.o_raw) p.o_raw[oi] = oj;
+        p.out[oi] = gemv::mul_rn(gemv::mul_rn(gemv::mul_rn(oj, s_scale), nw), gemv::sigmoid_glibc(zv));
+    }
+    if (kWriteState) {
+#pragma unroll
+        for (int i = 0; i < D; ++i) S[i] = col[i];
+    }
+}
+
 bool aligned16(const void* ptr) { return (reinterpret_cast<uintptr_t>(ptr) & 15u) == 0; }
 
 } // namespace
@@ -241,6 +392,15 @@ cudaError_t launch_gdn_conv(const GdnConvArgs& a, cudaStream_t stream) {
         return kInvalidValue;
     if (a.T == 0) return cudaSuccess;
     const dim3 grid(kConvHeads, (a.T + kConvTokensPerBlock - 1) / kConvTokensPerBlock);
+    if (a.ggml) {
+        if (a.write_state)
+            k_gdn_conv_ggml<true><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state,
+                                                                     a.out, a.silu_out, a.T, a.eps);
+        else
+            k_gdn_conv_ggml<false><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state,
+                                                                      a.out, a.silu_out, a.T, a.eps);
+        return cudaGetLastError();
+    }
     if (a.write_state)
         k_gdn_conv<true><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
                                                             a.silu_out, a.T, a.eps);
@@ -258,6 +418,13 @@ cudaError_t launch_gdn_delta(const GdnDeltaArgs& a, cudaStream_t stream) {
     if (a.T == 0) return cudaSuccess;
     DeltaParams p{a.qkv_conv, a.beta_raw, a.alpha_raw, a.ba_stride, a.dt_bias, a.ssm_a, a.z,
                   a.z_stride, a.norm_w, a.state, a.out, a.o_raw, a.beta_out, a.g_out, a.T, a.eps};
+    if (a.ggml) {
+        if (a.write_state)
+            k_gdn_delta_ggml<true><<<kGdnVHeads, kGdnHeadDim, 0, stream>>>(p);
+        else
+            k_gdn_delta_ggml<false><<<kGdnVHeads, kGdnHeadDim, 0, stream>>>(p);
+        return cudaGetLastError();
+    }
     if (a.write_state)
         k_gdn_delta<true><<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
     else

@@ -1,0 +1,176 @@
+{
+ "format": "qwen4exp-kl-v1",
+ "rule": "per label, mean over every position of every prompt: KL(test || ref) and KL(ref || test) each <= the 'vulkan' label's (ref = llama.cpp CPU oracle); no non-finite logits",
+ "baseline": "vulkan",
+ "summary": {
+  "vulkan": {
+   "prompts": [
+    "prose",
+    "code",
+    "chat",
+    "spanish"
+   ],
+   "positions": 1989,
+   "kl_test_ref_mean": 0.011606292658061778,
+   "kl_ref_test_mean": 0.011951937708619412,
+   "top1_agree": 0.9627953745600805,
+   "kl_test_ref_max": 0.6434179942168848,
+   "kl_ref_test_max": 1.1628223172177317,
+   "nonfinite": 0
+  },
+  "n": {
+   "prompts": [
+    "prose",
+    "code",
+    "chat",
+    "spanish"
+   ],
+   "positions": 1989,
+   "kl_test_ref_mean": 9.899579236682292e-05,
+   "kl_ref_test_mean": 0.00010170278939002673,
+   "top1_agree": 0.9984917043740573,
+   "kl_test_ref_max": 0.10454222994511975,
+   "kl_ref_test_max": 0.11145706427583923,
+   "nonfinite": 0
+  }
+ },
+ "gate": {
+  "n": {
+   "same_prompts_as_baseline": true,
+   "kl_test_ref": [
+    9.899579236682292e-05,
+    0.011606292658061778
+   ],
+   "kl_ref_test": [
+    0.00010170278939002673,
+    0.011951937708619412
+   ],
+   "pass": true
+  }
+ },
+ "all_pass": true,
+ "entries": [
+  {
+   "prompt": "prose",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-prose-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-prose-vk/result_output.bin",
+   "positions": 512,
+   "test_sha256": "b836ae217a0942a1c5bba3ded9b8deba7e88f6faa74dd20a4059e99c3c3b19c3",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.009497944248509676,
+   "kl_ref_test_mean": 0.009626676275470621,
+   "kl_test_ref_median": 0.0024772066934017787,
+   "kl_test_ref_p99": 0.0812384996599868,
+   "kl_test_ref_max": 0.22075926754534023,
+   "top1_agree": 0.9609375
+  },
+  {
+   "prompt": "prose",
+   "label": "n",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-prose-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-prose.logits.f32",
+   "positions": 512,
+   "test_sha256": "5c9cf71bb4119285df1f0d8a4dbef87ef1a25d09ee182be53b2fc7f1a25f0ac8",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.0,
+   "kl_ref_test_mean": 0.0,
+   "kl_test_ref_median": 0.0,
+   "kl_test_ref_p99": 0.0,
+   "kl_test_ref_max": 0.0,
+   "top1_agree": 1.0
+  },
+  {
+   "prompt": "code",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-code-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-code-vk/result_output.bin",
+   "positions": 512,
+   "test_sha256": "e12c2c02675815afb11955077221338cd7b203b1ca237122bb6a5306282e2d9b",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.023623791350590714,
+   "kl_ref_test_mean": 0.02459863966886256,
+   "kl_test_ref_median": 0.00710008758297849,
+   "kl_test_ref_p99": 0.22902635337732513,
+   "kl_test_ref_max": 0.6434179942168848,
+   "top1_agree": 0.93359375
+  },
+  {
+   "prompt": "code",
+   "label": "n",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-code-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-code.logits.f32",
+   "positions": 512,
+   "test_sha256": "16938d84df860360a6b6a1377843bf8bb7fe889b58dca192ec3bf701bb4b0579",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.0,
+   "kl_ref_test_mean": 0.0,
+   "kl_test_ref_median": 0.0,
+   "kl_test_ref_p99": 0.0,
+   "kl_test_ref_max": 0.0,
+   "top1_agree": 1.0
+  },
+  {
+   "prompt": "chat",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-chat-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-chat-vk/result_output.bin",
+   "positions": 496,
+   "test_sha256": "642232feb179f47761c647a75a68081f9b35f9762c8b061bca53f91a7db79867",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.009216316297629817,
+   "kl_ref_test_mean": 0.00950910931317301,
+   "kl_test_ref_median": 0.0028079386324077506,
+   "kl_test_ref_p99": 0.12589596007141124,
+   "kl_test_ref_max": 0.2368004854528714,
+   "top1_agree": 0.9717741935483871
+  },
+  {
+   "prompt": "chat",
+   "label": "n",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-chat-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-chat.logits.f32",
+   "positions": 496,
+   "test_sha256": "4066adfdad34158265653ac67cbc8260ed90eac98dd5112a2981d6ff34c904fd",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.0003969811109226024,
+   "kl_ref_test_mean": 0.00040783638729186125,
+   "kl_test_ref_median": 0.0,
+   "kl_test_ref_p99": 0.0060594105444833485,
+   "kl_test_ref_max": 0.10454222994511975,
+   "top1_agree": 0.9939516129032258
+  },
+  {
+   "prompt": "spanish",
+   "label": "vulkan",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-spanish-cpu/result_output.bin",
+   "test": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-spanish-vk/result_output.bin",
+   "positions": 469,
+   "test_sha256": "91e611524b834a17775a6f01bf3ceac391e7f4dae5ca33ee0f3e9c008f0bd51f",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.0033161931482325953,
+   "kl_ref_test_mean": 0.0032676420460801894,
+   "kl_test_ref_median": 8.596368961784248e-05,
+   "kl_test_ref_p99": 0.05378774833789263,
+   "kl_test_ref_max": 0.15602588732428188,
+   "top1_agree": 0.9872068230277186
+  },
+  {
+   "prompt": "spanish",
+   "label": "n",
+   "ref": "/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5/kl-q8-spanish-cpu/result_output.bin",
+   "test": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/z5/kl/n-spanish.logits.f32",
+   "positions": 469,
+   "test_sha256": "1edc6807035c8fc0855806bc025a8b0db32f212c2bb2e442b5050ce2a66486a7",
+   "test_nonfinite": 0,
+   "kl_test_ref_mean": 0.0,
+   "kl_ref_test_mean": 0.0,
+   "kl_test_ref_median": 0.0,
+   "kl_test_ref_p99": 0.0,
+   "kl_test_ref_max": 0.0,
+   "top1_agree": 1.0
+  }
+ ],
+ "ntransformer_sha": "none",
+ "tool_sha": "d7be2351b16f36e5c25a9b859e4df0d61f461c8c"
+}

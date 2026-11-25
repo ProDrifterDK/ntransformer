@@ -133,6 +133,10 @@ struct RouterParams {
     bool  input_is_probs = false;
     const uint8_t* prior_res = nullptr;   // device [n_expert]
     float prior          = 0.0f;
+    // the softmax as ggml_vec_soft_max_f32's __AVX512F__ branch (Q4X_PREFILL_Q8 prefill): ggml_v_expf,
+    // each 16-entry run summed by _mm512_reduce_add_ps in float, the runs added in double (n % 16 == 0);
+    // false: expf and a double sum per entry (the decode default and the parity mode)
+    bool  ggml_avx512    = false;
 };
 // Optional host mailbox (the decode step's readback without a stream sync): after the outputs,
 // the kernel writes host[k] = tag << kRouterMailIdBits | (ids[k] + 1) for k < n_used, with

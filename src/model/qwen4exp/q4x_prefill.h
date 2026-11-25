@@ -31,11 +31,18 @@
 // Q8_0 weights (Q4X_PREFILL_Q8=1, the default): the activations of every Q8_0 GEMM (projections, hc_mix,
 // PLE, shared and routed experts, the LM head) are quantized to q8_0 blocks as llama.cpp's CPU backend
 // does (vec_dot_type Q8_0; its Vulkan backend quantizes them to q8_1 the same way at ubatch 512), and
-// launch_prefill_q8q8_gemm multiplies them with the weights in place (exact int8 dots, K2's per-block
-// scaling); the routed experts' SwiGLU stays f32. Other dense weights (and Q4X_PREFILL_Q8=0) are
-// dequantized into FP16 for hipBLAS/cuBLAS GemmEx (FP16 x FP16, FP32 accumulate and output); the
-// F32-widened matrices (router, indexer, shared-expert gate) use SGEMM. Elementwise ops, norms, the GDN
-// scan, attention and the reduce are the decode kernels on T rows.
+// launch_prefill_q8q8_gemm multiplies them with the weights in place (exact int8 dots, the oracle's AVX2
+// / tinyBLAS float order); the routed experts' SwiGLU stays f32. Under Q4X_PREFILL_Q8 (z5) every other op
+// of the batched path also takes the CPU oracle's arithmetic (llama.cpp e6d624b9a on an AVX-512 glibc 2.39
+// host, checked against its instructions): the F32 router and shared-expert gate in tinyBLAS /
+// ggml_vec_dot_f32 order, the router softmax and every SiLU / SwiGLU in ggml_v_expf's AVX-512 form, every
+// sigmoid / softplus / FA rescale with the libm expf / log1pf (gemv::expf_glibc, log1pf_glibc), the norms
+// with ggml's double sums in order, the hyper-connection, PLE and GDN ops as their ggml graph (no FMA where
+// ggml has none), and dense causal attention as the tiled flash attention (T >= 64, its ubatch rule).
+// Other dense weights (and Q4X_PREFILL_Q8=0) are dequantized into FP16 for hipBLAS/cuBLAS GemmEx (FP16 x
+// FP16, FP32 accumulate and output); the F32-widened matrices use SGEMM, and the elementwise ops, norms,
+// the GDN scan, attention and the reduce are the decode kernels on T rows. Not mirrored: RoPE's cosf /
+// sinf, the sparse (QSA) attention past 2051 cells, the BF16-weight GEMMs (indexer).
 //
 // Expert loads go through the expert store (moe/expert_store.h) in demand batches of the union, so
 // I1-I3/I5 and the exclusive tiers hold unchanged. The batches are stream batches (Q4X_PREFILL_ADMIT=0,
@@ -59,9 +66,8 @@
 // (measured +5.4 % on a 2,333-token IQ2_XS chunk, docs/benchmarks/parity/2026-11-24-fxw2; chunks of 512
 // never reach that gate: they route ~51 % of the experts per layer).
 //
-// Exactness. Q8_0 weights: per output the bits of K2 Generic on that row (not the parity mode's AVX2
-// order), independent of the chunk; measured against the oracle on the KL set in
-// docs/benchmarks/parity/2026-11-25-kl8. The FP16 GEMM rounds activations and weights to FP16. Either
+// Exactness. Q8_0 weights: per output the bits of K2 Avx2 on that row (the oracle's order), independent
+// of the chunk; measured against the oracle per op and in KL on the KL set (z5 report). The FP16 GEMM rounds activations and weights to FP16. Either
 // way prefill logits differ from the token-by-token path (measured against the llama.cpp oracle in
 // docs/benchmarks/9070xt-2026-11-24-q8a: within the free-running logits rule of the parity table) and
 // the batched path is used only in the default
@@ -99,8 +105,9 @@
 //                        same residency, which the tier size and the swaps change), and on Box A2 its max KL
 //                        to the CPU oracle was worse than share 0 (fxw2). Measured faster (Box A, Q8b): IQ2_XS
 //                        P512 1.5x, Q8_0 P76 ~5 %. 0 = every expert on the GPU, bits independent of residency.
-//   Q4X_PREFILL_Q8       1 (default): Q8_0 weights on q8_0 activations (above); 0: the FP16 GEMM for them
-//                        too (Q8a's arithmetic, the bits before KL8). Exact and repeatable either way.
+//   Q4X_PREFILL_Q8       1 (default): Q8_0 weights on q8_0 activations and the oracle's arithmetic for the
+//                        other ops (above); 0: the FP16 GEMM for them too and the decode kernels for the
+//                        rest (Q8a's arithmetic, the bits before KL8). Exact and repeatable either way.
 //   Q4X_PREFILL_ADMIT    0 (default): stream batches (above); 1: the prompt's misses are admitted to the
 //                        tiers like a decode step's (the rule before this option). Timing only at CPU share 0
 //                        (a share's lanes follow the VRAM residency, which admission changes).
@@ -113,6 +120,12 @@
 //   Q4X_PREFILL_SCORES   diagnostic (Q8c L-set): a file path; every sparse QSA layer of every chunk
 //                        appends int32 {layer, p0, T, stride} then the T x stride f32 indexer scores
 //                        (rows past a row's visible pools are -inf). Synchronizes; unset by default.
+//   Q4X_PREFILL_DUMP     diagnostic (z5 per-op attribution): an empty directory; every chunk appends its T
+//                        rows of the batched path's op outputs as f32 files named like the llama.cpp oracle
+//                        dump's (tools/qwen4exp_oracle: hc_mixed-<l>[.dup1], linear_attn_qkv_mixed, z,
+//                        final_output, linear_attn_out, Qcur_full, attn_gated, attn_output, ffn_moe_topk,
+//                        ffn_moe_weights_norm, ffn_out, result_output), so a prompt of one chunk compares
+//                        file for file. Synchronizes after each op; unset by default.
 
 #include "q4x_attn.h"
 #include "q4x_dense.h"
@@ -160,12 +173,17 @@ struct PrefillOptions {
     bool   q8 = true;          // Q4X_PREFILL_Q8
     bool   admit = false;      // Q4X_PREFILL_ADMIT (0: stream batches, the tiers keep their experts)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
+    std::string dump_dir;      // Q4X_PREFILL_DUMP (diagnostic)
     static PrefillOptions from_env();
 };
 
 // Q4X_PREFILL_SCORES: appends one record (header + T x stride device scores) to path.
 void prefill_dump_scores(const std::string& path, int layer, int p0, int T, int64_t stride, const float* scores,
                          cudaStream_t s);
+// Q4X_PREFILL_DUMP: appends n device floats to dir/<name>[-layer][.dupocc].bin (synchronizes).
+void prefill_dump_rows(const std::string& dir, const char* name, int layer, int occ, const float* dev, size_t n,
+                       cudaStream_t s);
+void prefill_dump_host(const std::string& dir, const char* name, int layer, int occ, const float* host, size_t n);
 
 // Grouped experts: RAM uploads queued at a batch's start go to launches of this many experts, so the first
 // launch waits for its own copies only (32 IQ2_XS experts: ~45 MB, ~1.6 ms of H2D at 28 GB/s).
@@ -199,15 +217,43 @@ void launch_prefill_swiglu_f16(const float* gu, int n_rows, int ff, __half* h, c
 // The ordered reduce: out[t] = sum_k w[t][k] * Y[pos[t * n_used + k]] in k order (k_weighted_sum's
 // arithmetic) + sh[t] * sigmoid(gl[t]) (k_shared_gate_add's). Y holds one row of `hidden` floats per
 // (token, rank) pair in expert order; a pos outside [0, T * n_used) gives NaN (index assert).
+// ggml (Q4X_PREFILL_Q8): the shared gate's sigmoid with the CPU oracle's libm expf (gemv::sigmoid_glibc).
 void launch_prefill_moe_combine(const float* w, const float* Y, const int32_t* pos, const float* sh,
-                                const float* gl, int T, int n_used, int hidden, float* out, cudaStream_t s);
+                                const float* gl, int T, int n_used, int hidden, float* out, cudaStream_t s,
+                                bool ggml = false);
+// Q4X_PREFILL_Q8: the hyper-connection ops in the CPU oracle's arithmetic (q4x_hc.h launch_hc_rmsnorm,
+// launch_hc_split, launch_hc_gated_mean, launch_hc_combine on T rows; q4x_moe_prefill.cu documents each).
+void launch_prefill_hc_rmsnorm_ggml(const float* X, const float* norm, float* xn, int n_embd, int hc, int n_tokens,
+                                    float eps, cudaStream_t s);
+void launch_prefill_hc_split_ggml(float* li, float* lo, float* inject, int lr, int hc, int n_tokens, cudaStream_t s);
+void launch_prefill_hc_gated_mean_ggml(const float* xn, const float* gate, float* mixed, int n_embd, int hc,
+                                       int n_tokens, cudaStream_t s);
+void launch_prefill_hc_combine_ggml(float* X, const float* b, const float* inject, int n_embd, int hc, int n_tokens,
+                                    cudaStream_t s);
+// Q4X_PREFILL_Q8 and T >= 64: launch_attn_prefill (dense causal, gated) as the CPU oracle's tiled flash
+// attention (q4x_moe_prefill.cu k_attn_prefill_ggml).
+void launch_prefill_attn_ggml(const AttnShape& shape, const float* q, const float* gate, AttnKvCache cache, int n_past,
+                              int T, float* out, cudaStream_t s);
+// Q4X_PREFILL_Q8: launch_ple_gate_norm + launch_ple_conv_add (no conv_out) in the CPU oracle's arithmetic.
+void launch_prefill_ple_ggml(float* X, const float* key, const float* value, const PleWeights& w, const PleDims& d,
+                             int n_tokens, float* gate, float* gated, float* normed, float* conv_state,
+                             cudaStream_t s, float* conv_out = nullptr);
 
 // Q4X_PREFILL_Q8: y[j * ldy + r] = W[r] . q8 row tok[j] (tok null: row j) for j < T, r < rows, with
-// K2's Generic order per output (launch_q8q8_gemv's bits on that column, whatever T). W: rows x cols
+// K2's Avx2 order per output (launch_q8q8_gemv(Avx2)'s bits on that column, whatever T). W: rows x cols
 // Q8_0 (2-byte aligned), a: n_act quantized rows of cols (launch_q8_act_quantize over n_act * cols);
 // a tok entry outside [0, n_act) writes a NaN column (index assert). ldy 0 = rows.
 void launch_prefill_q8q8_gemm(const uint8_t* W, int rows, int cols, Q8Act a, const int32_t* tok, int n_act, int T,
                               float* y, int ldy, cudaStream_t s);
+// Q4X_PREFILL_Q8: y[t * ldy + r] = W[r] . x[t] for t < T, r < rows (F32 W rows of cols, cols % 64 == 0) in
+// the float order the llama.cpp CPU oracle's mul_mat gives an F32 weight at a ubatch of n_rule tokens:
+// llamafile's AVX-512 tinyBLAS (16 fma chains, _mm512_reduce_add_ps) when rows % 4 == 0 and n_rule >= 2,
+// else ggml_vec_dot_f32 (64 chains, GGML_F32x16_REDUCE). Bits independent of T and of the tile.
+void launch_prefill_f32_gemm_ggml(const float* W, int rows, int cols, const float* x, int T, int n_rule, float* y,
+                                  int ldy, cudaStream_t s);
+// Q4X_PREFILL_Q8: h[i] = silu(g[i]) * u[i] over rows of `row` entries (n % row == 0) as the CPU oracle's
+// ggml_vec_swiglu_f32 on an AVX-512 host (ggml_v_expf on each row's 16-wide runs, expf on its tail).
+void launch_prefill_swiglu_ggml(const float* g, const float* u, float* h, size_t n, int row, cudaStream_t s);
 
 // ---- FP16 / F32 GEMM over token rows (q4x_prefill.cpp, hipBLAS / cuBLAS called directly) ----
 // All matrices in ggml layout (rows of `cols` weights); activations and outputs token-major:
@@ -300,6 +346,7 @@ struct PrefillState {
     // q8md: the layer's MoE input m2, read by every routed expert) and the experts' f32 SwiGLU rows (hf)
     int8_t *q8s = nullptr, *q8m = nullptr;
     float *q8d = nullptr, *q8md = nullptr, *hf = nullptr;
+    float *rope_cs = nullptr, *h_rope_cs = nullptr;   // Q4X_PREFILL_Q8: the chunk's RoPE cos / sin (host libm)
     size_t q8_cols = 0;   // q8s holds C rows of this many columns
     std::unique_ptr<CpuPool> own_pool;
     std::unique_ptr<moe::CpuExperts> cpux;
@@ -343,16 +390,25 @@ template <class E>
 void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T, float* mixed, float* inj) {
     const HcDims& d = I.hd;
     const int hd = d.hc * d.n_embd, lr = d.low_rank, hc = d.hc, li = lr + hc;
-    launch_hc_rmsnorm(X, w.norm, P.hcs.xn, d.n_embd, hc, T, d.eps, I.s);
+    if (P.opt.q8)
+        launch_prefill_hc_rmsnorm_ggml(X, w.norm, P.hcs.xn, d.n_embd, hc, T, d.eps, I.s);
+    else
+        launch_hc_rmsnorm(X, w.norm, P.hcs.xn, d.n_embd, hc, T, d.eps, I.s);
     if (w.down_inject) {
         dense(P, I.s, DenseW{w.down_inject, w.type}, P.hcs.xn, P.hcs.li, li, hd, T, li);
     } else {
         dense(P, I.s, DenseW{w.down, w.type}, P.hcs.xn, P.hcs.li, lr, hd, T, li);
-        dense(P, I.s, DenseW{w.inject, w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
+        if (inj) dense(P, I.s, DenseW{w.inject, w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
     }
-    launch_hc_split(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
+    if (P.opt.q8)
+        launch_prefill_hc_split_ggml(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
+    else
+        launch_hc_split(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
     dense(P, I.s, DenseW{w.up, w.type}, P.hcs.lo, P.hcs.gate, hd, lr, T);
-    launch_hc_gated_mean(P.hcs.xn, P.hcs.gate, mixed, d.n_embd, hc, T, I.s);
+    if (P.opt.q8)
+        launch_prefill_hc_gated_mean_ggml(P.hcs.xn, P.hcs.gate, mixed, d.n_embd, hc, T, I.s);
+    else
+        launch_hc_gated_mean(P.hcs.xn, P.hcs.gate, mixed, d.n_embd, hc, T, I.s);
 }
 
 } // namespace prefill_detail
@@ -497,6 +553,8 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
         P->q8m = I.template dalloc<int8_t>(C * H, false);
         P->q8md = I.template dalloc<float>(C * H / 32, false);
         P->hf = I.template dalloc<float>(C * ff, false);
+        P->rope_cs = I.template dalloc<float>(C * (size_t)I.ashape.n_rot, false);
+        P->h_rope_cs = I.template halloc<float>(C * (size_t)I.ashape.n_rot);
     }
     const size_t wh_n = f16_dense ? wmax : 0, xh_n = f16_dense ? xmax : 0;
     if (P->opt.exact) {   // one partial tile: input rows of the widest GEMM, output tile x the widest ldy
@@ -561,6 +619,23 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     const int nq = cfg.n_head * cfg.head_dim_k, nkv = cfg.n_head_kv * cfg.head_dim_k;
     const int ff = cfg.n_ff_exp, ffs = cfg.n_ff_shexp, nu = I.n_used, NE = cfg.n_expert;
     const int p0 = I.n_past;
+    // the oracle ubatch the F32 GEMM order follows: the chunk, or the exact mode's fixed tile (chunk-invariant)
+    const int n_rule = P.opt.exact ? kPrefillExactTile : T;
+    const bool dumping = !P.opt.dump_dir.empty();
+    auto D = [&](const char* name, int l, int occ, const float* dev, size_t per_row) {
+        if (dumping) prefill_dump_rows(P.opt.dump_dir, name, l, occ, dev, (size_t)T * per_row, s);
+    };
+    // columns [c0, c0 + n) of T rows of `stride` floats (the oracle's views, e.g. q_conv_predelta)
+    auto Dcols = [&](const char* name, int l, const float* dev, size_t stride, size_t c0, size_t n) {
+        if (!dumping) return;
+        std::vector<float> h((size_t)T * stride), o((size_t)T * n);
+        ck(cudaMemcpyAsync(h.data(), dev, h.size() * sizeof(float), cudaMemcpyDeviceToHost, s), "dump D2H");
+        ck(cudaStreamSynchronize(s), "dump sync");
+        for (int t = 0; t < T; ++t) std::memcpy(&o[(size_t)t * n], &h[(size_t)t * stride + c0], n * sizeof(float));
+        prefill_dump_host(P.opt.dump_dir, name, l, 0, o.data(), o.size());
+    };
+    RouterParams rp = I.rp;   // Q4X_PREFILL_Q8: the softmax of ggml_vec_soft_max_f32's AVX-512 branch
+    rp.ggml_avx512 = P.opt.q8;
     if (T < 1 || T > P.C) throw std::logic_error("qwen4exp: prefill chunk size");
     if (I.win.T > 0) throw std::logic_error("qwen4exp: prefill while a verify window is open");
     if (p0 + T > I.opt.ctx) throw std::runtime_error("qwen4exp: context full");
@@ -602,6 +677,12 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         attn_text_positions(pos.data(), T, P.h_pos4);
     }
     ck(cudaMemcpyAsync(P.pos4, P.h_pos4, 4 * (size_t)T * sizeof(int32_t), cudaMemcpyHostToDevice, s), "pos H2D");
+    if (P.rope_cs) {   // the oracle's cosf / sinf come from the host libm: one table per chunk for every layer
+        attn_rope_theta_table(I.ashape, P.h_pos4, T, P.h_rope_cs);
+        ck(cudaMemcpyAsync(P.rope_cs, P.h_rope_cs, (size_t)T * I.ashape.n_rot * sizeof(float), cudaMemcpyHostToDevice,
+                           s),
+           "RoPE table H2D");
+    }
     if (I.tok_type != GGMLType::Q8_0) {
         ck(cudaMemcpyAsync(P.tok_d, P.h_tok, (size_t)T * I.tok_row_bytes, cudaMemcpyHostToDevice, s), "embd rows H2D");
         launch_dequant_rows_f32(I.tok_type, P.tok_d, (int64_t)T * H, 1.0f, P.emb, s);
@@ -642,17 +723,29 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         if (w.ple) {
             const PleDims& pd = I.pd;
             launch_ple_dequant_rows(P.ple_rows_d, P.ples.emb, pd, T, w.plew.emb_scale, s);
+            D("ple_embd", -1, 0, P.ples.emb, pd.emb_dim());
             dense(P, s, DenseW{w.plew.key, w.plew.type}, P.ples.emb, P.ples.key, pd.hc_dim(), pd.emb_dim(), T);
             dense(P, s, DenseW{w.plew.value, w.plew.type}, P.ples.emb, P.ples.value, pd.n_embd, pd.emb_dim(), T);
-            launch_ple_gate_norm(P.X, P.ples.key, P.ples.value, w.plew, pd, T, P.ples.gate, P.ples.gated, P.ples.normed,
-                                 s);
-            launch_ple_conv_add(P.X, P.ples.gated, P.ples.normed, w.plew.conv1d, I.ple_conv, pd, T, P.ples.conv, s);
+            if (P.opt.q8) {
+                launch_prefill_ple_ggml(P.X, P.ples.key, P.ples.value, w.plew, pd, T, P.ples.gate, P.ples.gated,
+                                        P.ples.normed, I.ple_conv, s, dumping ? P.ples.conv : nullptr);
+                D("ple_gate", l, 0, P.ples.gate, pd.hc);
+                D("ple_gated_value", l, 0, P.ples.gated, pd.hc_dim());
+                D("ple_conv_out", l, 0, P.ples.conv, pd.hc_dim());
+            } else {
+                launch_ple_gate_norm(P.X, P.ples.key, P.ples.value, w.plew, pd, T, P.ples.gate, P.ples.gated,
+                                     P.ples.normed, s);
+                launch_ple_conv_add(P.X, P.ples.gated, P.ples.normed, w.plew.conv1d, I.ple_conv, pd, T, P.ples.conv, s);
+            }
         }
         // ---- token mixer ----
         hc_mix(I, P, P.X, w.hc_attn, T, P.m, P.inj);
+        D("hc_mixed", l, 0, P.m, H);
         if (w.recr) {
             dense(P, s, w.qkv, P.m, P.qkv, kGdnConvDim, H, T);
             dense(P, s, w.zgate, P.m, P.z, kGdnValueDim, H, T);
+            D("linear_attn_qkv_mixed", l, 0, P.qkv, kGdnConvDim);
+            D("z", l, 0, P.z, kGdnValueDim);
             dense(P, s, w.beta, P.m, P.beta, kGdnVHeads, H, T);
             dense(P, s, w.alpha, P.m, P.alpha, kGdnVHeads, H, T);
             GdnConvArgs ca;
@@ -662,6 +755,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             ca.out = P.conv_out;
             ca.T = T;
             ca.eps = cfg.norm_eps;
+            ca.ggml = P.opt.q8;
+            // dump scratch for the GDN stages: ye is free until the routed experts write it
+            float* gd = P.ye;
+            if (dumping && P.opt.q8) ca.silu_out = gd;
             ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
             GdnDeltaArgs da;
             da.qkv_conv = P.conv_out;
@@ -675,21 +772,49 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             da.out = P.gdn_out;
             da.T = T;
             da.eps = cfg.norm_eps;
+            da.ggml = P.opt.q8;
+            if (dumping && P.opt.q8) {
+                da.o_raw = gd + (size_t)T * kGdnConvDim;
+                da.beta_out = da.o_raw + (size_t)T * kGdnValueDim;
+                da.g_out = da.beta_out + (size_t)T * kGdnVHeads;
+            }
             ck(launch_gdn_delta(da, s), "launch_gdn_delta");
+            if (dumping && P.opt.q8) {
+                D("conv_output_silu", l, 0, gd, kGdnConvDim);
+                Dcols("q_conv_predelta", l, P.conv_out, kGdnConvDim, 0, kGdnKeyDim);
+                Dcols("k_conv_predelta", l, P.conv_out, kGdnConvDim, kGdnKeyDim, kGdnKeyDim);
+                D("attn_output", l, 0, da.o_raw, kGdnValueDim);
+                D("beta_sigmoid", l, 0, da.beta_out, kGdnVHeads);
+                D("gate", l, 0, da.g_out, kGdnVHeads);
+            }
+            D("final_output", l, 0, P.gdn_out, kGdnValueDim);
             dense(P, s, w.ssm_out, P.gdn_out, P.y, H, kGdnValueDim, T);
+            D("linear_attn_out", l, 0, P.y, H);
         } else {
             dense(P, s, w.wq, P.m, P.qf, 2 * nq, H, T);
+            D("Qcur_full", l, 0, P.qf, 2 * nq);
             dense(P, s, w.wk, P.m, P.kr, nkv, H, T);
             dense(P, s, w.wv, P.m, P.vr, nkv, H, T);
             P.gemm->f32(w.idx_k, P.m, P.kidx, cfg.indexer_head_dim, H, T);
             const int64_t last = (int64_t)p0 + T - 1;
             if (qsa_is_dense(last, I.qshape)) {
-                ck(launch_attn_qk_norm_rope(I.ashape, P.qf, P.kr, w.q_norm, w.k_norm, P.pos4, T, P.q_out, P.gate_out,
-                                            P.k_out, s),
-                   "launch_attn_qk_norm_rope");
+                if (P.rope_cs)
+                    ck(launch_attn_qk_norm_rope_tab(I.ashape, P.qf, P.kr, w.q_norm, w.k_norm, P.pos4, P.rope_cs, T,
+                                                    P.q_out, P.gate_out, P.k_out, s),
+                       "launch_attn_qk_norm_rope_tab");
+                else
+                    ck(launch_attn_qk_norm_rope(I.ashape, P.qf, P.kr, w.q_norm, w.k_norm, P.pos4, T, P.q_out,
+                                                P.gate_out, P.k_out, s),
+                       "launch_attn_qk_norm_rope");
                 ck(launch_attn_kv_append(I.ashape, P.k_out, P.vr, p0, T, I.kv[l], s), "launch_attn_kv_append");
                 launch_qsa_append_keys(I.qshape, I.qsa[l], P.kidx, T, w.idx_k_norm, s);
-                ck(launch_attn_prefill(I.ashape, P.q_out, P.gate_out, I.kv[l], p0, T, P.attn_o, s), "launch_attn_prefill");
+                // the oracle's tiled flash attention needs a ubatch of >= 64 queries; per row its bits do not
+                // depend on the chunk, so the exact mode takes it for every chunk (chunk invariance)
+                if (P.opt.q8 && (T >= 64 || P.opt.exact))
+                    launch_prefill_attn_ggml(I.ashape, P.q_out, P.gate_out, I.kv[l], p0, T, P.attn_o, s);
+                else
+                    ck(launch_attn_prefill(I.ashape, P.q_out, P.gate_out, I.kv[l], p0, T, P.attn_o, s),
+                       "launch_attn_prefill");
             } else {
                 P.gemm->f32(w.idx_q, P.m, P.qidx, cfg.indexer_n_head * cfg.indexer_head_dim, H, T);
                 VerifyAttnArgs va;
@@ -722,17 +847,27 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                     prefill_dump_scores(P.opt.scores_path, l, p0, T, qsa_visible_pools(last, I.qshape.kpool), P.scores,
                                         s);
             }
+            D("attn_gated", l, 0, P.attn_o, nq);
             dense(P, s, w.wo, P.attn_o, P.y, H, nq, T);
+            D("attn_output", l, 0, P.y, H);
         }
-        launch_hc_combine(P.X, P.y, P.inj, H, hc, T, s);
+        if (P.opt.q8)
+            launch_prefill_hc_combine_ggml(P.X, P.y, P.inj, H, hc, T, s);
+        else
+            launch_hc_combine(P.X, P.y, P.inj, H, hc, T, s);
+        D("hc_combine", l, 0, P.X, HD);
         // ---- FFN head and router ----
         hc_mix(I, P, P.X, w.hc_ffn, T, P.m2, P.inj2);
+        D("hc_mixed", l, 1, P.m2, H);
         // the CPU share's input rows; ids_ready (recorded after it) covers this copy too
         const bool share_l = P.cpux && prefill_cpu_types(w.gu_type, w.down_type);
         if (share_l)
             ck(cudaMemcpyAsync(P.h_x, P.m2, (size_t)T * H * sizeof(float), cudaMemcpyDeviceToHost, s), "m2 D2H");
-        P.gemm->f32(w.router, P.m2, P.rlog, NE, H, T);
-        launch_router_topk_rows(P.rlog, I.rp, T, P.eids, P.ew, s);
+        if (P.opt.q8)   // the oracle's F32 order (llamafile tinyBLAS at the chunk's ubatch)
+            launch_prefill_f32_gemm_ggml(w.router, NE, H, P.m2, T, n_rule, P.rlog, 0, s);
+        else
+            P.gemm->f32(w.router, P.m2, P.rlog, NE, H, T);
+        launch_router_topk_rows(P.rlog, rp, T, P.eids, P.ew, s);
         ck(cudaMemcpyAsync(P.h_eids, P.eids, (size_t)T * nu * sizeof(int32_t), cudaMemcpyDeviceToHost, s), "ids D2H");
         ck(cudaEventRecord(P.ids_ready, s), "cudaEventRecord");
         // next-layer prediction: layer l + 1's router on these rows (rlog is free: the top-k above read it)
@@ -752,9 +887,15 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         // host builds the union
         dense(P, s, w.sh_gate, P.m2, P.sg, ffs, H, T);
         dense(P, s, w.sh_up, P.m2, P.su, ffs, H, T);
-        launch_expert_silu_glu(P.sg, P.su, P.shh, T * ffs, s);
+        if (P.opt.q8)
+            launch_prefill_swiglu_ggml(P.sg, P.su, P.shh, (size_t)T * ffs, ffs, s);
+        else
+            launch_expert_silu_glu(P.sg, P.su, P.shh, T * ffs, s);
         dense(P, s, w.sh_down, P.shh, P.sh, H, ffs, T);
-        P.gemm->f32(w.sh_gate_inp, P.m2, P.gl, 1, H, T);
+        if (P.opt.q8)   // one row: the oracle's mul_mat takes ggml_vec_dot_f32
+            launch_prefill_f32_gemm_ggml(w.sh_gate_inp, 1, H, P.m2, T, n_rule, P.gl, 0, s);
+        else
+            P.gemm->f32(w.sh_gate_inp, P.m2, P.gl, 1, H, T);
         // the routed experts' input: q8_1 rows (grouped kernels), q8_0 rows (Q4X_PREFILL_Q8 and a Q8_0 pair)
         // or FP16 rows
         const bool q8x = !gemv_l && P.opt.q8 && w.gu_type == GGMLType::Q8_0 && w.down_type == GGMLType::Q8_0;
@@ -768,6 +909,12 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             const auto tr = PClock::now();
             ck(cudaEventSynchronize(P.ids_ready), "router sync");
             router_sync += secs(tr);
+        }
+        if (dumping) {
+            D("ffn_moe_weights_norm", l, 0, P.ew, nu);
+            std::vector<float> idf((size_t)T * nu);
+            for (size_t i = 0; i < idf.size(); ++i) idf[i] = (float)P.h_eids[i];
+            prefill_dump_host(P.opt.dump_dir, "ffn_moe_topk", l, 0, idf.data(), idf.size());
         }
         // ---- union of the routed experts: per expert its (token, rank) pairs, token ascending ----
         std::fill(cnt.begin(), cnt.end(), 0);
@@ -847,7 +994,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 const Q8Act a{P.q8m, P.q8md};
                 launch_prefill_q8q8_gemm(r.dev + st.part_offset(l, 0), ff, H, a, P.rows_d + off[e], T, n_e, g, ff, s);
                 launch_prefill_q8q8_gemm(r.dev + st.part_offset(l, 1), ff, H, a, P.rows_d + off[e], T, n_e, u, ff, s);
-                launch_expert_silu_glu(g, u, P.hf, n_e * ff, s);
+                launch_prefill_swiglu_ggml(g, u, P.hf, (size_t)n_e * ff, ff, s);
                 launch_q8_act_quantize(P.hf, n_e * ff, P.q8s, P.q8d, ActQ8Round::X86, s);
                 launch_prefill_q8q8_gemm(r.dev + st.part_offset(l, 2), H, ff, Q8Act{P.q8s, P.q8d}, nullptr, n_e, n_e,
                                          P.ye + (size_t)off[e] * H, H, s);
@@ -1054,8 +1201,13 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             st.end_layer(s);
         }
         // ---- ordered reduce + gated shared expert, residual ----
-        launch_prefill_moe_combine(P.ew, P.ye, P.pos_d, P.sh, P.gl, T, nu, H, P.ffn, s);
-        launch_hc_combine(P.X, P.ffn, P.inj2, H, hc, T, s);
+        launch_prefill_moe_combine(P.ew, P.ye, P.pos_d, P.sh, P.gl, T, nu, H, P.ffn, s, P.opt.q8);
+        D("ffn_out", l, 0, P.ffn, H);
+        if (P.opt.q8)
+            launch_prefill_hc_combine_ggml(P.X, P.ffn, P.inj2, H, hc, T, s);
+        else
+            launch_hc_combine(P.X, P.ffn, P.inj2, H, hc, T, s);
+        D("hc_combine", l, 1, P.X, HD);
     }
     // ---- head: the last row (every row for logits_all), with the decode kernels ----
     const int V = cfg.vocab_size;
@@ -1063,10 +1215,19 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     // parity mode's arithmetic); else the decode default.
     ActQ8Ctx hx = I.actx;
     if (P.opt.q8 && I.w_out.type == GGMLType::Q8_0) hx.mode = ActQ8Mode{true, ActQ8Round::X86, Q8DotOrder::Avx2};
-    for (int t = logits_all ? 0 : T - 1; t < T; ++t) {
-        if (!launch_hc_mix(P.X + (size_t)t * HD, I.head_mix, I.hd, 1, I.hcs, I.result_norm, nullptr, s, &hx))
-            throw std::runtime_error("qwen4exp: launch_hc_mix (head) rejected its arguments");
-        launch_dense_gemv(I.w_out, I.result_norm, I.logits_d, V, H, &hx, s);
+    const int th = logits_all ? 0 : T - 1;
+    // Q4X_PREFILL_Q8: the head mixer of rows [th, T) batched like the layers' (the oracle's ggml ops and its
+    // Q8_0 GEMM order) into m, then the LM head per row
+    const bool head_rows = P.opt.q8 && !I.head_mix.down_inject;
+    if (head_rows) hc_mix(I, P, P.X + (size_t)th * HD, I.head_mix, T - th, P.m, nullptr);
+    for (int t = th; t < T; ++t) {
+        const float* hn = P.m + (size_t)(t - th) * H;
+        if (!head_rows) {
+            if (!launch_hc_mix(P.X + (size_t)t * HD, I.head_mix, I.hd, 1, I.hcs, I.result_norm, nullptr, s, &hx))
+                throw std::runtime_error("qwen4exp: launch_hc_mix (head) rejected its arguments");
+            hn = I.result_norm;
+        }
+        launch_dense_gemv(I.w_out, hn, I.logits_d, V, H, &hx, s);
         if (logits_all)
             ck(cudaMemcpyAsync(logits_all + (size_t)t * V, I.logits_d, (size_t)V * sizeof(float), cudaMemcpyDeviceToHost,
                                s),
