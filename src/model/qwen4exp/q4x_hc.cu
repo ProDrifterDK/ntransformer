@@ -62,6 +62,11 @@ __device__ __forceinline__ float combine_block_out(const HcCombineIn& in, float 
 // K11 then K9 for one token, grid (hc): block s first writes X[s][i] with k_hc_combine's expression
 // on the block output, then normalizes its stream exactly as k_hc_rmsnorm: the same per-thread sums
 // over i = tid + k * 256.
+// Up to kRmsPer values per thread are held in registers: every load is issued before the first
+// sum (the loop form waited on each load behind the previous store: 8.7 us on 4 CTAs). The same
+// expressions in the same order as the loop form, which longer rows still take.
+constexpr int kRmsPer = 16;
+
 __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, const float* __restrict__ norm,
                                      float* __restrict__ xn, int n_embd, float eps) {
     __shared__ float shr[kThreads / 32];
@@ -70,7 +75,42 @@ __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, cons
     const float pv = 2.0f * sigmoidf_ref(in.inject[s]);
     float sig = 0.0f;
     if (in.sh) sig = shared_gate_sigmoid(in.sh_gate);
+    const float* g = norm + base;
     float ss = 0.0f;
+    if (n_embd <= kRmsPer * kThreads) {
+        float xv[kRmsPer], bv[kRmsPer], hv[kRmsPer], gv[kRmsPer];
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) {
+                xv[k] = X[base + i];
+                bv[k] = in.b[i];
+                hv[k] = in.sh ? in.sh[i] : 0.0f;
+                gv[k] = g[i];
+            }
+        }
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) {
+                float bi = bv[k];   // combine_block_out
+                if (in.sh) bi = gemv::add_rn(bi, gemv::mul_rn(hv[k], sig));
+                float sum = bi * pv;
+                sum += xv[k];
+                xv[k] = sum;
+                X[base + i] = sum;
+                ss += xv[k] * xv[k];
+            }
+        }
+        ss = block_sum(ss, shr);
+        const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) xn[base + i] = xv[k] * scale * gv[k];
+        }
+        return;
+    }
     for (int i = threadIdx.x; i < n_embd; i += kThreads) {
         const float bi = combine_block_out(in, sig, i);
         float sum = bi * pv;
@@ -80,7 +120,6 @@ __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, cons
     }
     ss = block_sum(ss, shr);
     const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
-    const float* g = norm + base;
     for (int i = threadIdx.x; i < n_embd; i += kThreads) xn[base + i] = X[base + i] * scale * g[i];
 }
 
@@ -111,6 +150,59 @@ __global__ void k_hc_gated_mean(const float* __restrict__ xn, const float* __res
         sum += xn[k] * sigmoidf_ref(gate[k]);
     }
     mixed[idx] = (1.0f / (float)hc) * sum;
+}
+
+// One token's BF16 up GEMV with K10's split before it and its gated mean after it, as one launch
+// (two fewer per mixer: every launch boundary costs the decode step ~3-4 us). CTA i computes the hc
+// rows s * n_embd + i (warp s), so it holds gate[s][i] for every stream. Each value keeps its
+// separate kernel's expression and order:
+//   lo[r] = k_hc_split's v / (1 + expf(-v)), v = li[r] * (1 / hc)   (each CTA, from li)
+//   gate  = k_bf16_gemv_staged's row chain: lane l fmas c = l, l + 32, ... < lr, then the xor butterfly
+//   mixed = k_hc_gated_mean's sum over s in order, times 1 / hc
+// CTA 0 writes the inject outputs (k_hc_split's li[lr + s] * (1 / hc)); li itself stays unscaled
+// (nothing reads it after the split). Needs hc <= 8 warps, lr <= kHcUpMaxLr, lr % 8 == 0, W 16-byte
+// aligned (hc_up_fused_ok).
+constexpr int kHcUpMaxLr = 512;
+
+__global__ void __launch_bounds__(kThreads) k_hc_up_fused(const uint16_t* __restrict__ W, const float* __restrict__ li,
+                                                          const float* __restrict__ xn, float* __restrict__ gate,
+                                                          float* __restrict__ mixed, float* __restrict__ inject,
+                                                          int n_embd, int hc, int lr) {
+    __shared__ __align__(16) uint16_t sw[(kThreads / 32) * kHcUpMaxLr];
+    __shared__ float sx[kHcUpMaxLr];
+    __shared__ float sg[kThreads / 32];
+    const int i = blockIdx.x, t = threadIdx.x, warp = t >> 5, lane = t & 31;
+    if (i >= n_embd || hc > kThreads / 32 || lr > kHcUpMaxLr) return;   // whole CTA; the launcher checks these
+    const float inv = 1.0f / (float)hc;
+    for (int r = t; r < lr; r += kThreads) {
+        const float v = li[r] * inv;
+        sx[r] = v / (1.0f + expf(-v));
+    }
+    const int pieces = lr / 8;   // 16-byte pieces per row
+    for (int idx = t; idx < hc * pieces; idx += kThreads) {
+        const int s = idx / pieces, j = idx % pieces;
+        *reinterpret_cast<uint4*>(&sw[s * kHcUpMaxLr + j * 8]) =
+            *reinterpret_cast<const uint4*>(W + ((size_t)s * n_embd + i) * lr + j * 8);
+    }
+    if (i == 0 && inject && t < hc) inject[t] = li[lr + t] * inv;
+    __syncthreads();
+    if (warp < hc) {
+        const uint16_t* w = sw + warp * kHcUpMaxLr;
+        float acc = 0.0f;
+        for (int c = lane; c < lr; c += 32) acc = __fmaf_rn(__uint_as_float((uint32_t)w[c] << 16), sx[c], acc);
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        if (lane == 0) {
+            gate[(size_t)warp * n_embd + i] = acc;
+            sg[warp] = acc;
+        }
+    }
+    __syncthreads();
+    if (t == 0) {
+        float sum = 0.0f;
+        for (int s = 0; s < hc; ++s) sum += xn[(size_t)s * n_embd + i] * sigmoidf_ref(sg[s]);
+        mixed[i] = (1.0f / (float)hc) * sum;
+    }
 }
 
 // K11 combine (dsv4_hc_post with comb = NULL, post = 2 * sigmoid(inject)).
@@ -256,6 +348,15 @@ static void hc_mix_from_xn(const HcMixWeights& w, const HcDims& d, int n_tokens,
             if (inject_out)
                 q8_gemv(w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type, xn, li + lr, hc, hd, stream, act);
         }
+    }
+    // One token, BF16 up in default arithmetic (parity mode rounds lo to BF16 first): k_hc_up_fused
+    // for the split, the up GEMV and the gated mean.
+    if (n_tokens == 1 && w.type == GGMLType::BF16 && !(act && act->mode.enabled) && hc <= kThreads / 32 &&
+        lr <= kHcUpMaxLr && lr % 8 == 0 && (reinterpret_cast<uintptr_t>(w.up) & 15) == 0) {
+        k_hc_up_fused<<<d.n_embd, kThreads, 0, stream>>>(reinterpret_cast<const uint16_t*>(w.up), scratch.li,
+                                                          scratch.xn, scratch.gate, mixed, inject_out, d.n_embd, hc,
+                                                          lr);
+        return;
     }
     launch_hc_split(scratch.li, scratch.lo, inject_out, lr, hc, n_tokens, stream);
     for (int t = 0; t < n_tokens; ++t)
