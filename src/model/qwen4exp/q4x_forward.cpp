@@ -1822,7 +1822,17 @@ struct Engine::Impl {
         GGMLType cur = have ? *ready : GGMLType::Q8_0;
         void* xq = have ? rq : actx.xq;
         float* xf = have ? rf : actx.xf;
-        for (const GemvTo& o : outs) {
+        for (auto it = outs.begin(); it != outs.end(); ++it) {
+            const GemvTo& o = *it;
+            // Two BF16 outputs in a row in default arithmetic (BF16 needs no prepare there): one pair
+            // launch, each row the same chain as alone (GDN beta + alpha: one launch fewer).
+            if (!act.enabled && o.W.type == GGMLType::BF16 && it + 1 != outs.end() && it[1].W.type == GGMLType::BF16) {
+                launch_dense_gemv2(o.W, o.y, o.rows, it[1].W, it[1].y, it[1].rows, x, cols, &actx, s);
+                cur = GGMLType::BF16;
+                have = true;
+                ++it;
+                continue;
+            }
             if (!have || !dense_prepare_shared(cur, o.W.type, &actx)) {
                 xq = actx.xq;
                 xf = actx.xf;
