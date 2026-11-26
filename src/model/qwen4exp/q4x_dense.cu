@@ -418,6 +418,9 @@ bool with_fmt(GGMLType t, Fn&& f) {
         case (int)GGMLType::IQ4_NL:  f(FmtIQ4_NL{});  return true;
         case (int)GGMLType::IQ4_XS:  f(FmtIQ4_XS{});  return true;
         case (int)GGMLType::Q6_K:    f(FmtQ6_K{});    return true;
+        case (int)GGMLType::Q4_K:    f(FmtQ4_K{});    return true;
+        case (int)GGMLType::Q5_1:    f(FmtQ5_1{});    return true;
+        case (int)GGMLType::Q5_K:    f(FmtQ5_K{});    return true;
         case (int)GGMLType::IQ3_S:   f(FmtIQ3_S{});   return true;
         case (int)GGMLType::IQ2_S:   f(FmtIQ2_S{});   return true;
         case (int)GGMLType::IQ2_XXS: f(FmtIQ2_XXS{}); return true;
@@ -428,20 +431,21 @@ bool with_fmt(GGMLType t, Fn&& f) {
 
 bool is_s3(GGMLType t) { return with_fmt(t, [](auto) {}); }
 
-// ggml-cpu vec_dot_type of an S3 format: q8_0 for Q2_0 and IQ4_NL, q8_K for the rest.
-bool q8_K_act(GGMLType t) { return t != GGMLType::Q2_0 && t != GGMLType::IQ4_NL; }
+// ggml-cpu vec_dot_type of an S3 format: q8_0 for Q2_0 and IQ4_NL, q8_K for the rest. Q5_1's is q8_1,
+// whose values (d = amax / 127, q = round(x / d)) are q8_0's; only its fp16 sum term differs (srv).
+bool q8_K_act(GGMLType t) { return t != GGMLType::Q2_0 && t != GGMLType::IQ4_NL && t != GGMLType::Q5_1; }
 
 bool parity(const ActQ8Ctx* act) { return act && act->mode.enabled; }
 
 } // namespace
 
 bool dense_gemv_supported(GGMLType t) {
-    return t == GGMLType::Q8_0 || t == GGMLType::BF16 || is_s3(t);
+    return t == GGMLType::Q8_0 || t == GGMLType::BF16 || t == GGMLType::F32 || is_s3(t);
 }
 
 int dense_block_elems(GGMLType t) {
     if (t == GGMLType::Q8_0) return 32;
-    if (t == GGMLType::BF16) return 1;
+    if (t == GGMLType::BF16 || t == GGMLType::F32) return 1;
     int qk = 0;
     with_fmt(t, [&](auto f) { qk = decltype(f)::qk; });
     return qk;
@@ -452,6 +456,7 @@ size_t dense_row_bytes(GGMLType t, int64_t cols) {
     if (qk <= 0 || cols <= 0 || cols % qk != 0) return 0;
     if (t == GGMLType::Q8_0) return (size_t)cols / 32 * 34;
     if (t == GGMLType::BF16) return (size_t)cols * 2;
+    if (t == GGMLType::F32) return (size_t)cols * 4;
     size_t bs = 0;
     with_fmt(t, [&](auto f) { bs = (size_t)decltype(f)::bs; });
     return (size_t)cols / (size_t)qk * bs;
@@ -460,6 +465,7 @@ size_t dense_row_bytes(GGMLType t, int64_t cols) {
 void launch_dense_prepare(GGMLType t, const float* x, int n, const ActQ8Ctx* act, void* xq, float* xf,
                           cudaStream_t stream) {
     require(n > 0 && n % 32 == 0, "activation length must be a positive multiple of 32");
+    if (t == GGMLType::F32) return;   // f32 activations in both modes (ggml-cpu's vec_dot_type for F32)
     if (t == GGMLType::Q8_0) {
         if (parity(act)) {
             require(act->qs && act->d, "Q4X_ACT_Q8 needs the q8_0 scratch");
@@ -505,6 +511,10 @@ void launch_dense_gemv_prepared(const DenseW& W, const float* x, const void* xq,
         launch_bf16_gemv(static_cast<const uint16_t*>(W.w), parity(act) ? xf : x, y, rows, cols, stream);
         return;
     }
+    if (W.type == GGMLType::F32) {   // K3 (srv: UD-Q4_K_XL keeps hc inject and ssm_alpha/beta in F32)
+        launch_f32_gemv(static_cast<const float*>(W.w), x, y, rows, cols, stream);
+        return;
+    }
     if (!parity(act)) {
         const GemvFn fn = gemv_fn(W.type);
         require(fn != nullptr, "unsupported weight type");
@@ -545,7 +555,7 @@ void launch_dense_gemv2(const DenseW& W1, float* y1, int rows1, const DenseW& W2
 
 void launch_dense_prepare_cols(GGMLType t, const float* x, int n, int ncols, void* xq, cudaStream_t stream) {
     require(n > 0 && n % 32 == 0 && ncols >= 1 && ncols <= kGemvMaxCols, "activation shape");
-    if (t == GGMLType::Q8_0 || t == GGMLType::BF16) return;   // f32 activations
+    if (t == GGMLType::Q8_0 || t == GGMLType::BF16 || t == GGMLType::F32) return;   // f32 activations
     require(is_s3(t) && xq != nullptr, "unsupported weight type or no q8_1 scratch");
     quantize_q8_1(x, xq, n, ncols, stream);
 }
@@ -563,6 +573,10 @@ void launch_dense_gemv_cols(const DenseW& W, const float* x, const void* xq, flo
     }
     if (W.type == GGMLType::BF16) {
         launch_bf16_gemv_cols(static_cast<const uint16_t*>(W.w), x, y, rows, cols, ldy, ncols, stream);
+        return;
+    }
+    if (W.type == GGMLType::F32) {
+        launch_f32_gemv_cols(static_cast<const float*>(W.w), x, y, rows, cols, ncols, ldy, stream);
         return;
     }
     const GemvFn fn = gemv_fn(W.type);

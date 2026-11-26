@@ -894,6 +894,11 @@ struct ExpertStore::Impl {
     // Ends the active batch after a failure: drops experts that never reached VRAM from both
     // tiers, releases claims, and rethrows err.
     [[noreturn]] void abort_batch(std::exception_ptr err) {
+        drop_batch();
+        std::rethrow_exception(err);
+    }
+
+    void drop_batch() {
         // A miss may have some parts copied already: those H2Ds read its RAM slot and write its
         // VRAM slot, both about to be freed, so they must finish first (I1/I2).
         bool partial = false;
@@ -921,7 +926,6 @@ struct ExpertStore::Impl {
         }
         pending.clear();
         active = false;
-        std::rethrow_exception(err);
     }
 
     void begin_layer(int layer, const int32_t* ids, int n, const uint8_t* cpu, bool stream_batch, const uint8_t* keep) {
@@ -1517,6 +1521,13 @@ void ExpertStore::end_layer(cudaStream_t stream) { impl_->end_layer(stream); }
 
 size_t ExpertStore::cancel_prefetch(int layer, const int32_t* keep, int n) {
     return impl_->cancel_prefetch(layer, keep, n);
+}
+
+void ExpertStore::cancel_batch() {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->active) return;
+    impl_->drop_batch();
+    if (impl_->cfg.check_invariants) impl_->check_state(nullptr, 0, true);
 }
 
 void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient) {

@@ -250,6 +250,7 @@ static bool hc_mix_ok(const float* X, const HcMixWeights& w, const HcDims& d, in
     if (w.type != GGMLType::Q8_0 && (!dense_gemv_supported(w.type) || (w.type != GGMLType::BF16 && !act)))
         return false;
     if (w.inject_bf16 && (w.type != GGMLType::Q8_0 || w.down_inject)) return false;
+    if (w.inject_own && (w.down_inject || !dense_gemv_supported(w.inject_type))) return false;
     if (n_tokens <= 0 || hc <= 0 || hd % 32 != 0 || lr <= 0 || lr % 32 != 0) return false;
     return X && mixed && scratch.xn && scratch.li && scratch.lo && scratch.gate;
 }
@@ -286,14 +287,14 @@ static void hc_mix_from_xn(const HcMixWeights& w, const HcDims& d, int n_tokens,
         float* li = scratch.li + (size_t)t * li_stride;
         if (w.down_inject) {
             q8_gemv(w.down_inject, w.type, xn, li, inject_out ? lr + hc : lr, hd, stream, act);
-        } else if (inject_out && w.type != GGMLType::Q8_0) {
+        } else if (inject_out && w.type != GGMLType::Q8_0 && w.inj_type() == w.type) {
             // down and inject read the same xn: one prepare, and a BF16 pair as one launch
             launch_dense_gemv2(DenseW{w.down, w.type}, li, lr, DenseW{w.inject, w.type}, li + lr, hc, xn, hd, act,
                                stream);
         } else {
             q8_gemv(w.down, w.type, xn, li, lr, hd, stream, act);
             if (inject_out)
-                q8_gemv(w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type, xn, li + lr, hc, hd, stream, act);
+                q8_gemv(w.inject, w.inj_type(), xn, li + lr, hc, hd, stream, act);
         }
     }
     launch_hc_split(scratch.li, scratch.lo, inject_out, lr, hc, n_tokens, stream);

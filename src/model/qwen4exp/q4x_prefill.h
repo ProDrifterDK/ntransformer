@@ -384,6 +384,12 @@ inline void ck(cudaError_t e, const char* what) {
 // (or Q4X_PREFILL_Q8=0) the FP16 GEMM.
 inline void dense(PrefillState& P, cudaStream_t s, const DenseW& W, const float* x, float* y, int rows, int cols,
                   int T, int ldy = 0) {
+    if (W.type == GGMLType::F32) {   // srv: small F32 matrices (hc inject, ssm_alpha/beta) as K3 columns
+        for (int t = 0; t < T; t += 8)   // K3 takes 1..8 columns
+            launch_f32_gemv_cols(static_cast<const float*>(W.w), x + (size_t)t * cols, y + (size_t)t * (ldy ? ldy : rows),
+                                 rows, cols, std::min(8, T - t), ldy, s);
+        return;
+    }
     if (!P.opt.q8 || W.type != GGMLType::Q8_0) return P.gemm->dense(W, x, y, rows, cols, T, ldy);
     if (T <= 0) return;
     if ((size_t)T * cols > (size_t)P.C * P.q8_cols) throw std::logic_error("qwen4exp: prefill q8 scratch");
@@ -412,8 +418,9 @@ void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T,
         mix_dense(DenseW{w.down_inject, w.type}, P.hcs.xn, P.hcs.li, li, hd, li);
     } else {
         mix_dense(DenseW{w.down, w.type}, P.hcs.xn, P.hcs.li, lr, hd, li);
-        // Q4X_HC_Q8 keeps the separate inject rows BF16 (HcMixWeights::inject_bf16), as hc_mix_from_xn
-        if (inj) mix_dense(DenseW{w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, li);
+        // Q4X_HC_Q8 keeps the separate inject rows BF16 (HcMixWeights::inject_bf16), as hc_mix_from_xn; a file with
+        // its own inject type (UD-Q4_K_XL) reads them in that type (inj_type())
+        if (inj) mix_dense(DenseW{w.inject, w.inj_type()}, P.hcs.xn, P.hcs.li + lr, hc, hd, li);
     }
     if (P.opt.q8)
         launch_prefill_hc_split_ggml(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
@@ -1159,6 +1166,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             keep_flags.resize((size_t)nb);
             for (int k = 0; k < nb; ++k) keep_flags[k] = keep_e[batch_ids[k]];
             st.begin_layer(l, batch_ids.data(), nb, share_l ? cpu_flags.data() : nullptr, !P.opt.admit, keep_flags.data());
+            I.fault_point("prefill");
             ++batches;
             if (b0 == 0 && P.opt.predict && P.opt.ring_bytes > 0) {
                 // behind this batch's demand reads: the later batches' misses of a layer split by the slot

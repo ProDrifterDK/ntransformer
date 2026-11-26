@@ -441,6 +441,7 @@ void EngineOptions::from_env() {
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
+    if (const char* f = std::getenv("Q4X_FAULT_FILE"); f && *f) fault_file = f;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
     route_tail_skip = env_int("Q4X_ROUTE_TAIL_SKIP", route_tail_skip, 0, 9);
     route_prior = (float)env_double("Q4X_ROUTE_PRIOR", route_prior);
@@ -597,11 +598,25 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
             return false;
         }
     }
+    // Expert types with GPU kernels but no CPU lane (srv: the UD-Q4_K_XL file's Q4_K / Q5_K / Q5_1 pairs)
+    // run the gpu split: every miss over PCIe, so the CPU rate the planner reads for them is never used;
+    // the Q8_0 pair stands in for the planner's per-pair tables. A cpu or hybrid split is refused.
+    int gpu_only = 0;
     for (int l = 0; l < fp.n_layers; ++l) {
-        if (fp.pair[l] < 0) {
-            *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)";
+        if (fp.pair[l] >= 0) continue;
+        const ExpertLayer& el = inv.experts[l];
+        if (!moe::expert_kernels(el.gate.type, el.down.type, false, moe::ExpertAct::Q8_1).ok() ||
+            (!ov.split_auto && ov.split.mode != moe::SplitMode::Gpu)) {
+            *err = "blk." + std::to_string(l) + " expert types have no CPU kernel (no planner type pair)" +
+                   (ov.split_auto ? "" : "; only Q4X_MISS_SPLIT=gpu serves them");
             return false;
         }
+        fp.pair[l] = platform::kPairQ8_0;
+        ++gpu_only;
+    }
+    if (gpu_only) {
+        ov.split_auto = false;
+        ov.split.mode = moe::SplitMode::Gpu;
     }
     // The probe (cache; measured and saved when absent): the share needs the link and CPU rates, and
     // the VRAM free value needs the GPU's PCI address for the sysfs view, which counts the desktop.
@@ -626,6 +641,18 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     if (capped) {
         std::snprintf(b, sizeof b, "Q4X_DEVICE_MAX_GB %.2f: VRAM free counted as %.2f GB (device used %.2f GB)",
                       opt->device_max_gb, hp.vram_free / 1e9, used / 1e9);
+        plan_reason(&p, b);
+    }
+    if (gpu_only) {
+        // R3 (no VRAM expert slots in the plan) moves the split to cpu; these types cannot take it, so
+        // every miss still goes over PCIe into the engine's upload slots.
+        const bool moved = p.split.mode != moe::SplitMode::Gpu;
+        p.split.mode = moe::SplitMode::Gpu;
+        for (int k = 0; k < platform::kExpertPairs; ++k) p.share[k] = 1.0;
+        p.pool_workers = 0;
+        p.repeatable = true;
+        std::snprintf(b, sizeof b, "%d layers have expert types without a CPU kernel: split gpu%s (q8_0_q8_0 row stands in)",
+                      gpu_only, moved ? ", kept over the regime's cpu" : "");
         plan_reason(&p, b);
     }
     plan_reason(&p, cached ? "probe rates from the cache" : "probe measured now and cached");
@@ -901,6 +928,15 @@ struct Engine::Impl {
     MtpEnv menv;
     float* mtp_rows = nullptr;
     int mtp_cells = 0, mtp_last_row = -1, mtp_slot = 0;
+    // Prefix snapshot (srv, save_prefix): pinned host copies of the states that are not indexed by
+    // position, taken at n_past = at; at < 0: none.
+    struct Prefix {
+        int at = -1;
+        std::vector<float*> conv, state, ring;   // per layer (null where the layer has none)
+        std::vector<int64_t> qsa_tokens;
+        float* ple = nullptr;
+        std::optional<PleHasher> hasher;
+    } prefix;
     static constexpr int kMtpEmbSlots = 8;   // embeddings staged between two syncs (<= kMaxWindow + 1)
     float *h_memb = nullptr, *memb_d = nullptr;
     uint8_t *h_mrow = nullptr, *mrow_d = nullptr;
@@ -1236,7 +1272,12 @@ struct Engine::Impl {
                     const DenseW ij = dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
                                             cfg.hc_mult);
                     hw.inject = static_cast<const uint8_t*>(ij.w);
-                    if (!q8) ws.push_back(ij);
+                    if (!q8 && ij.type != ws[0].type) {   // srv: F32 inject rows beside Q8_0 down/up
+                        hw.inject_own = true;
+                        hw.inject_type = ij.type;
+                    } else if (!q8) {
+                        ws.push_back(ij);
+                    }
                     else if (ij.type != GGMLType::BF16)
                         throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_inject is not BF16 (Q4X_HC_Q8)");
                     hw.inject_bf16 = q8;
@@ -1296,7 +1337,9 @@ struct Engine::Impl {
                     dense_row_bytes(ti->ggml_type, cols) * (size_t)rows * (size_t)cfg.n_expert != ti->nbytes)
                     throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
             }
-            if ((w.gu_type == GGMLType::Q8_0) != (w.down_type == GGMLType::Q8_0))
+            // Q8_0 gate/up runs the all-Q8_0 path; a Q8_0 down under another gate/up type (UD-Q4_K_XL) is a
+            // q8_1 pair of the S4 kernels (srv).
+            if (w.gu_type == GGMLType::Q8_0 && w.down_type != GGMLType::Q8_0)
                 throw std::runtime_error("qwen4exp: " + p + "mixes Q8_0 and other expert types");
             w.ple = cfg.is_ple(l);
             if (w.ple) {
@@ -2161,6 +2204,7 @@ struct Engine::Impl {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
+        fault_point("router");
         ++router_seq;   // this layer's router launch (direct or inside a replayed segment)
         // Readback: the router's mailbox (ids) without a stream sync, so the shared expert queued
         // behind the router keeps the GPU busy meanwhile. The CPU lane (m2 on the host), dumps and
@@ -2254,6 +2298,7 @@ struct Engine::Impl {
         // order (I4).
         const auto t_wait = Clock::now();
         streamer->begin_layer(l, h_ids, nu, lanes ? on_cpu : nullptr);
+        fault_point("step");
         // Q10: layer l + 1's prediction (launched right after this layer's router). Its reads are issued
         // while the SSD has no demand read of this layer: here when every expert of the batch is
         // already usable, else once the last one has landed (a prefetch read in flight is never
@@ -2907,13 +2952,13 @@ struct Engine::Impl {
         launch_hc_rmsnorm(X, w.norm, S.xn, hd.n_embd, hc, T, hd.eps, s);
         if (w.down_inject) {
             gemv_cols(DenseW{w.down_inject, w.type}, S.xn, S.li, inject_out ? lr + hc : lr, hdim, T, li);
-        } else if (inject_out && w.type != GGMLType::Q8_0) {
+        } else if (inject_out && w.type != GGMLType::Q8_0 && w.inj_type() == w.type) {
             launch_dense_gemv2_cols(DenseW{w.down, w.type}, S.li, lr, li, DenseW{w.inject, w.type}, S.li + lr, hc, li,
                                     S.xn, wb.xq, hdim, T, s);
         } else {
             gemv_cols(DenseW{w.down, w.type}, S.xn, S.li, lr, hdim, T, li);
             if (inject_out)
-                gemv_cols(DenseW{w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type}, S.xn, S.li + lr, hc, hdim, T, li);
+                gemv_cols(DenseW{w.inject, w.inj_type()}, S.xn, S.li + lr, hc, hdim, T, li);
         }
         launch_hc_split(S.li, S.lo, inject_out, lr, hc, T, s);
         gemv_cols(DenseW{w.up, w.type}, S.lo, S.gate, hdim, lr, T);
@@ -3312,6 +3357,98 @@ struct Engine::Impl {
         n_past = 0;
         mtp_cells = 0;
         mtp_last_row = -1;
+        prefix.at = -1;   // the KV cells below the snapshot are gone
+    }
+
+    // Engine::recover: what an exception thrown anywhere in a step can leave behind.
+    void recover() {
+        if (s && capture_i != kNoCapture) {   // a launcher threw inside a capture
+            cudaGraph_t g = nullptr;
+            if (cudaStreamEndCapture(s, &g) == cudaSuccess && g) (void)cudaGraphDestroy(g);
+            capture_i = kNoCapture;
+        }
+        ck(cudaDeviceSynchronize(), "recover sync");   // every stream that read the open batch is idle
+        if (streamer) streamer->cancel_batch();
+        // A router launch the host did not count (or counted without the launch) would leave every
+        // later mailbox read out of step: the host counts restart from the device counters.
+        int32_t c = 0;
+        if (mail.counter) {
+            ck(cudaMemcpy(&c, mail.counter, sizeof c, cudaMemcpyDeviceToHost), "recover router counter");
+            router_seq = (uint32_t)c;
+        }
+        if (pmail.counter) {
+            ck(cudaMemcpy(&c, pmail.counter, sizeof c, cudaMemcpyDeviceToHost), "recover prediction counter");
+            pf.resync((uint32_t)c);
+        }
+        dumping = false;
+        reset();
+    }
+
+    // Q4X_FAULT_FILE (test hook): throws at `where` once, when the file names it.
+    void fault_point(const char* where) {
+        if (opt.fault_file.empty()) return;
+        FILE* f = std::fopen(opt.fault_file.c_str(), "r");
+        if (!f) return;
+        char b[16] = {};
+        size_t n = std::fread(b, 1, sizeof b - 1, f);
+        std::fclose(f);
+        while (n && (b[n - 1] == '\n' || b[n - 1] == ' ')) b[--n] = 0;
+        if (std::strcmp(b, where) != 0) return;
+        std::remove(opt.fault_file.c_str());
+        throw std::runtime_error(std::string("qwen4exp: injected fault at ") + where + " (Q4X_FAULT_FILE)");
+    }
+
+    // ---- prefix snapshot (srv) -----------------------------------------------------------------
+    // Copies every state that later positions overwrite in place: GDN conv and state, each QSA ring
+    // and its count, the PLE conv history and the host n-gram hasher. The KV cells and the pooled
+    // indexer keys of positions below n_past are written once and never again before the next
+    // reset(), so restore_prefix() at the same n_past continues bitwise as if those positions had
+    // just been run.
+    void prefix_copy(bool save) {
+        if (win.T > 0) throw std::logic_error("qwen4exp: prefix snapshot while a verify window is open");
+        if (mtp) throw std::logic_error("qwen4exp: prefix snapshot with an MTP head (its cells are not saved)");
+        const int NL = cfg.n_layers;
+        if (prefix.conv.empty()) {
+            prefix.conv.assign(NL, nullptr);
+            prefix.state.assign(NL, nullptr);
+            prefix.ring.assign(NL, nullptr);
+            prefix.qsa_tokens.assign(NL, 0);
+            for (int l = 0; l < NL; ++l) {
+                if (L[l].recr) {
+                    prefix.conv[l] = halloc<float>(kGdnConvStateFloats);
+                    prefix.state[l] = halloc<float>(kGdnStateFloats);
+                } else {
+                    prefix.ring[l] = halloc<float>((size_t)qshape.kpool * qshape.head_dim);
+                }
+            }
+            prefix.ple = halloc<float>(ple_conv_state_floats(pd));
+        }
+        ck(cudaStreamSynchronize(s), "prefix sync");
+        const auto kind = save ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice;
+        auto cp = [&](float* dev, float* host, size_t n, const char* what) {
+            ck(cudaMemcpyAsync(save ? (void*)host : (void*)dev, save ? (const void*)dev : (const void*)host,
+                               n * sizeof(float), kind, s),
+               what);
+        };
+        for (int l = 0; l < NL; ++l) {
+            if (L[l].recr) {
+                cp(gdn_conv[l], prefix.conv[l], kGdnConvStateFloats, "prefix GDN conv");
+                cp(gdn_state[l], prefix.state[l], kGdnStateFloats, "prefix GDN state");
+            } else {
+                cp(qsa[l].k_ring, prefix.ring[l], (size_t)qshape.kpool * qshape.head_dim, "prefix QSA ring");
+                if (save) prefix.qsa_tokens[l] = qsa[l].n_tokens;
+                else qsa[l].n_tokens = prefix.qsa_tokens[l];
+            }
+        }
+        cp(ple_conv, prefix.ple, ple_conv_state_floats(pd), "prefix PLE conv");
+        ck(cudaStreamSynchronize(s), "prefix sync");
+        if (save) {
+            prefix.hasher = *hasher;
+            prefix.at = n_past;
+        } else {
+            *hasher = *prefix.hasher;
+            n_past = prefix.at;
+        }
     }
 
     // ---- MTP (Q7c) -----------------------------------------------------------------------------
@@ -3392,6 +3529,14 @@ void Engine::prefill(const int32_t* ids, int n, float* logits_all, bool dump) {
 }
 int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
+void Engine::recover() { impl_->recover(); }
+void Engine::save_prefix() { impl_->prefix_copy(true); }
+bool Engine::restore_prefix() {
+    if (impl_->prefix.at < 0) return false;
+    impl_->prefix_copy(false);
+    return true;
+}
+int Engine::prefix_n_past() const { return impl_->prefix.at; }
 void Engine::window(const int32_t* tokens, int T, int32_t* ids) { impl_->window(tokens, T, ids); }
 void Engine::commit(int n_keep) { impl_->commit(n_keep); }
 int Engine::mtp_depth() const { return impl_->mtp ? impl_->opt.plan.mtp_depth : 0; }

@@ -29,6 +29,10 @@ struct HcMixWeights {
     GGMLType       type        = GGMLType::Q8_0;
     // Q4X_HC_Q8: down/up quantized to Q8_0 at load (type Q8_0), the separate inject rows kept BF16.
     bool           inject_bf16 = false;
+    // The separate inject rows in a type of their own (srv: F32 in Unsloth's UD-Q4_K_XL; Q8_0 down/up).
+    bool           inject_own  = false;
+    GGMLType       inject_type = GGMLType::F32;
+    GGMLType inj_type() const { return inject_bf16 ? GGMLType::BF16 : inject_own ? inject_type : type; }
 };
 
 struct HcDims {

@@ -36,6 +36,7 @@ void print_usage(const char* prog) {
     fprintf(stderr, "  --inspect                Print qwen4exp hparams and tensor inventory, then exit\n");
     fprintf(stderr, "  --plan                   Print the qwen4exp placement plan, then exit\n");
     fprintf(stderr, "  --bench <prompts.json>   qwen4exp decode benchmark (--bench-reps N, --bench-json <out>)\n");
+    fprintf(stderr, "  --serve                  qwen4exp OpenAI-compatible server (--host 127.0.0.1, --port 18310, --alias <model id>)\n");
     fprintf(stderr, "  -v, --verbose            Verbose output\n");
     fprintf(stderr, "  -h, --help               Show this help\n");
 }
@@ -61,6 +62,9 @@ int main(int argc, char** argv) {
     bool q4x_plan = false;
     std::string q4x_bench, q4x_bench_json, q4x_mtp_head;
     int q4x_bench_reps = 6;
+    bool q4x_serve = false;
+    std::string q4x_host = "127.0.0.1", q4x_alias = "qwen3.8-flash-next-abliterated-q4kxl";
+    int q4x_port = 18310;
     std::vector<int> ds41_token_ids;
     std::string ds41_dump_logits;
 
@@ -160,6 +164,16 @@ int main(int argc, char** argv) {
             if (arg == "--bench") q4x_bench = argv[i];
             else if (arg == "--bench-json") q4x_bench_json = argv[i];
             else q4x_bench_reps = std::stoi(argv[i]);
+        } else if (arg == "--serve") {
+            q4x_serve = true;
+        } else if (arg == "--host" || arg == "--port" || arg == "--alias") {
+            if (++i >= argc) {
+                fprintf(stderr, "Missing value for %s\n", arg.c_str());
+                return 1;
+            }
+            if (arg == "--host") q4x_host = argv[i];
+            else if (arg == "--alias") q4x_alias = argv[i];
+            else q4x_port = std::stoi(argv[i]);
         } else if (arg == "-v" || arg == "--verbose") {
             config.verbose = true;
         } else {
@@ -235,6 +249,10 @@ int main(int argc, char** argv) {
         qopt.bench_json     = q4x_bench_json;
         qopt.bench_reps     = q4x_bench_reps;
         qopt.mtp_head       = q4x_mtp_head;
+        qopt.serve          = q4x_serve;
+        qopt.serve_host     = q4x_host;
+        qopt.serve_port     = q4x_port;
+        qopt.serve_model_id = q4x_alias;
         int rc = nt::q4x::run_cli(model_path, qopt);
         if (rc >= 0) {
             return rc;
