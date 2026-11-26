@@ -448,6 +448,13 @@ the stats line and the bench JSON say "approximate: <list>". The measurements ar
 | `Q4X_ROUTE_PRIOR=L` | top-k picked on logit + L for experts in VRAM at the step's start; weights from the unbiased softmax, renormalised | L = 1.5: 0.141 / 0.010 / 0.100 | 1.91 / 2.89 / 1.55 |
 | `Q4X_HC_Q8=1` | BF16 hyper-connection down/up projections quantized to Q8_0 at load (ggml reference rounding), f32 activations; inject and head mixer as stored; no-op on Q8_0 files | 0.0025 / 0.0006 / 0.0022 | 1.08 / 1.15 / 0.68 (noisy) |
 
+`Q4X_HC_Q8` and the batched prompt (y6): from the batched prefill (Q8a) until y6, the prompt's hc_mix read the
+separate BF16 inject rows as Q8_0 blocks (it ignored `HcMixWeights::inject_bf16`), so every prompt row's inject was
+garbage and decode fell into a loop (S1 12 distinct ids of 128, S2 and P512 3). A1 measured the numbers above on a
+tree without the batched prefill (the prompt ran token by token). Fixed in 420d79d; the mode's KL against the CPU
+oracle on Q5's KL set is in
+`docs/benchmarks/9070xt-2026-11-26-y6/README.md`.
+
 KL is forced-token KL(exact || mode) over 128 continuation positions. For scale, the exact engine's own
 parity mode (`Q4X_ACT_Q8=1`) differs from its default by 0.0034 / 0.0008 / 0.0028. `HC_Q8` is repeatable
 like exact mode. The two routing modes depend on VRAM residency, so they repeat only at an equal VRAM tier

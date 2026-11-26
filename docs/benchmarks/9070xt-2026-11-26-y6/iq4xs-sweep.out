@@ -1,0 +1,6 @@
+rows  2560 cols  4096 (5.57 MB, 72 copies):  U1R1 12.32 us  U2R1 13.76 us  U3R1 13.84 us  U4R1 14.82 us  U1R2 13.60 us  U2R2 13.02 us
+rows 10240 cols  2560 (13.93 MB, 28 copies):  U1R1 27.18 us  U2R1 27.85 us  U3R1 26.82 us  U4R1 29.73 us  U1R2 27.64 us  U2R2 30.26 us
+rows  6144 cols  2560 (8.36 MB, 48 copies):  U1R1 18.12 us  U2R1 18.72 us  U3R1 17.61 us  U4R1 19.98 us  U1R2 18.55 us  U2R2 20.74 us
+rows 12288 cols  2560 (16.71 MB, 24 copies):  U1R1 31.82 us  U2R1 32.71 us  U3R1 31.54 us  U4R1 34.46 us  U1R2 32.73 us  U2R2 35.21 us
+rows   640 cols  2560 (0.87 MB, 462 copies):  U1R1 5.07 us  U2R1 5.57 us  U3R1 5.03 us  U4R1 5.98 us  U1R2 5.43 us  U2R2 6.26 us
+rows   512 cols  2560 (0.70 MB, 578 copies):  U1R1 4.80 us  U2R1 4.88 us  U3R1 4.60 us  U4R1 5.50 us  U1R2 4.94 us  U2R2 5.64 us

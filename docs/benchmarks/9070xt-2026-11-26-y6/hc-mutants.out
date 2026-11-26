@@ -1,0 +1,15 @@
+# m3: k_hc_combine_rmsnorm register path, xn = xv * (scale * g) instead of (xv * scale) * g (scratch object linked before libntransformer_lib.a; worktree untouched). Clean v7: PASS (ctest-hip-v7.out).
+  hc_combine_mix mixer output, separate weights bitwise equal to combine + hc_mix: NO
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w6-y/tests/test_q4x_hc_ple.cu:479: launch_hc_combine_mix differs from launch_hc_combine + launch_hc_mix
+  hc_combine_mix MoE sum + gated add, merged  bitwise equal to combine + hc_mix: NO
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w6-y/tests/test_q4x_hc_ple.cu:479: launch_hc_combine_mix differs from launch_hc_combine + launch_hc_mix
+  hc_combine_mix MoE sum + gated add, head    bitwise equal to combine + hc_mix: NO
+FAIL /home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w6-y/tests/test_q4x_hc_ple.cu:479: launch_hc_combine_mix differs from launch_hc_combine + launch_hc_mix
+  BF16 layer mixer: one-token (fused) rows bitwise equal to the separate launches: yes
+  BF16 head (no inject): one-token (fused) rows bitwise equal to the separate launches: yes
+  chunks 1 x 20                bitwise equal to single shot: yes
+  chunks 2 1 3 6 8             bitwise equal to single shot: yes
+  chunks 9 11                  bitwise equal to single shot: yes
+  chunks 10 10                 bitwise equal to single shot: yes
+  chunks 8 1 11                bitwise equal to single shot: yes
+FAIL: 3 check(s) failed

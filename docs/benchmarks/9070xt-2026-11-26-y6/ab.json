@@ -1,0 +1,707 @@
+{
+ "note": "untimed (no CLEAN_BOX), dumps/y6/prof.sh, ionice idle, gate budgets; tags: base*/b* = d9228f3, v4*, v7*, v8*, pf* = v7 prompts.json +- Q4X_PREFETCH, q8pf* = v7 Q8_0 q8set, oppf* = v7 + head; opb0/opv7 = planner MTP prompts.json (base / v7), ms0*/ms7* = planner MTP S1 alone (base / v7)",
+ "binaries": {
+  "base": "d9228f3 303361f0905fd46c",
+  "v4": "6e95925 + router RB1 + BF16 pair (scratch)",
+  "v7": "a66bfc8 59e26fdd88a789b0",
+  "v8": "a66bfc8 + router RB1 (scratch)"
+ },
+ "runs": {
+  "base0": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5655,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": null,
+   "measured": {
+    "S1": {
+     "decode_tok_s": 42.361,
+     "work_ms": 23.4,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "b3": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5633,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": null,
+   "measured": {
+    "S1": {
+     "decode_tok_s": 42.016,
+     "work_ms": 23.59,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v4a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5633,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": null,
+   "measured": {
+    "S1": {
+     "decode_tok_s": 41.588,
+     "work_ms": 23.82,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "b4": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5633,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": null,
+   "measured": {
+    "S1": {
+     "decode_tok_s": 41.676,
+     "work_ms": 23.77,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v4b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5633,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": null,
+   "measured": {
+    "S1": {
+     "decode_tok_s": 41.869,
+     "work_ms": 23.67,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "b5": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5913,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 42.583,
+     "work_ms": 23.3,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v7a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5913,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 43.949,
+     "work_ms": 22.57,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "b6": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5913,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 42.808,
+     "work_ms": 23.19,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v7b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5913,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 43.769,
+     "work_ms": 22.67,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v8a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5899,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 42.976,
+     "work_ms": 23.09,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v7c": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5899,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 43.775,
+     "work_ms": 22.66,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v8b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5899,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 43.258,
+     "work_ms": 22.94,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "v7d": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5900,
+   "pinned_gib": 9.932,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 43.69,
+     "work_ms": 22.71,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "pf0a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5675,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 23.069,
+     "work_ms": 24.07,
+     "ssd_wait_ms": 18.89,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 17.648,
+     "work_ms": 25.32,
+     "ssd_wait_ms": 30.85,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "977b546f1fc27cee"
+    },
+    "P512": {
+     "decode_tok_s": 17.581,
+     "work_ms": 26.21,
+     "ssd_wait_ms": 30.16,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "d063a9ded2866a35"
+    }
+   }
+  },
+  "pf1a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5675,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 24.086,
+     "work_ms": 24.94,
+     "ssd_wait_ms": 16.17,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 17.696,
+     "work_ms": 25.7,
+     "ssd_wait_ms": 30.3,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "977b546f1fc27cee"
+    },
+    "P512": {
+     "decode_tok_s": 18.786,
+     "work_ms": 27.18,
+     "ssd_wait_ms": 25.53,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "d063a9ded2866a35"
+    }
+   }
+  },
+  "pf0b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5676,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 20.296,
+     "work_ms": 24.17,
+     "ssd_wait_ms": 24.7,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 16.492,
+     "work_ms": 25.28,
+     "ssd_wait_ms": 34.86,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "977b546f1fc27cee"
+    },
+    "P512": {
+     "decode_tok_s": 17.465,
+     "work_ms": 26.15,
+     "ssd_wait_ms": 30.59,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "d063a9ded2866a35"
+    }
+   }
+  },
+  "pf1b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5675,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 23.899,
+     "work_ms": 24.9,
+     "ssd_wait_ms": 16.54,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 17.489,
+     "work_ms": 25.92,
+     "ssd_wait_ms": 30.77,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "977b546f1fc27cee"
+    },
+    "P512": {
+     "decode_tok_s": 17.277,
+     "work_ms": 31.36,
+     "ssd_wait_ms": 26.0,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "d063a9ded2866a35"
+    }
+   }
+  },
+  "q8pf0": {
+   "model": "Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+   "vram_tier_slots": 1321,
+   "pinned_gib": 8.878,
+   "env": {
+    "Q4X_RAM_GB": "8.81"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "P1chat76": {
+     "decode_tok_s": 4.771,
+     "work_ms": 52.78,
+     "ssd_wait_ms": 156.4,
+     "gen_hash": "01fde5fca8ca574a",
+     "logits_hash": "de3b495a9cb3c409"
+    },
+    "S1": {
+     "decode_tok_s": 4.526,
+     "work_ms": 58.98,
+     "ssd_wait_ms": 161.46,
+     "gen_hash": "bbe9362a2d63b08f",
+     "logits_hash": "a1c2e5373f6724ad"
+    },
+    "S2": {
+     "decode_tok_s": 3.303,
+     "work_ms": 53.83,
+     "ssd_wait_ms": 248.49,
+     "gen_hash": "6a48120a7a3082f6",
+     "logits_hash": "4481983f3d733224"
+    },
+    "P512": {
+     "decode_tok_s": 3.722,
+     "work_ms": 55.84,
+     "ssd_wait_ms": 212.59,
+     "gen_hash": "4feac2153b9ff64a",
+     "logits_hash": "7aa69304fb3b04ee"
+    }
+   }
+  },
+  "q8pf1": {
+   "model": "Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+   "vram_tier_slots": 1321,
+   "pinned_gib": 8.878,
+   "env": {
+    "Q4X_RAM_GB": "8.81"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "P1chat76": {
+     "decode_tok_s": 4.108,
+     "work_ms": 56.02,
+     "ssd_wait_ms": 187.25,
+     "gen_hash": "01fde5fca8ca574a",
+     "logits_hash": "de3b495a9cb3c409"
+    },
+    "S1": {
+     "decode_tok_s": 4.136,
+     "work_ms": 64.35,
+     "ssd_wait_ms": 177.14,
+     "gen_hash": "bbe9362a2d63b08f",
+     "logits_hash": "a1c2e5373f6724ad"
+    },
+    "S2": {
+     "decode_tok_s": 2.678,
+     "work_ms": 57.19,
+     "ssd_wait_ms": 316.01,
+     "gen_hash": "6a48120a7a3082f6",
+     "logits_hash": "4481983f3d733224"
+    },
+    "P512": {
+     "decode_tok_s": 3.342,
+     "work_ms": 62.19,
+     "ssd_wait_ms": 236.93,
+     "gen_hash": "4feac2153b9ff64a",
+     "logits_hash": "7aa69304fb3b04ee"
+    }
+   }
+  },
+  "oppf0": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4900,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87",
+    "Q4X_MTP_HEAD": "/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 28.868,
+     "work_ms": 13.04,
+     "ssd_wait_ms": 19.94,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 22.508,
+     "work_ms": 12.95,
+     "ssd_wait_ms": 29.72,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 20.328,
+     "work_ms": 18.16,
+     "ssd_wait_ms": 29.19,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "oppf1": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4900,
+   "pinned_gib": 9.939,
+   "env": {
+    "Q4X_RAM_GB": "9.87",
+    "Q4X_MTP_HEAD": "/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf"
+   },
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 29.176,
+     "work_ms": 12.59,
+     "ssd_wait_ms": 20.03,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 22.613,
+     "work_ms": 12.44,
+     "ssd_wait_ms": 30.01,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 18.753,
+     "work_ms": 13.6,
+     "ssd_wait_ms": 37.87,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "opb0": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4900,
+   "pinned_gib": 9.939,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 25.7,
+     "work_ms": 13.25,
+     "ssd_wait_ms": 23.99,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 22.272,
+     "work_ms": 13.14,
+     "ssd_wait_ms": 29.98,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 22.18,
+     "work_ms": 13.92,
+     "ssd_wait_ms": 29.32,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "opv7": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4901,
+   "pinned_gib": 9.939,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 23.763,
+     "work_ms": 13.37,
+     "ssd_wait_ms": 27.06,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 19.896,
+     "work_ms": 13.0,
+     "ssd_wait_ms": 35.49,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 22.081,
+     "work_ms": 13.79,
+     "ssd_wait_ms": 29.66,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "ms0a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 53.443,
+     "work_ms": 17.35,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms7a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 54.62,
+     "work_ms": 16.95,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms0b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 56.107,
+     "work_ms": 16.47,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms7b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 54.941,
+     "work_ms": 16.85,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  }
+ }
+}

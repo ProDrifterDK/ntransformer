@@ -62,6 +62,11 @@ __device__ __forceinline__ float combine_block_out(const HcCombineIn& in, float 
 // K11 then K9 for one token, grid (hc): block s first writes X[s][i] with k_hc_combine's expression
 // on the block output, then normalizes its stream exactly as k_hc_rmsnorm: the same per-thread sums
 // over i = tid + k * 256.
+// Up to kRmsPer values per thread are held in registers: every load is issued before the first
+// sum (the loop form waited on each load behind the previous store: 8.7 us on 4 CTAs). The same
+// expressions in the same order as the loop form, which longer rows still take.
+constexpr int kRmsPer = 16;
+
 __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, const float* __restrict__ norm,
                                      float* __restrict__ xn, int n_embd, float eps) {
     __shared__ float shr[kThreads / 32];
@@ -70,7 +75,42 @@ __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, cons
     const float pv = 2.0f * sigmoidf_ref(in.inject[s]);
     float sig = 0.0f;
     if (in.sh) sig = shared_gate_sigmoid(in.sh_gate);
+    const float* g = norm + base;
     float ss = 0.0f;
+    if (n_embd <= kRmsPer * kThreads) {
+        float xv[kRmsPer], bv[kRmsPer], hv[kRmsPer], gv[kRmsPer];
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) {
+                xv[k] = X[base + i];
+                bv[k] = in.b[i];
+                hv[k] = in.sh ? in.sh[i] : 0.0f;
+                gv[k] = g[i];
+            }
+        }
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) {
+                float bi = bv[k];   // combine_block_out
+                if (in.sh) bi = gemv::add_rn(bi, gemv::mul_rn(hv[k], sig));
+                float sum = bi * pv;
+                sum += xv[k];
+                xv[k] = sum;
+                X[base + i] = sum;
+                ss += xv[k] * xv[k];
+            }
+        }
+        ss = block_sum(ss, shr);
+        const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
+#pragma unroll
+        for (int k = 0; k < kRmsPer; ++k) {
+            const int i = threadIdx.x + k * kThreads;
+            if (i < n_embd) xn[base + i] = xv[k] * scale * gv[k];
+        }
+        return;
+    }
     for (int i = threadIdx.x; i < n_embd; i += kThreads) {
         const float bi = combine_block_out(in, sig, i);
         float sum = bi * pv;
@@ -80,7 +120,6 @@ __global__ void k_hc_combine_rmsnorm(float* __restrict__ X, HcCombineIn in, cons
     }
     ss = block_sum(ss, shr);
     const float scale = 1.0f / sqrtf(ss / (float)n_embd + eps);
-    const float* g = norm + base;
     for (int i = threadIdx.x; i < n_embd; i += kThreads) xn[base + i] = X[base + i] * scale * g[i];
 }
 
