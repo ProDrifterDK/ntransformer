@@ -1,0 +1,21 @@
+        vulkan    prose: KL(test||ref) 0.007231  KL(ref||test) 0.007407  top1 0.9551  (512 pos)
+         exact    prose: KL(test||ref) 0.006884  KL(ref||test) 0.007017  top1 0.9609  (512 pos)
+    hc-batched    prose: KL(test||ref) 0.005723  KL(ref||test) 0.005803  top1 0.9688  (512 pos)
+      hc-token    prose: KL(test||ref) 0.006385  KL(ref||test) 0.006510  top1 0.9629  (512 pos)
+        vulkan     code: KL(test||ref) 0.012370  KL(ref||test) 0.012424  top1 0.9531  (512 pos)
+         exact     code: KL(test||ref) 0.011714  KL(ref||test) 0.011845  top1 0.9473  (512 pos)
+    hc-batched     code: KL(test||ref) 0.012008  KL(ref||test) 0.011840  top1 0.9473  (512 pos)
+      hc-token     code: KL(test||ref) 0.011500  KL(ref||test) 0.011490  top1 0.9512  (512 pos)
+        vulkan     chat: KL(test||ref) 0.013603  KL(ref||test) 0.014439  top1 0.9556  (496 pos)
+         exact     chat: KL(test||ref) 0.010981  KL(ref||test) 0.011458  top1 0.9637  (496 pos)
+    hc-batched     chat: KL(test||ref) 0.011958  KL(ref||test) 0.011786  top1 0.9617  (496 pos)
+      hc-token     chat: KL(test||ref) 0.016831  KL(ref||test) 0.017507  top1 0.9556  (496 pos)
+        vulkan  spanish: KL(test||ref) 0.004630  KL(ref||test) 0.004934  top1 0.9765  (469 pos)
+         exact  spanish: KL(test||ref) 0.006869  KL(ref||test) 0.006577  top1 0.9765  (469 pos)
+    hc-batched  spanish: KL(test||ref) 0.004525  KL(ref||test) 0.004751  top1 0.9851  (469 pos)
+      hc-token  spanish: KL(test||ref) 0.004979  KL(ref||test) 0.005058  top1 0.9787  (469 pos)
+        vulkan set: KL(test||ref) 0.009530  KL(ref||test) 0.009869  top1 0.9598  max 0.468250 / 0.549113  (1989 pos)
+         exact set: KL(test||ref) 0.009146  KL(ref||test) 0.009263  top1 0.9618  max 0.691579 / 0.767140  (1989 pos)  -> PASS vs vulkan
+    hc-batched set: KL(test||ref) 0.008613  KL(ref||test) 0.008601  top1 0.9653  max 0.359223 / 0.401210  (1989 pos)  -> PASS vs vulkan
+      hc-token set: KL(test||ref) 0.009975  KL(ref||test) 0.010192  top1 0.9618  max 0.847698 / 1.039636  (1989 pos)  -> FAIL vs vulkan
+all pass: False

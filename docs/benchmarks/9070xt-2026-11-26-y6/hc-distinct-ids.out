@@ -1,0 +1,27 @@
+== q1-hcb-base.log
+hcb-base rc=0
+approximate ['hc_q8'] hc_q8_tensors 192
+S1 pass 0 distinct ids 12 of 128 tok/s 17.213 file MB/tok 62.98 'yy\n\nBased on the provided text, here is the translation:\n\nBased on the provided text, here is the translation:\n\nBased on the provided text, here is the translat'
+S2 pass 0 distinct ids 3 of 128 tok/s 28.578 file MB/tok 16.12 'rights\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\n'
+P512 pass 0 distinct ids 3 of 128 tok/s 36.082 file MB/tok 10.91 "and'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'"
+S1 pass 1 distinct ids 12 of 128 tok/s 25.032 file MB/tok 24.48 'yy\n\nBased on the provided text, here is the translation:\n\nBased on the provided text, here is the translation:\n\nBased on the provided text, here is the translat'
+S2 pass 1 distinct ids 3 of 128 tok/s 38.067 file MB/tok 8.32 'rights\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\nTo\n'
+P512 pass 1 distinct ids 3 of 128 tok/s 38.718 file MB/tok 9.69 "and'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'ì'"
+== q1-hcb-v1.log
+hcb-v1 rc=0
+approximate ['hc_q8'] hc_q8_tensors 192
+S1 pass 0 distinct ids 30 of 128 tok/s 18.633 file MB/tok 56.91 ' dog.\n\n## 1. Introduction\n\nThe quick brown fox jumps over the lazy dog.\n\n## 2. Background\n\nThe quick brown fox jumps over the lazy dog.\n\n## 3. Method\n\nThe quick'
+S2 pass 0 distinct ids 47 of 128 tok/s 13.054 file MB/tok 85.97 '    if n < 0:\n        raise ValueError("Input must be a non-negative integer.")\n    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n    '
+P512 pass 0 distinct ids 90 of 128 tok/s 13.849 file MB/tok 73.85 ' chip, is what makes the history of computing useful to anyone who builds or operates software today.\n\nWhat is the main argument of this passage?\n\n\n\n\n\nThe main '
+S1 pass 1 distinct ids 30 of 128 tok/s 20.522 file MB/tok 41.07 ' dog.\n\n## 1. Introduction\n\nThe quick brown fox jumps over the lazy dog.\n\n## 2. Background\n\nThe quick brown fox jumps over the lazy dog.\n\n## 3. Method\n\nThe quick'
+S2 pass 1 distinct ids 47 of 128 tok/s 13.488 file MB/tok 85.02 '    if n < 0:\n        raise ValueError("Input must be a non-negative integer.")\n    if n == 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n    '
+P512 pass 1 distinct ids 90 of 128 tok/s 15.548 file MB/tok 73.44 ' chip, is what makes the history of computing useful to anyone who builds or operates software today.\n\nWhat is the main argument of this passage?\n\n\n\n\n\nThe main '
+== q5-hcb-v5.log
+hcb-v5 rc=0
+approximate ['hc_q8'] hc_q8_tensors 192
+S1 pass 0 distinct ids 87 of 128 tok/s 17.557 file MB/tok 62.92 ' dog.\n\n# 1000+ Free AI Tools Directory\n\nBrowse verified AI tools across categories. Updated daily.\n\n## What is an AI Tool?\n\nAn AI tool is software that uses art'
+S2 pass 0 distinct ids 44 of 128 tok/s 13.357 file MB/tok 97.36 '    if n < 0:\n        raise ValueError("Input must be a non-negative integer.")\n    if n == 0:\n        return 0\n    if n == 1:\n        return 1\n    a, b = 0, 1\n'
+P512 pass 0 distinct ids 91 of 128 tok/s 13.643 file MB/tok 90.6 ' chip, is what makes the history of computing useful to a practitioner today.\n\n---\n\nThe history of computing is often told as a sequence of machines, but it is '
+S1 pass 1 distinct ids 87 of 128 tok/s 19.166 file MB/tok 48.45 ' dog.\n\n# 1000+ Free AI Tools Directory\n\nBrowse verified AI tools across categories. Updated daily.\n\n## What is an AI Tool?\n\nAn AI tool is software that uses art'
+S2 pass 1 distinct ids 44 of 128 tok/s 13.443 file MB/tok 96.37 '    if n < 0:\n        raise ValueError("Input must be a non-negative integer.")\n    if n == 0:\n        return 0\n    if n == 1:\n        return 1\n    a, b = 0, 1\n'
+P512 pass 1 distinct ids 91 of 128 tok/s 13.64 file MB/tok 90.57 ' chip, is what makes the history of computing useful to a practitioner today.\n\n---\n\nThe history of computing is often told as a sequence of machines, but it is '

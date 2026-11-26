@@ -1,0 +1,16 @@
+def-v8-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 5464 slots 
+par-iq2 rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 5464 slots 
+par-q8 rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 1459 slots 
+def-v8-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 5464 slots 
+tok rc=0 sha=53cb28b3d00dbe34 expert tiers (R2 VRAM + RAM + SSD): VRAM 5464 slots 
+def-op-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 5331 slots drafts offered 22, accepted 22
+q8def-v6 rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 1146 slots 
+par-iq2-mtp rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 5335 slots drafts offered 12, accepted 9
+CHECK A1 par-q8 = 12429824f2e34af5 (12429824f2e34af5): pass
+CHECK A1 par-iq2 = 6016aeec93501ea8 (6016aeec93501ea8): pass
+CHECK A2 tok = 53cb28b3d00dbe34 (53cb28b3d00dbe34): pass
+CHECK A3 q8def-v6 = 04c6fe8e573c34db (04c6fe8e573c34db): pass
+CHECK A4 def-v8-S1 = 6a48508206a61cdc (6a48508206a61cdc): pass
+CHECK A4 def-v8-P512 = f76e267c85963417 (f76e267c85963417): pass
+CHECK A11 def-op-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A12 par-iq2-mtp = par-iq2 (6016aeec93501ea8): pass
