@@ -91,6 +91,10 @@
 //                        (default 2; a mispredicted read costs drive time the routed ones need). Timing only.
 //   Q4X_PREFILL_KEEP_TOKENS  stream batches admit the experts of the chunk's last N rows like a decode step
 //                        (default 2; 0 = stage every miss): decode goes on from there. Timing only.
+//   Q4X_PREFILL_CANCEL   1 (default): once a layer's router ids are read, its predicted-stream reads it does not
+//                        route are dropped (ExpertStore::cancel_prefetch): queued requests that fill only such
+//                        experts are never read, landed ones leave the arena. 0: they are read and kept as
+//                        admission entries (the rule before). Timing only, never bits.
 //   Q4X_PREFILL_PREDICT  1 (default): the next-layer stream reads the experts layer l + 1's router predicts
 //                        on layer l's rows; 0: the >= 90 % union rule. Timing only, never bits.
 //   Q4X_PREFILL_MOE      gemv (default): grouped expert kernels on q8_1 rows where the layer's pair has them
@@ -173,6 +177,7 @@ struct PrefillOptions {
     int    keep_tokens = 2;    // Q4X_PREFILL_KEEP_TOKENS (stream batches admit the last rows' experts)
     bool   q8 = true;          // Q4X_PREFILL_Q8
     bool   admit = false;      // Q4X_PREFILL_ADMIT (0: stream batches, the tiers keep their experts)
+    bool   cancel = true;      // Q4X_PREFILL_CANCEL (drop a layer's unrouted predicted reads once it is routed)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
     std::string dump_dir;      // Q4X_PREFILL_DUMP (diagnostic)
     static PrefillOptions from_env();
@@ -588,16 +593,16 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     if (I.opt.verbose)
         fprintf(stderr, "qwen4exp: prefill: chunk %d tokens (prompt %d, at most %d), %.2f GB of device scratch, "
                         "next-layer stream %.0f MB (%s), CPU share %.2f of the non-VRAM experts of <= %d tokens, exact %d, "
-                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d), admit %d, keep %d, predict-min %d "
-                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, "
+                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d), admit %d, keep %d, predict-min %d, "
+                        "cancel %d (Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, "
                         "Q4X_PREFILL_EXACT, Q4X_PREFILL_MOE, Q4X_PREFILL_Q8, Q4X_PREFILL_ADMIT, Q4X_PREFILL_KEEP_TOKENS, "
-                        "Q4X_PREFILL_PREDICT_MIN)\n",
+                        "Q4X_PREFILL_PREDICT_MIN, Q4X_PREFILL_CANCEL)\n",
                 P->C, I.opt.prefill_tokens,
                 I.opt.plan.prefill_chunk > 0 ? I.opt.plan.prefill_chunk : moe::kPrefillChunkMax, P->dev_bytes / 1e9,
                 P->opt.ring_bytes / 1048576.0, P->opt.predict ? "router-predicted" : ">= 90 % union rule",
                 P->opt.cpu_share, kPrefillCpuMaxTokens, (int)P->opt.exact, any_gemv ? " grouped kernels" : "",
                 any_q8x ? " q8_0 GEMMs" : "", any_f16 ? " FP16 GEMMs" : "", (int)q8, (int)f16_dense,
-                (int)P->opt.admit, P->opt.keep_tokens, P->opt.predict_min);
+                (int)P->opt.admit, P->opt.keep_tokens, P->opt.predict_min, (int)P->opt.cancel);
     return P;
 }
 
@@ -996,6 +1001,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int e = 0; e < NE; ++e)
             if (cnt[e] && !st.in_vram(l, e)) order.push_back(e);
         union_sum += order.size();
+        if (P.opt.cancel && P.opt.predict && l > 0) st.cancel_prefetch(l, order.data(), (int)order.size());
         // Q4X_PREFILL_KEEP_TOKENS: the experts the chunk's last rows route to are admitted as a decode step's
         // (the next tokens route much like them); the rest of a stream batch is staged.
         std::fill(keep_e.begin(), keep_e.end(), 0);
@@ -1333,14 +1339,16 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 "qwen4exp: prefill chunk %d tokens at %d: %.3f s (%.1f tok/s), union %.1f experts/layer in %zu batches, "
                 "router sync %.3f s, SSD wait %.3f s, next-layer prefetch %zu experts, CPU share %zu experts %.3f s | "
                 "experts VRAM %llu RAM %llu SSD %llu, read %.2f GB, prefetch issued %llu dropped %llu, demand waits on "
-                "prefetch %llu, predicted %zu (%zu routed), grouped launches %zu\n",
+                "prefetch %llu, predicted %zu (%zu routed), grouped launches %zu, unrouted stream dropped %llu (%.2f GB never "
+                "read)\n",
                 T, p0, dt, T / dt, (double)union_sum / NL, batches, router_sync, ssd_wait, prefetched, cpu_n, cpu_s,
                 (unsigned long long)(st1.vram_hits - st0.vram_hits), (unsigned long long)(st1.ram_hits - st0.ram_hits),
                 (unsigned long long)(st1.nvme_misses - st0.nvme_misses), (st1.read_bytes - st0.read_bytes) / 1e9,
                 (unsigned long long)(st1.prefetch_issued - st0.prefetch_issued),
                 (unsigned long long)(st1.prefetch_dropped - st0.prefetch_dropped),
                 (unsigned long long)(st1.demand_waits_on_prefetch - st0.demand_waits_on_prefetch), pred_n, pred_used,
-                launches);
+                launches, (unsigned long long)(st1.prefetch_cancelled - st0.prefetch_cancelled),
+                (st1.cancelled_bytes - st0.cancelled_bytes) / 1e9);
     }
 }
 

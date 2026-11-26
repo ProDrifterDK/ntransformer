@@ -336,6 +336,24 @@ ReaderStats Reader::stats() const {
     return s;
 }
 
+std::vector<ReadRequest> Reader::cancel_queued(ReadPriority prio,
+                                               const std::function<bool(const ReadRequest&)>& pred) {
+    const int p = (int)prio;
+    if (p < 0 || p >= kReadPriorityCount) throw std::invalid_argument("direct reader: bad priority");
+    std::vector<ReadRequest> out;
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto& q = impl_->queues[p];
+    for (auto it = q.begin(); it != q.end();) {
+        if (!it->group && pred(it->req)) {
+            out.push_back(std::move(it->req));
+            it = q.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
+}
+
 size_t Reader::queued() const {
     std::lock_guard<std::mutex> lk(impl_->mu);
     size_t n = 0;

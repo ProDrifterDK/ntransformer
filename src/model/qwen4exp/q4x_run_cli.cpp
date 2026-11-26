@@ -403,7 +403,7 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
                               "Q4X_ACT_Q8", "Q4X_PIPELINE", "Q4X_SWAP_EVERY", "Q4X_SWAP_MAX", "Q4X_PROFILE_OUT",
                               "Q4X_ROUTE_TAIL_SKIP", "Q4X_ROUTE_PRIOR", "Q4X_HC_Q8", "Q4X_MTP_HEAD", "Q4X_MTP_DEPTH",
                               "Q4X_MTP_MIN_P", "Q4X_MTP_REF", "Q4X_PREFILL_CPU_SHARE", "Q4X_PREFILL_ADMIT",
-                              "Q4X_RAM_RANK_WINDOW", "Q4X_VRAM_RANK_WINDOW"};
+                              "Q4X_RAM_RANK_WINDOW", "Q4X_VRAM_RANK_WINDOW", "Q4X_PREFILL_CANCEL"};
     j += "  \"env\": {";
     bool first = true;
     for (const char* k : env_keys) {

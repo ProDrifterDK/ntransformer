@@ -150,6 +150,10 @@ public:
     ReaderStats stats() const;
     // Requests queued but not yet picked up by a reader thread.
     size_t queued() const;
+    // Removes the queued (not started) requests of priority prio that pred accepts and returns them; their
+    // on_done is NOT called and no group is finished (the caller owns their completion; use it only for
+    // group-less requests). A request in flight is never affected.
+    std::vector<ReadRequest> cancel_queued(ReadPriority prio, const std::function<bool(const ReadRequest&)>& pred);
 
 private:
     struct Impl;

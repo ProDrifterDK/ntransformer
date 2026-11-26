@@ -68,6 +68,7 @@ PrefillOptions PrefillOptions::from_env() {
     o.predict_min = (int)env_long("Q4X_PREFILL_PREDICT_MIN", o.predict_min, 1, 1 << 20);
     o.keep_tokens = (int)env_long("Q4X_PREFILL_KEEP_TOKENS", o.keep_tokens, 0, 1 << 20);
     o.admit = env_long("Q4X_PREFILL_ADMIT", 0, 0, 1) != 0;
+    o.cancel = env_long("Q4X_PREFILL_CANCEL", 1, 0, 1) != 0;
     return o;
 }
 

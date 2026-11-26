@@ -703,6 +703,62 @@ void test_rank(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// cancel_prefetch (Q4X_PREFILL_CANCEL). Failure modes: a queued request that fills only unrouted experts still read;
+// a request that also fills a kept expert cancelled (the kept expert never lands: a hang or wrong bytes); a dropped
+// expert left indexed (a later demand "hits" a slot that will never be ready) or its slot reused while a read in
+// flight still writes it (I2, the store's scans); the in-flight count off (drain_reads hangs or returns early); a
+// landed unrouted transient prefetch left in the arena; a non-transient prefetch, another layer's prefetch, or a
+// kept one dropped; a later demand for a dropped expert not read again with the file's bytes; a cancel counted as a
+// read error. The one reader thread is held on its first request, so which requests are queued is deterministic.
+void test_cancel(Env& env, std::string& js) {
+    std::printf("[cancel] a routed layer's unrouted transient prefetches: queued reads dropped, landed ones freed\n");
+    const int before = g_fail;
+    std::atomic<bool> hold{true};
+    std::atomic<int> reads{0};
+    Reader rd(ReaderConfig{1, false, [&](const ReadRequest&) {
+                               ++reads;
+                               while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           }});
+    const int f = rd.open_file(env.sy.path);
+    ExpertStore s(env.config(f, 4, 6), rd);   // class 0 (layers 0, 3): 12 RAM slots
+    const int32_t tp[4] = {10, 12, 14, 16}, np1[1] = {20}, np2[2] = {22, 24}, other[1] = {40};
+    s.prefetch(0, tp, 4, true);   // 12 requests (no two experts touch); the reader holds the first (10's gate)
+    s.prefetch(0, np1, 1);        // non-transient
+    s.prefetch(0, np2, 2);
+    s.prefetch(3, other, 1, true);   // another layer of the class
+    const StoreStats a = s.stats();
+    const int32_t keep[1] = {12};
+    const size_t dropped = s.cancel_prefetch(0, keep, 1);
+    const StoreStats b = s.stats();
+    check(dropped == 3 && b.prefetch_cancelled == a.prefetch_cancelled + 3,
+          "10, 14, 16 dropped (got " + std::to_string(dropped) + ")");
+    check(!s.in_ram(0, 10) && !s.in_ram(0, 14) && !s.in_ram(0, 16), "dropped experts left the index");
+    check(s.in_ram(0, 12) && s.in_ram(0, 20) && s.in_ram(0, 22) && s.in_ram(3, 40), "kept, non-transient, other layer");
+    const size_t part_sp = 3;   // class 0: 3 parts, one request each
+    check(b.read_requests == a.read_requests - (2 + 2 * part_sp), "8 queued requests never read (" +
+                                                                      std::to_string(a.read_requests - b.read_requests) + ")");
+    hold = false;
+    s.drain_reads();
+    check(reads.load() == (int)(a.read_requests - (2 + 2 * part_sp)) && s.stats().read_errors == 0,
+          "the reader ran only the rest (" + std::to_string(reads.load()) + "), no read error");
+    check(!s.in_ram(0, 10) && s.in_ram(0, 12), "the in-flight dropped expert freed when its read landed");
+    check(exclusive(s), "exclusive after the cancel");
+    std::string src;
+    run_batch(env, s, 0, {12, 10, 14}, {}, "cancel-after", &src, nullptr, true);   // bytes checked
+    check(src.substr(src.size() - 3) == "RNN", "kept one a RAM hit, dropped ones read again (" + src + ")");
+    // landed and unrouted: freed at once
+    const int32_t lp[2] = {30, 32};
+    s.prefetch(0, lp, 2, true);
+    s.drain_reads();
+    check(s.in_ram(0, 30) && s.in_ram(0, 32), "setup: landed prefetches");
+    s.cancel_prefetch(0, keep, 0);
+    check(!s.in_ram(0, 30) && !s.in_ram(0, 32) && s.in_ram(3, 40) && s.in_ram(0, 20), "landed unrouted ones freed");
+    run_batch(env, s, 0, {30}, {}, "cancel-landed", &src, nullptr, true);
+    check(exclusive(s) && src.back() == 'N', "a freed one is read again");
+    js += ",\"cancel\":{\"dropped\":" + std::to_string(dropped) + ",\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -753,6 +809,7 @@ int main(int argc, char** argv) {
         test_stream(env, js);
         test_merge(env, js);
         test_rank(env, js);
+        test_cancel(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }
