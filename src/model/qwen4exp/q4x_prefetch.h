@@ -37,6 +37,11 @@ public:
     // At `layer`'s readback: scores the prediction taken for it against the routed ids and clears
     // it; a prediction never taken counts as late.
     void score(int layer, const int32_t* ids);
+    // After a failed step (Engine::recover): seq = the device counter; nothing expected or taken.
+    void resync(uint64_t seq) {
+        seq_ = seq;
+        want_layer_ = have_layer_ = -1;
+    }
     const PrefetchStats& stats() const { return st_; }
 
 private:

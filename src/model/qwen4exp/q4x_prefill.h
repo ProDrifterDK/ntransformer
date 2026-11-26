@@ -1107,6 +1107,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             keep_flags.resize((size_t)nb);
             for (int k = 0; k < nb; ++k) keep_flags[k] = keep_e[batch_ids[k]];
             st.begin_layer(l, batch_ids.data(), nb, share_l ? cpu_flags.data() : nullptr, !P.opt.admit, keep_flags.data());
+            I.fault_point("prefill");
             ++batches;
             if (b0 == 0 && P.opt.predict && P.opt.ring_bytes > 0) {
                 // behind this batch's demand reads: the later batches' misses of a layer split by the slot

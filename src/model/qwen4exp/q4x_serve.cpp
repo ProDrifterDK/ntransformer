@@ -21,6 +21,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
@@ -457,12 +458,27 @@ struct Server {
     std::mutex mu;   // one request on the engine at a time
     uint64_t seq = 0;
     bool sse_started = false;   // the current request's SSE headers went out (errors then go as an event)
+    bool engine_used = false;   // the current request reached the engine (a failure then needs recover())
     std::vector<int32_t> snap_ids;   // the snapshot's tokens (eng.prefix_n_past() of them)
     std::vector<float> logits;
     long created = (long)std::time(nullptr);
 
     Server(Engine& e, const Tokenizer& t, const Config& c, const GenOptions& g, const ServeOptions& s)
         : eng(e), tok(t), cfg(c), gen(g), so(s), logits((size_t)e.vocab()) {}
+
+    // A request failed inside the engine (an exception mid-step can leave an expert-store batch open,
+    // a graph capture or the router mailbox count behind): back to a fresh context, the prefix
+    // snapshot dropped. A device that cannot recover ends the process (exit 70).
+    void recover() {
+        snap_ids.clear();
+        try {
+            eng.recover();
+            std::fprintf(stderr, "qwen4exp serve: engine recovered after the failed request (context reset)\n");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "qwen4exp serve: engine recovery failed (%s): exiting\n", e.what());
+            std::_Exit(70);
+        }
+    }
 
     json models() const {
         return {{"object", "list"},
@@ -517,6 +533,7 @@ struct Server {
         const int b = ((n - 1) / C) * C;
         int start = 0;
         const int have = eng.prefix_n_past();
+        engine_used = true;
         if (use_cache && have > 0 && have <= b && (int)snap_ids.size() == have &&
             std::equal(snap_ids.begin(), snap_ids.end(), ids.begin()) && eng.restore_prefix()) {
             start = have;
@@ -689,9 +706,11 @@ struct Server {
                 } else {
                     std::lock_guard<std::mutex> lk(mu);
                     sse_started = false;
+                    engine_used = false;
                     auto fail = [&](int code, const char* what, const char* type) {
                         if (sse_started) send_all(fd, "data: " + error_json(what, type).dump() + "\n\n");
                         else respond(fd, code, error_json(what, type));
+                        if (engine_used) recover();
                     };
                     try {
                         chat(fd, rq);

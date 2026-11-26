@@ -99,6 +99,10 @@
 //                    dump's value replaces ours, so each tensor checks one op on the
 //                    reference's inputs (DESIGN 5.3); not with Q4X_DUMP_GEN
 //   Q4X_TRACE=<file> routing trace: one line per (token, layer)
+//   Q4X_FAULT_FILE=<file>  (test hook of Engine::recover) when the file exists and holds "prefill",
+//                    "step" or "router", the engine removes it and throws at that point: after a
+//                    batched-prefill / decode store batch opened, or at a decode MoE section after its
+//                    router launch and before the host counted it
 //
 // Approximate modes (task A1, Strata's definitions, docs/DETAILS.md:1143-1172 and :1203 of v0.2.19).
 // Default off; any of them on changes the output and is named after "approximate:" in --plan, the
@@ -197,6 +201,7 @@ struct EngineOptions {
     bool   dump_gen = false;           // Q4X_DUMP_GEN
     std::string dump_filter;           // Q4X_DUMP_FILTER (empty: every tensor)
     std::string trace_path;            // Q4X_TRACE
+    std::string fault_file;            // Q4X_FAULT_FILE (test hook)
     std::string force_dir;             // Q4X_FORCE: oracle dump whose values replace ours after
                                        // each dumped tensor of the prompt pass (needs Q4X_DUMP)
     int    route_tail_skip = 0;        // Q4X_ROUTE_TAIL_SKIP (approximate; 0 off)
@@ -322,6 +327,11 @@ public:
     // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
     // tiers, the PLE row cache and the counters are kept.
     void reset();
+    // After an exception escaped step() / prefill() / window(): ends an open graph capture, waits
+    // for the device, closes the expert store's open batch (ExpertStore::cancel_batch), sets the
+    // host's router-mailbox counts to the device's, then reset() (the prefix snapshot is dropped).
+    // The next request runs as on a fresh context. Throws when the device itself failed.
+    void recover();
     // Prefix cache (srv). save_prefix() snapshots the context at n_past() (pinned host copies of the
     // GDN, QSA ring, PLE and n-gram states; the KV cells below n_past() stay in place);
     // restore_prefix() returns to it bitwise, whatever ran after the save, until reset() drops it

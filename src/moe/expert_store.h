@@ -260,6 +260,10 @@ public:
     // experts), releases the batch's RAM claims and moves uploaded experts out of the arena.
     // The CPU lane must be done with host[] before this call.
     void end_layer(cudaStream_t stream);
+    // Ends the active batch without end_layer() after a failure outside the store (a no-op
+    // without one): as a failed read does, drops the experts that never reached VRAM and
+    // releases the claims. Records no fence: every stream that read the batch must be idle.
+    void cancel_batch();
 
     // Prefetch into the admission part at PREFETCH priority. Never blocks, never evicts a busy
     // or claimed slot (I2); experts already in either tier are skipped, and requests that find

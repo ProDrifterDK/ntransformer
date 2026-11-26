@@ -439,6 +439,7 @@ void EngineOptions::from_env() {
     if (const char* g = std::getenv("Q4X_DUMP_GEN"); g && *g && strcmp(g, "0") != 0) dump_gen = true;
     if (const char* x = std::getenv("Q4X_DUMP_FILTER"); x && *x) dump_filter = x;
     if (const char* t = std::getenv("Q4X_TRACE"); t && *t) trace_path = t;
+    if (const char* f = std::getenv("Q4X_FAULT_FILE"); f && *f) fault_file = f;
     if (const char* f = std::getenv("Q4X_FORCE"); f && *f) force_dir = f;
     route_tail_skip = env_int("Q4X_ROUTE_TAIL_SKIP", route_tail_skip, 0, 9);
     route_prior = (float)env_double("Q4X_ROUTE_PRIOR", route_prior);
@@ -2189,6 +2190,7 @@ struct Engine::Impl {
         const LayerW& w = L[l];
         const int H = cfg.hidden;
         const bool lanes = share[l] < 1.0;   // some misses may go to the CPU lane: it needs m2 on the host
+        fault_point("router");
         ++router_seq;   // this layer's router launch (direct or inside a replayed segment)
         // Readback: the router's mailbox (ids) without a stream sync, so the shared expert queued
         // behind the router keeps the GPU busy meanwhile. The CPU lane (m2 on the host), dumps and
@@ -2282,6 +2284,7 @@ struct Engine::Impl {
         // order (I4).
         const auto t_wait = Clock::now();
         streamer->begin_layer(l, h_ids, nu, lanes ? on_cpu : nullptr);
+        fault_point("step");
         // Q10: layer l + 1's prediction (launched right after this layer's router). Its reads are issued
         // while the SSD has no demand read of this layer: here when every expert of the batch is
         // already usable, else once the last one has landed (a prefetch read in flight is never
@@ -3343,6 +3346,44 @@ struct Engine::Impl {
         prefix.at = -1;   // the KV cells below the snapshot are gone
     }
 
+    // Engine::recover: what an exception thrown anywhere in a step can leave behind.
+    void recover() {
+        if (s && capture_i != kNoCapture) {   // a launcher threw inside a capture
+            cudaGraph_t g = nullptr;
+            if (cudaStreamEndCapture(s, &g) == cudaSuccess && g) (void)cudaGraphDestroy(g);
+            capture_i = kNoCapture;
+        }
+        ck(cudaDeviceSynchronize(), "recover sync");   // every stream that read the open batch is idle
+        if (streamer) streamer->cancel_batch();
+        // A router launch the host did not count (or counted without the launch) would leave every
+        // later mailbox read out of step: the host counts restart from the device counters.
+        int32_t c = 0;
+        if (mail.counter) {
+            ck(cudaMemcpy(&c, mail.counter, sizeof c, cudaMemcpyDeviceToHost), "recover router counter");
+            router_seq = (uint32_t)c;
+        }
+        if (pmail.counter) {
+            ck(cudaMemcpy(&c, pmail.counter, sizeof c, cudaMemcpyDeviceToHost), "recover prediction counter");
+            pf.resync((uint32_t)c);
+        }
+        dumping = false;
+        reset();
+    }
+
+    // Q4X_FAULT_FILE (test hook): throws at `where` once, when the file names it.
+    void fault_point(const char* where) {
+        if (opt.fault_file.empty()) return;
+        FILE* f = std::fopen(opt.fault_file.c_str(), "r");
+        if (!f) return;
+        char b[16] = {};
+        size_t n = std::fread(b, 1, sizeof b - 1, f);
+        std::fclose(f);
+        while (n && (b[n - 1] == '\n' || b[n - 1] == ' ')) b[--n] = 0;
+        if (std::strcmp(b, where) != 0) return;
+        std::remove(opt.fault_file.c_str());
+        throw std::runtime_error(std::string("qwen4exp: injected fault at ") + where + " (Q4X_FAULT_FILE)");
+    }
+
     // ---- prefix snapshot (srv) -----------------------------------------------------------------
     // Copies every state that later positions overwrite in place: GDN conv and state, each QSA ring
     // and its count, the PLE conv history and the host n-gram hasher. The KV cells and the pooled
@@ -3474,6 +3515,7 @@ void Engine::prefill(const int32_t* ids, int n, float* logits_all, bool dump) {
 }
 int Engine::n_past() const { return impl_->n_past; }
 void Engine::reset() { impl_->reset(); }
+void Engine::recover() { impl_->recover(); }
 void Engine::save_prefix() { impl_->prefix_copy(true); }
 bool Engine::restore_prefix() {
     if (impl_->prefix.at < 0) return false;
