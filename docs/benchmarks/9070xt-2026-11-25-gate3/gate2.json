@@ -1,0 +1,33 @@
+{
+ "decode_iq2xs_nomtp": {
+  "gate2": ">= 1.3x geomean",
+  "geomean": 1.05,
+  "pass": false
+ },
+ "decode_iq2xs_mtp_planner": {
+  "gate2": ">= 1.3x geomean",
+  "geomean": 1.464,
+  "pass": true
+ },
+ "decode_iq2xs_mtp_depth3": {
+  "gate2": ">= 1.3x geomean",
+  "geomean": 1.462,
+  "pass": true
+ },
+ "decode_q8_0": {
+  "gate2": ">= 1.5x each",
+  "min": 1.346,
+  "pass": false
+ },
+ "prefill_iq2xs_p512": {
+  "gate2": ">= 1.3x",
+  "vs_b": 0.944,
+  "vs_a": 0.837,
+  "pass": false
+ },
+ "prefill_q8_0_p1": {
+  "gate2": "<= 0.8x",
+  "ratio": 0.782,
+  "pass": true
+ }
+}

@@ -1,0 +1,4 @@
+mut-q8def-v6 rc=0 sha=eccbf067d6132b4e
+MUTANT A3 eccbf067d6132b4e != 04c6fe8e573c34db: caught
+mut-par-q8 rc=0 sha=12429824f2e34af5
+MUTANT parity sha unchanged (prefill-only mutation): as expected

@@ -1,0 +1,64 @@
+16:09:22 memwait: MemAvailable 9 GiB < 9.5 GiB, waiting
+16:10:22 memwait: MemAvailable 9 GiB, going on
+par-q8 rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 316 slots device used peak 14.62 GB  
+par-q8-mtp rc=0 sha=12429824f2e34af5 expert tiers (R2 VRAM + RAM + SSD): VRAM 138 slots device used peak 14.62 GB drafts offered 25, accepted 17 
+par-iq2 rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 1852 slots device used peak 14.64 GB  
+par-iq2-mtp rc=0 sha=6016aeec93501ea8 expert tiers (R2 VRAM + RAM + SSD): VRAM 1179 slots device used peak 14.63 GB drafts offered 12, accepted 9 
+tok rc=0 sha=53cb28b3d00dbe34 expert tiers (R2 VRAM + RAM + SSD): VRAM 1918 slots device used peak 14.62 GB  
+q8def-v6 rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 321 slots device used peak 14.67 GB  
+q8def-v4 rc=0 sha=04c6fe8e573c34db expert tiers (R2 VRAM + RAM + SSD): VRAM 314 slots device used peak 14.63 GB  
+q8-q8off rc=0 sha=c04eeb2ba8cee6e2 expert tiers (R2 VRAM + RAM + SSD): VRAM 263 slots device used peak 14.70 GB  
+z5-def-v8-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1386 slots device used peak 14.49 GB  
+def-v8-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 1552 slots device used peak 14.68 GB  
+def-v6-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 1549 slots device used peak 14.42 GB  
+def-v4-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 1548 slots device used peak 14.41 GB  
+nopred-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 1548 slots device used peak 14.68 GB  
+iq2-q8off-S1 rc=0 sha=3845dad5029c7b04 expert tiers (R2 VRAM + RAM + SSD): VRAM 1549 slots device used peak 14.61 GB  
+f16-old-S1 rc=0 sha=2c46696977198c04 expert tiers (R2 VRAM + RAM + SSD): VRAM 1528 slots device used peak 14.66 GB  
+admit1-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 1550 slots device used peak 14.41 GB  
+def-v8-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1323 slots device used peak 14.41 GB  
+def-v6-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1295 slots device used peak 14.37 GB  
+def-v4-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1319 slots device used peak 14.41 GB  
+nopred-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1319 slots device used peak 14.41 GB  
+iq2-q8off-P512 rc=0 sha=afc085495f1b42a8 expert tiers (R2 VRAM + RAM + SSD): VRAM 1326 slots device used peak 14.40 GB  
+f16-old-P512 rc=0 sha=589de46f78bd6ded expert tiers (R2 VRAM + RAM + SSD): VRAM 1291 slots device used peak 14.42 GB  
+admit1-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1299 slots device used peak 14.43 GB  
+keep0-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1285 slots device used peak 14.41 GB  
+merge0-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1280 slots device used peak 14.45 GB  
+r6-P512 rc=0 sha=f76e267c85963417 expert tiers (R2 VRAM + RAM + SSD): VRAM 1252 slots device used peak 14.41 GB  
+def-op-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 814 slots device used peak 14.44 GB drafts offered 22, accepted 22 MTP depth 3: predicted decode 1.08x plain with the head in R2 VRAM + RAM + SSD (>= 1.05)
+def-oa-S1 rc=0 sha=6a48508206a61cdc expert tiers (R2 VRAM + RAM + SSD): VRAM 814 slots device used peak 14.43 GB drafts offered 22, accepted 22 
+exact-c512 rc=0 sha=8953ad935b0dfcb7 expert tiers (R2 VRAM + RAM + SSD): VRAM 1223 slots device used peak 14.43 GB  
+exact-c64 rc=0 sha=8953ad935b0dfcb7 expert tiers (R2 VRAM + RAM + SSD): VRAM 1402 slots device used peak 14.44 GB  
+CHECK A1 par-q8 = 12429824f2e34af5 (12429824f2e34af5): pass
+CHECK A1 par-iq2 = 6016aeec93501ea8 (6016aeec93501ea8): pass
+CHECK A2 tok = 53cb28b3d00dbe34 (53cb28b3d00dbe34): pass
+CHECK A3 q8def-v6 = 04c6fe8e573c34db (04c6fe8e573c34db): pass
+CHECK A3 q8def-v4 = 04c6fe8e573c34db (04c6fe8e573c34db): pass
+CHECK A4 def-v8-S1 = 6a48508206a61cdc (6a48508206a61cdc): pass
+CHECK A4 def-v8-P512 = z5-def-v8-P512 (f76e267c85963417): pass
+CHECK A5 q8-q8off = c04eeb2ba8cee6e2 (c04eeb2ba8cee6e2): pass
+CHECK A5 iq2-q8off-S1 = 3845dad5029c7b04 (3845dad5029c7b04): pass
+CHECK A5 iq2-q8off-P512 = afc085495f1b42a8 (afc085495f1b42a8): pass
+CHECK A6 f16-old-S1 = 2c46696977198c04 (2c46696977198c04): pass
+CHECK A6 f16-old-P512 = 589de46f78bd6ded (589de46f78bd6ded): pass
+CHECK A7 def-v6-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A7 def-v4-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A8 nopred-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A10 admit1-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A7 def-v6-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A7 def-v4-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A8 nopred-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A10 admit1-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A9 exact-c512 = 8953ad935b0dfcb7 (8953ad935b0dfcb7): pass
+CHECK A9 exact-c64 = 8953ad935b0dfcb7 (8953ad935b0dfcb7): pass
+CHECK A10 keep0-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A10 merge0-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A10 r6-P512 = def-v8-P512 (f76e267c85963417): pass
+CHECK A11 def-op-S1 = def-v8-S1 (6a48508206a61cdc): pass
+CHECK A11 def-oa-S1 = def-op-S1 (6a48508206a61cdc): pass
+CHECK A11 def-op-S1 planner turned MTP on: pass
+CHECK A12 par-q8-mtp = par-q8 (12429824f2e34af5): pass
+CHECK A12 par-iq2-mtp = par-iq2 (6016aeec93501ea8): pass
+CHECK A12 par-q8-mtp drafts accepted 17 > 0: pass
+CHECK A12 par-iq2-mtp drafts accepted 9 > 0: pass

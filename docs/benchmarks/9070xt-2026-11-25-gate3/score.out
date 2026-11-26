@@ -1,0 +1,214 @@
+equal-RAM rule holds in every measured session: True
+  c0 ob  <- c0-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 oa  <- c0-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 op  <- c0-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 oc  <- c0-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c0 oh  <- c0-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oc  <- c1-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c1 op  <- c1-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oa  <- c1-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 ob  <- c1-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oh  <- c1-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 ob  <- c2-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 oa  <- c2-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 op  <- c2-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 oc  <- c2-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c2 oh  <- c2-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oc  <- c3-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c3 op  <- c3-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oa  <- c3-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 ob  <- c3-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oh  <- c3-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 ob  <- c4-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 oa  <- c4-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 op  <- c4-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 oc  <- c4-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c4 oh  <- c4-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oc  <- c5-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c5 op  <- c5-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oa  <- c5-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 ob  <- c5-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oh  <- c5-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 ob  <- c6-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 oa  <- c6-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 op  <- c6-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 oc  <- c6-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c6 oh  <- c6-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+x5:on (x5f IQ2_XS)                       P512      decode 19.50 [19.43-19.57] n6  prompt 2.58 [2.55-2.59] n6 s  work 27.72 [27.64-27.84] n6 ms  distinct 1
+x5:on (x5f IQ2_XS)                       S1        decode 22.62 [22.59-22.73] n6  prompt 0.29 [0.29-0.30] n6 s  work 28.20 [28.12-28.31] n6 ms  distinct 1
+x5:on (x5f IQ2_XS)                       S2        decode 16.93 [16.84-17.00] n6  prompt 0.54 [0.53-0.55] n6 s  work 27.91 [27.86-28.10] n6 ms  distinct 1
+x5:ob (d0616d2 IQ2_XS)                   P512      decode 19.77 [19.52-20.03] n6  prompt 5.68 [5.65-5.69] n6 s  work 28.89 [28.20-29.53] n6 ms  distinct 1
+x5:ob (d0616d2 IQ2_XS)                   S1        decode 23.10 [22.79-23.44] n6  prompt 0.49 [0.49-0.50] n6 s  work 27.57 [26.97-28.19] n6 ms  distinct 1
+x5:ob (d0616d2 IQ2_XS)                   S2        decode 17.18 [16.97-17.39] n6  prompt 0.83 [0.82-0.84] n6 s  work 27.36 [26.74-28.05] n6 ms  distinct 1
+x5:oc-n (x5f Q8_0)                       P1chat76  decode 5.01 [5.00-5.04] n6  prompt 6.89 [6.88-6.90] n6 s  work 57.59 [57.46-57.68] n6 ms  distinct 1
+x5:oc-n (x5f Q8_0)                       S1        decode 4.18 [4.18-4.22] n6  prompt 1.80 [1.79-1.80] n6 s  work 57.98 [57.89-58.21] n6 ms  distinct 1
+x5:oc-b (d0616d2 Q8_0)                   P1chat76  decode 5.10 [5.05-5.14] n6  prompt 8.61 [8.60-9.42] n6 s  work 56.58 [55.21-58.03] n6 ms  distinct 1
+x5:oc-b (d0616d2 Q8_0)                   S1        decode 4.26 [4.23-4.30] n6  prompt 2.31 [2.31-2.31] n6 s  work 57.34 [55.95-58.75] n6 ms  distinct 1
+x5e:oc-n (x5e Q8_0, before c144ab4)      P1chat76  decode 4.89 [4.87-4.92] n6  prompt 7.12 [7.11-7.13] n6 s  work 55.51 [55.36-55.73] n6 ms  distinct 1
+x5e:oc-n (x5e Q8_0, before c144ab4)      S1        decode 4.04 [4.04-4.07] n6  prompt 1.80 [1.79-1.81] n6 s  work 56.09 [55.94-56.38] n6 ms  distinct 1
+x5m:oc-n (merged Q8_0)                   P1chat76  decode 5.20 [5.16-5.25] n6  prompt 6.82 [6.82-6.83] n6 s  work 53.91 [52.63-55.14] n6 ms  distinct 1
+x5m:oc-n (merged Q8_0)                   S1        decode 5.05 [5.01-5.09] n6  prompt 1.83 [1.83-1.84] n6 s  work 60.12 [58.95-61.34] n6 ms  distinct 1
+y5:q11 (ca1eb4f IQ2_XS)                  P512      decode 18.89 [18.44-21.51] n6  prompt 4.97 [4.90-5.00] n6 s  work 28.66 [28.40-29.80] n6 ms  distinct 2
+y5:q11 (ca1eb4f IQ2_XS)                  S1        decode 25.82 [25.06-26.10] n6  prompt 0.33 [0.32-0.33] n6 s  work 24.46 [24.04-25.29] n6 ms  distinct 2
+y5:q11 (ca1eb4f IQ2_XS)                  S2        decode 19.38 [18.82-19.70] n6  prompt 0.70 [0.69-0.72] n6 s  work 26.54 [25.93-27.21] n6 ms  distinct 1
+y5:g5 (merged IQ2_XS)                    P512      decode 17.75 [17.68-17.81] n6  prompt 2.67 [2.66-2.68] n6 s  work 26.43 [26.33-26.54] n6 ms  distinct 1
+y5:g5 (merged IQ2_XS)                    S1        decode 23.20 [23.17-23.25] n6  prompt 0.28 [0.28-0.29] n6 s  work 24.38 [24.28-24.40] n6 ms  distinct 1
+y5:g5 (merged IQ2_XS)                    S2        decode 17.83 [17.78-17.86] n6  prompt 0.52 [0.51-0.52] n6 s  work 25.48 [25.40-25.56] n6 ms  distinct 1
+t2:q11s (ca1eb4f share 0)                P512      decode 17.87 [17.83-17.93] n4  prompt 5.08 [5.07-5.10] n4 s  work 30.18 [30.09-30.22] n4 ms  distinct 1
+t2:q11s (ca1eb4f share 0)                S1        decode 25.84 [25.81-25.87] n4  prompt 0.42 [0.42-0.42] n4 s  work 24.89 [24.87-24.90] n4 ms  distinct 1
+t2:q11s (ca1eb4f share 0)                S2        decode 18.64 [18.62-18.67] n4  prompt 0.76 [0.75-0.76] n4 s  work 27.05 [26.99-27.31] n4 ms  distinct 1
+t2:g5o (merged, Q11 prefill bits)        P512      decode 17.50 [17.48-17.54] n4  prompt 2.79 [2.79-2.81] n4 s  work 27.80 [27.71-27.85] n4 ms  distinct 1
+t2:g5o (merged, Q11 prefill bits)        S1        decode 25.77 [25.74-25.88] n4  prompt 0.38 [0.38-0.38] n4 s  work 24.73 [24.67-24.77] n4 ms  distinct 1
+t2:g5o (merged, Q11 prefill bits)        S2        decode 18.40 [18.37-18.48] n4  prompt 0.62 [0.61-0.63] n4 s  work 26.69 [26.59-26.82] n4 ms  distinct 1
+z5:q8-new (z5 d7be235)                   P1chat76  decode 4.40 [4.37-4.43] n6  prompt 8.44 [8.44-8.54] n6 s  work 55.28 [53.73-56.69] n6 ms  distinct 1
+z5:q8-new (z5 d7be235)                   P512      decode 3.78 [3.75-3.81] n6  prompt 12.55 [12.53-12.55] n6 s  work 64.60 [63.19-66.17] n6 ms  distinct 1
+z5:q8-base (d0616d2)                     P1chat76  decode 4.57 [4.55-4.58] n6  prompt 8.44 [8.43-9.92] n6 s  work 54.27 [54.03-54.44] n6 ms  distinct 1
+z5:q8-base (d0616d2)                     P512      decode 3.67 [3.66-3.69] n6  prompt 12.54 [12.54-12.54] n6 s  work 66.81 [66.61-66.92] n6 ms  distinct 1
+z5:iq2-new (z5 d7be235)                  P1chat76  decode 29.20 [28.66-29.81] n6  prompt 1.85 [1.85-1.86] n6 s  work 25.11 [24.45-25.73] n6 ms  distinct 1
+z5:iq2-new (z5 d7be235)                  P512      decode 27.50 [26.97-28.07] n6  prompt 4.56 [4.54-4.57] n6 s  work 28.85 [28.11-29.57] n6 ms  distinct 1
+z5:iq2-base (d0616d2)                    P1chat76  decode 29.02 [28.84-30.34] n6  prompt 1.88 [1.87-1.88] n6 s  work 25.49 [24.14-25.59] n6 ms  distinct 1
+z5:iq2-base (d0616d2)                    P512      decode 27.99 [27.93-29.19] n6  prompt 4.50 [4.49-4.50] n6 s  work 29.36 [27.89-29.44] n6 ms  distinct 1
+gate2 decode_iq2xs_nomtp {'gate2': '>= 1.3x geomean', 'geomean': 1.05, 'pass': False}
+gate2 decode_iq2xs_mtp_planner {'gate2': '>= 1.3x geomean', 'geomean': 1.464, 'pass': True}
+gate2 decode_iq2xs_mtp_depth3 {'gate2': '>= 1.3x geomean', 'geomean': 1.462, 'pass': True}
+gate2 decode_q8_0 {'gate2': '>= 1.5x each', 'min': 1.346, 'pass': False}
+gate2 prefill_iq2xs_p512 {'gate2': '>= 1.3x', 'vs_b': 0.944, 'vs_a': 0.837, 'pass': False}
+gate2 prefill_q8_0_p1 {'gate2': '<= 0.8x', 'ratio': 0.782, 'pass': True}
+{
+ "x5": {
+  "p512_prefill_vs_strata_b_a": {
+   "ratios": [
+    0.944,
+    0.837
+   ],
+   "met": false
+  },
+  "q8_0_p1_prefill_le_0.8x": {
+   "ratio": 0.782,
+   "met": true
+  },
+  "decode_not_lower_than_d0616d2": {
+   "iq2xs": {
+    "S1": {
+     "ratio": 0.979,
+     "lower_beyond_noise": true
+    },
+    "S2": {
+     "ratio": 0.985,
+     "lower_beyond_noise": false
+    },
+    "P512": {
+     "ratio": 0.986,
+     "lower_beyond_noise": false
+    }
+   },
+   "q8_0": {
+    "P1chat76": {
+     "ratio": 0.983,
+     "lower_beyond_noise": true
+    },
+    "S1": {
+     "ratio": 0.983,
+     "lower_beyond_noise": true
+    }
+   },
+   "met": false
+  },
+  "c144ab4_q8_0_effect_x5f_vs_x5e": {
+   "P1chat76": {
+    "decode": 1.024,
+    "prompt_s": 0.968
+   },
+   "S1": {
+    "decode": 1.035,
+    "prompt_s": 0.998
+   }
+  },
+  "prefill_vs_d0616d2_prompt_s_ratio": {
+   "IQ2_XS P512": 0.454,
+   "Q8_0 P1chat76": 0.8
+  }
+ },
+ "y5": {
+  "decode_ge_q11_binary": {
+   "default_vs_default": {
+    "S1": {
+     "ratio": 0.898,
+     "lower_beyond_noise": true
+    },
+    "S2": {
+     "ratio": 0.92,
+     "lower_beyond_noise": true
+    },
+    "P512": {
+     "ratio": 0.94,
+     "lower_beyond_noise": true
+    }
+   },
+   "same_text_t2": {
+    "S1": {
+     "ratio": 0.997,
+     "lower_beyond_noise": false
+    },
+    "S2": {
+     "ratio": 0.987,
+     "lower_beyond_noise": true
+    },
+    "P512": {
+     "ratio": 0.979,
+     "lower_beyond_noise": true
+    }
+   },
+   "met": false
+  },
+  "planner_mtp_ge_1.0x_a": {
+   "ratios": {
+    "S1": 1.086,
+    "S2": 2.232,
+    "P512": 1.294
+   },
+   "met": true
+  },
+  "determinism_hog_6_of_6": {
+   "groups": {
+    "g5acc-iq-off-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-iq-on-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-q8-off-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-q8-on-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    }
+   },
+   "met": true
+  },
+  "work_part_s1_ms": {
+   "median": 24.38,
+   "min": 24.28,
+   "max": 24.4,
+   "n": 6
+  }
+ },
+ "z5": {
+  "prompt_time_ratio_new_vs_d0616d2": {
+   "q8 P1chat76": 1.001,
+   "q8 P512": 1.001,
+   "iq2 P1chat76": 0.987,
+   "iq2 P512": 1.014
+  },
+  "kl_q8_0_le_vulkan_both": true,
+  "kl_iq2xs_still_passes": true
+ }
+}

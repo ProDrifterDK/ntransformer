@@ -1,0 +1,4 @@
+g5acc-iq-off-: ok=False sessions=6 distinct={'S1': 1, 'S2': 1, 'P512': 1} within=1 tiers=[4431, 4549, 4646, 4783, 4817, 4996] problems=['g5acc-iq-off-c1: device peak 14.499 > cap 14.34']
+g5acc-iq-on-: ok=True sessions=6 distinct={'S1': 1, 'S2': 1, 'P512': 1} within=1 tiers=[3774, 3891, 3992, 4123, 4156, 4355] problems=[]
+g5acc-q8-off-: ok=True sessions=6 distinct={'S1': 1, 'S2': 1, 'P512': 1} within=1 tiers=[1010, 1038, 1039, 1107, 1116, 1137] problems=[]
+g5acc-q8-on-: ok=True sessions=6 distinct={'S1': 1, 'S2': 1, 'P512': 1} within=1 tiers=[833, 860, 864, 927, 937, 960] problems=[]

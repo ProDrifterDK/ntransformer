@@ -38,6 +38,8 @@ def stat(v):
 
 
 def equal_ram():
+    if not os.path.exists(G + '/sessions.jsonl'):
+        return {'all_measured_hold': None, 'sessions': [], 'note': 'no gate session yet'}
     sess = [json.loads(l) for l in open(G + '/sessions.jsonl') if l.strip()]
     last = {}
     for s in sess:
@@ -151,6 +153,56 @@ def gate2(gj):
     return out
 
 
+def disjoint_lower(labr, a, b, p, k='decode_tok_s'):
+    """a lower than b beyond noise: a's max below b's min (n6 ranges)."""
+    x = labr.get(a, {}).get('prompts', {}).get(p, {}).get(k)
+    y = labr.get(b, {}).get('prompts', {}).get(p, {}).get(k)
+    return bool(x and y and x['max'] < y['min'])
+
+
+def lanes(labr, gj, det):
+    g = gj['gates']
+    X5F, D06, X5E = 'x5:on (x5f IQ2_XS)', 'x5:ob (d0616d2 IQ2_XS)', 'x5e:oc-n (x5e Q8_0, before c144ab4)'
+    Q8N, Q8B = 'x5:oc-n (x5f Q8_0)', 'x5:oc-b (d0616d2 Q8_0)'
+    Y5Q, Y5G, T2Q, T2G = 'y5:q11 (ca1eb4f IQ2_XS)', 'y5:g5 (merged IQ2_XS)', 't2:q11s (ca1eb4f share 0)', 't2:g5o (merged, Q11 prefill bits)'
+    out = {}
+    pre = g['prefill_iq2xs_p512']['rows']
+    x5dec = {p: {'ratio': ratio(labr, X5F, D06, p, 'decode_tok_s'), 'lower_beyond_noise': disjoint_lower(labr, X5F, D06, p)}
+             for p in ('S1', 'S2', 'P512')}
+    x5q8 = {p: {'ratio': ratio(labr, Q8N, Q8B, p, 'decode_tok_s'), 'lower_beyond_noise': disjoint_lower(labr, Q8N, Q8B, p)}
+            for p in ('P1chat76', 'S1')}
+    out['x5'] = {
+        'p512_prefill_vs_strata_b_a': {'ratios': [pre['vs_b']['ratio'], pre['vs_a']['ratio']],
+                                       'met': all(x['ratio'] >= 1.0 for x in pre.values())},
+        'q8_0_p1_prefill_le_0.8x': {'ratio': g['prefill_q8_0_p1']['row']['ratio'],
+                                    'met': g['prefill_q8_0_p1']['row']['ratio'] <= 0.8},
+        'decode_not_lower_than_d0616d2': {'iq2xs': x5dec, 'q8_0': x5q8,
+                                          'met': not any(v['lower_beyond_noise'] for v in list(x5dec.values()) + list(x5q8.values()))},
+        'c144ab4_q8_0_effect_x5f_vs_x5e': {p: {'decode': ratio(labr, Q8N, X5E, p, 'decode_tok_s'),
+                                                'prompt_s': ratio(labr, Q8N, X5E, p, 'prompt_s')} for p in ('P1chat76', 'S1')},
+        'prefill_vs_d0616d2_prompt_s_ratio': {'IQ2_XS P512': ratio(labr, X5F, D06, 'P512', 'prompt_s'),
+                                               'Q8_0 P1chat76': ratio(labr, Q8N, Q8B, 'P1chat76', 'prompt_s')}}
+    yd = {p: {'ratio': ratio(labr, Y5G, Y5Q, p, 'decode_tok_s'), 'lower_beyond_noise': disjoint_lower(labr, Y5G, Y5Q, p)}
+          for p in ('S1', 'S2', 'P512')}
+    yt = {p: {'ratio': ratio(labr, T2G, T2Q, p, 'decode_tok_s'), 'lower_beyond_noise': disjoint_lower(labr, T2G, T2Q, p)}
+          for p in ('S1', 'S2', 'P512')}
+    pl = g['decode_iq2xs_mtp_planner']['rows']
+    out['y5'] = {
+        'decode_ge_q11_binary': {'default_vs_default': yd, 'same_text_t2': yt,
+                                 'met': all(v['ratio'] and v['ratio'] >= 1.0 for v in yd.values())},
+        'planner_mtp_ge_1.0x_a': {'ratios': {p: v['ratio'] for p, v in pl.items()}, 'met': g['decode_iq2xs_mtp_planner']['gate1_pass']},
+        'determinism_hog_6_of_6': {'groups': {k: v['distinct_ids_logits_per_prompt'] for k, v in det['groups'].items()} if det else None,
+                                   'met': bool(det) and all(all(x == 1 for x in v['distinct_ids_logits_per_prompt'].values())
+                                                            for v in det['groups'].values())},
+        'work_part_s1_ms': labr.get(Y5G, {}).get('prompts', {}).get('S1', {}).get('work_ms')}
+    zq = {f'{f} {p}': ratio(labr, f'z5:{f}-new (z5 d7be235)', f'z5:{f}-base (d0616d2)', p, 'prompt_s')
+          for f in ('q8', 'iq2') for p in ('P1chat76', 'P512')}
+    out['z5'] = {'prompt_time_ratio_new_vs_d0616d2': zq,
+                 'kl_q8_0_le_vulkan_both': gj.get('quality_gate', {}).get('gate1_pass', {}).get('q8_0'),
+                 'kl_iq2xs_still_passes': gj.get('quality_gate', {}).get('gate1_pass', {}).get('iq2xs')}
+    return out
+
+
 def main():
     od = sys.argv[1]
     er = equal_ram()
@@ -171,6 +223,10 @@ def main():
         json.dump(g2, open(od + '/gate2.json', 'w'), indent=1)
         for k, v in g2.items():
             print('gate2', k, v)
+        dp = G + '/det-determinism.json'
+        la = lanes(lr, load(od + '/gate.json'), load(dp) if os.path.exists(dp) else None)
+        json.dump(la, open(od + '/lanes-acceptance.json', 'w'), indent=1)
+        print(json.dumps(la, indent=1))
 
 
 if __name__ == '__main__':

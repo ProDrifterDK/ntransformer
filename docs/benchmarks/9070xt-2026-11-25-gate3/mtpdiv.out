@@ -1,0 +1,17 @@
+18:14:04 memwait: MemAvailable 8 GiB (need 13.5), VRAM used 14307 MB (max 3.5 GB), waiting
+18:17:04 memwait: MemAvailable 18 GiB, VRAM used 1943 MB, going on
+div-S1-plain rc=0 sha c4caf686dd3f8d17 VRAM 5238 slots 
+div-S1-op rc=0 sha c4caf686dd3f8d17 VRAM 4583 slots drafts offered 101, accepted 88
+div-S1-mtp3 rc=0 sha c4caf686dd3f8d17 VRAM 4583 slots drafts offered 101, accepted 88
+margin S1 plain vs op: {'rows': [135, 135], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 
+margin S1 plain vs mtp3: {'rows': [135, 135], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 
+div-S2-plain rc=0 sha a007febda4568973 VRAM 5234 slots 
+div-S2-op rc=0 sha a007febda4568973 VRAM 4579 slots drafts offered 98, accepted 92
+div-S2-mtp3 rc=0 sha a007febda4568973 VRAM 4564 slots drafts offered 98, accepted 92
+margin S2 plain vs op: {'rows': [142, 142], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 
+margin S2 plain vs mtp3: {'rows': [142, 142], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 
+div-P512-plain rc=0 sha 7ea75a763c2e5420 VRAM 5000 slots 
+div-P512-op rc=0 sha 7ea75a763c2e5420 VRAM 4340 slots drafts offered 88, accepted 87
+div-P512-mtp3 rc=0 sha 7ea75a763c2e5420 VRAM 4340 slots drafts offered 88, accepted 87
+margin P512 plain vs op: {'rows': [639, 639], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 
+margin P512 plain vs mtp3: {'rows': [639, 639], 'first_byte_diff_row': None, 'rows_differing': 0, 'first_token_diff': None} 

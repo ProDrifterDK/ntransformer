@@ -1,0 +1,138 @@
+{
+ "x5": {
+  "p512_prefill_vs_strata_b_a": {
+   "ratios": [
+    0.944,
+    0.837
+   ],
+   "met": false
+  },
+  "q8_0_p1_prefill_le_0.8x": {
+   "ratio": 0.782,
+   "met": true
+  },
+  "decode_not_lower_than_d0616d2": {
+   "iq2xs": {
+    "S1": {
+     "ratio": 0.979,
+     "lower_beyond_noise": true
+    },
+    "S2": {
+     "ratio": 0.985,
+     "lower_beyond_noise": false
+    },
+    "P512": {
+     "ratio": 0.986,
+     "lower_beyond_noise": false
+    }
+   },
+   "q8_0": {
+    "P1chat76": {
+     "ratio": 0.983,
+     "lower_beyond_noise": true
+    },
+    "S1": {
+     "ratio": 0.983,
+     "lower_beyond_noise": true
+    }
+   },
+   "met": false
+  },
+  "c144ab4_q8_0_effect_x5f_vs_x5e": {
+   "P1chat76": {
+    "decode": 1.024,
+    "prompt_s": 0.968
+   },
+   "S1": {
+    "decode": 1.035,
+    "prompt_s": 0.998
+   }
+  },
+  "prefill_vs_d0616d2_prompt_s_ratio": {
+   "IQ2_XS P512": 0.454,
+   "Q8_0 P1chat76": 0.8
+  }
+ },
+ "y5": {
+  "decode_ge_q11_binary": {
+   "default_vs_default": {
+    "S1": {
+     "ratio": 0.898,
+     "lower_beyond_noise": true
+    },
+    "S2": {
+     "ratio": 0.92,
+     "lower_beyond_noise": true
+    },
+    "P512": {
+     "ratio": 0.94,
+     "lower_beyond_noise": true
+    }
+   },
+   "same_text_t2": {
+    "S1": {
+     "ratio": 0.997,
+     "lower_beyond_noise": false
+    },
+    "S2": {
+     "ratio": 0.987,
+     "lower_beyond_noise": true
+    },
+    "P512": {
+     "ratio": 0.979,
+     "lower_beyond_noise": true
+    }
+   },
+   "met": false
+  },
+  "planner_mtp_ge_1.0x_a": {
+   "ratios": {
+    "S1": 1.086,
+    "S2": 2.232,
+    "P512": 1.294
+   },
+   "met": true
+  },
+  "determinism_hog_6_of_6": {
+   "groups": {
+    "g5acc-iq-off-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-iq-on-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-q8-off-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    },
+    "g5acc-q8-on-": {
+     "S1": 1,
+     "S2": 1,
+     "P512": 1
+    }
+   },
+   "met": true
+  },
+  "work_part_s1_ms": {
+   "median": 24.38,
+   "min": 24.28,
+   "max": 24.4,
+   "n": 6
+  }
+ },
+ "z5": {
+  "prompt_time_ratio_new_vs_d0616d2": {
+   "q8 P1chat76": 1.001,
+   "q8 P512": 1.001,
+   "iq2 P1chat76": 0.987,
+   "iq2 P512": 1.014
+  },
+  "kl_q8_0_le_vulkan_both": true,
+  "kl_iq2xs_still_passes": true
+ }
+}

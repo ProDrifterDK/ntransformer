@@ -1,0 +1,723 @@
+{
+ "ok": false,
+ "groups": {
+  "g5acc-iq-off-": {
+   "ok": false,
+   "sessions": 6,
+   "requests_per_prompt": {
+    "S1": 18,
+    "S2": 18,
+    "P512": 18
+   },
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    142,
+    754,
+    4431,
+    4549,
+    4783,
+    4817
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "decode_tok_s_median": {
+    "S1": 14.496,
+    "S2": 13.777,
+    "P512": 14.067
+   },
+   "keys": {
+    "S1": {
+     "ef5e53c5cca24813/b30accb9de3b11ec": [
+      "g5acc-iq-off-c0#0",
+      "g5acc-iq-off-c0#1",
+      "g5acc-iq-off-c0#2",
+      "g5acc-iq-off-c1#0",
+      "g5acc-iq-off-c1#1",
+      "g5acc-iq-off-c1#2",
+      "g5acc-iq-off-c2#0",
+      "g5acc-iq-off-c2#1",
+      "g5acc-iq-off-c2#2",
+      "g5acc-iq-off-c3#0",
+      "g5acc-iq-off-c3#1",
+      "g5acc-iq-off-c3#2",
+      "g5acc-iq-off-c4#0",
+      "g5acc-iq-off-c4#1",
+      "g5acc-iq-off-c4#2",
+      "g5acc-iq-off-c5#0",
+      "g5acc-iq-off-c5#1",
+      "g5acc-iq-off-c5#2"
+     ]
+    },
+    "S2": {
+     "c2c860b0eb9fdd11/977b546f1fc27cee": [
+      "g5acc-iq-off-c0#0",
+      "g5acc-iq-off-c0#1",
+      "g5acc-iq-off-c0#2",
+      "g5acc-iq-off-c1#0",
+      "g5acc-iq-off-c1#1",
+      "g5acc-iq-off-c1#2",
+      "g5acc-iq-off-c2#0",
+      "g5acc-iq-off-c2#1",
+      "g5acc-iq-off-c2#2",
+      "g5acc-iq-off-c3#0",
+      "g5acc-iq-off-c3#1",
+      "g5acc-iq-off-c3#2",
+      "g5acc-iq-off-c4#0",
+      "g5acc-iq-off-c4#1",
+      "g5acc-iq-off-c4#2",
+      "g5acc-iq-off-c5#0",
+      "g5acc-iq-off-c5#1",
+      "g5acc-iq-off-c5#2"
+     ]
+    },
+    "P512": {
+     "9b814e4388f1d877/d063a9ded2866a35": [
+      "g5acc-iq-off-c0#0",
+      "g5acc-iq-off-c0#1",
+      "g5acc-iq-off-c0#2",
+      "g5acc-iq-off-c1#0",
+      "g5acc-iq-off-c1#1",
+      "g5acc-iq-off-c1#2",
+      "g5acc-iq-off-c2#0",
+      "g5acc-iq-off-c2#1",
+      "g5acc-iq-off-c2#2",
+      "g5acc-iq-off-c3#0",
+      "g5acc-iq-off-c3#1",
+      "g5acc-iq-off-c3#2",
+      "g5acc-iq-off-c4#0",
+      "g5acc-iq-off-c4#1",
+      "g5acc-iq-off-c4#2",
+      "g5acc-iq-off-c5#0",
+      "g5acc-iq-off-c5#1",
+      "g5acc-iq-off-c5#2"
+     ]
+    }
+   },
+   "sessions_detail": [
+    {
+     "name": "g5acc-iq-off-c0",
+     "hog_mb": 0,
+     "vram_used_held_gb": 8.086,
+     "vram_tier_slots": 754,
+     "device_peak_gb": 14.854,
+     "cap_gb": 14.34,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-off-c1",
+     "hog_mb": 300,
+     "vram_used_held_gb": 8.97,
+     "vram_tier_slots": 142,
+     "device_peak_gb": 14.895,
+     "cap_gb": 14.34,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-off-c2",
+     "hog_mb": 150,
+     "vram_used_held_gb": 2.273,
+     "vram_tier_slots": 4783,
+     "device_peak_gb": 14.319,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-off-c3",
+     "hog_mb": 450,
+     "vram_used_held_gb": 2.611,
+     "vram_tier_slots": 4549,
+     "device_peak_gb": 14.322,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-off-c4",
+     "hog_mb": 75,
+     "vram_used_held_gb": 2.224,
+     "vram_tier_slots": 4817,
+     "device_peak_gb": 14.321,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-off-c5",
+     "hog_mb": 600,
+     "vram_used_held_gb": 2.79,
+     "vram_tier_slots": 4431,
+     "device_peak_gb": 14.316,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    }
+   ],
+   "problems": [
+    "g5acc-iq-off-c0: device peak 14.854 > cap 14.34",
+    "g5acc-iq-off-c1: device peak 14.895 > cap 14.34"
+   ]
+  },
+  "g5acc-iq-on-": {
+   "ok": false,
+   "sessions": 6,
+   "requests_per_prompt": {
+    "S1": 18,
+    "S2": 18,
+    "P512": 18
+   },
+   "distinct_ids_logits_per_prompt": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    3774,
+    3891,
+    3992,
+    4123,
+    4156,
+    4355
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "decode_tok_s_median": {
+    "S1": 26.032,
+    "S2": 20.68,
+    "P512": 20.38
+   },
+   "keys": {
+    "S1": {
+     "ef5e53c5cca24813/b30accb9de3b11ec": [
+      "g5acc-iq-on-c2#0",
+      "g5acc-iq-on-c2#1",
+      "g5acc-iq-on-c2#2",
+      "g5acc-iq-on-c3#0",
+      "g5acc-iq-on-c3#1",
+      "g5acc-iq-on-c3#2",
+      "g5acc-iq-on-c4#0",
+      "g5acc-iq-on-c4#1",
+      "g5acc-iq-on-c4#2",
+      "g5acc-iq-on-c5#0",
+      "g5acc-iq-on-c5#1",
+      "g5acc-iq-on-c5#2",
+      "g5acc-iq-on-c0#0",
+      "g5acc-iq-on-c0#1",
+      "g5acc-iq-on-c0#2",
+      "g5acc-iq-on-c1#0",
+      "g5acc-iq-on-c1#1",
+      "g5acc-iq-on-c1#2"
+     ]
+    },
+    "S2": {
+     "c2c860b0eb9fdd11/9e306f82c0900138": [
+      "g5acc-iq-on-c2#0",
+      "g5acc-iq-on-c2#1",
+      "g5acc-iq-on-c2#2",
+      "g5acc-iq-on-c3#0",
+      "g5acc-iq-on-c3#1",
+      "g5acc-iq-on-c3#2",
+      "g5acc-iq-on-c4#0",
+      "g5acc-iq-on-c4#1",
+      "g5acc-iq-on-c4#2",
+      "g5acc-iq-on-c5#0",
+      "g5acc-iq-on-c5#1",
+      "g5acc-iq-on-c5#2",
+      "g5acc-iq-on-c0#0",
+      "g5acc-iq-on-c0#1",
+      "g5acc-iq-on-c0#2",
+      "g5acc-iq-on-c1#0",
+      "g5acc-iq-on-c1#1",
+      "g5acc-iq-on-c1#2"
+     ]
+    },
+    "P512": {
+     "9b814e4388f1d877/f26b1db77a691a28": [
+      "g5acc-iq-on-c2#0",
+      "g5acc-iq-on-c2#1",
+      "g5acc-iq-on-c2#2",
+      "g5acc-iq-on-c3#0",
+      "g5acc-iq-on-c3#1",
+      "g5acc-iq-on-c3#2",
+      "g5acc-iq-on-c4#0",
+      "g5acc-iq-on-c4#1",
+      "g5acc-iq-on-c4#2",
+      "g5acc-iq-on-c5#0",
+      "g5acc-iq-on-c5#1",
+      "g5acc-iq-on-c5#2",
+      "g5acc-iq-on-c0#0",
+      "g5acc-iq-on-c0#1",
+      "g5acc-iq-on-c0#2",
+      "g5acc-iq-on-c1#0",
+      "g5acc-iq-on-c1#1",
+      "g5acc-iq-on-c1#2"
+     ]
+    }
+   },
+   "sessions_detail": [
+    {
+     "name": "g5acc-iq-on-c2",
+     "hog_mb": 150,
+     "vram_used_held_gb": 2.277,
+     "vram_tier_slots": 4123,
+     "device_peak_gb": 14.317,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-on-c3",
+     "hog_mb": 450,
+     "vram_used_held_gb": 2.613,
+     "vram_tier_slots": 3891,
+     "device_peak_gb": 14.332,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-on-c4",
+     "hog_mb": 75,
+     "vram_used_held_gb": 2.23,
+     "vram_tier_slots": 4156,
+     "device_peak_gb": 14.322,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-on-c5",
+     "hog_mb": 600,
+     "vram_used_held_gb": 2.782,
+     "vram_tier_slots": 3774,
+     "device_peak_gb": 14.314,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-on-c0",
+     "hog_mb": 0,
+     "vram_used_held_gb": 1.947,
+     "vram_tier_slots": 4355,
+     "device_peak_gb": 14.32,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-iq-on-c1",
+     "hog_mb": 300,
+     "vram_used_held_gb": 1.943,
+     "vram_tier_slots": 3992,
+     "device_peak_gb": 14.317,
+     "cap_gb": 14.34,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    }
+   ],
+   "problems": [
+    "g5acc-iq-on-c0: rc 1, json True",
+    "g5acc-iq-on-c1: rc 1, json True"
+   ]
+  },
+  "g5acc-q8-off-": {
+   "ok": false,
+   "sessions": 6,
+   "requests_per_prompt": {
+    "S1": 18,
+    "S2": 18,
+    "P512": 18
+   },
+   "distinct_ids_logits_per_prompt": {
+    "S1": 2,
+    "S2": 2,
+    "P512": 2
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    10,
+    1010,
+    1039,
+    1107,
+    1116
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "decode_tok_s_median": {
+    "S1": 5.09,
+    "S2": 3.343,
+    "P512": 3.454
+   },
+   "keys": {
+    "S1": {
+     "00d0442a84d66cf3/46ee6b52ac24de77": [
+      "g5acc-q8-off-c0#0",
+      "g5acc-q8-off-c0#1",
+      "g5acc-q8-off-c0#2",
+      "g5acc-q8-off-c2#0",
+      "g5acc-q8-off-c2#1",
+      "g5acc-q8-off-c2#2",
+      "g5acc-q8-off-c3#0",
+      "g5acc-q8-off-c3#1",
+      "g5acc-q8-off-c3#2",
+      "g5acc-q8-off-c4#0",
+      "g5acc-q8-off-c4#1",
+      "g5acc-q8-off-c4#2",
+      "g5acc-q8-off-c5#0",
+      "g5acc-q8-off-c5#1",
+      "g5acc-q8-off-c5#2"
+     ],
+     "228db2cbeecc9ba7/448651a6e54c6ed5": [
+      "g5acc-q8-off-c1#0",
+      "g5acc-q8-off-c1#1",
+      "g5acc-q8-off-c1#2"
+     ]
+    },
+    "S2": {
+     "efd3c39f86538ccb/5e4337e52d56b71a": [
+      "g5acc-q8-off-c0#0",
+      "g5acc-q8-off-c0#1",
+      "g5acc-q8-off-c0#2",
+      "g5acc-q8-off-c2#0",
+      "g5acc-q8-off-c2#1",
+      "g5acc-q8-off-c2#2",
+      "g5acc-q8-off-c3#0",
+      "g5acc-q8-off-c3#1",
+      "g5acc-q8-off-c3#2",
+      "g5acc-q8-off-c4#0",
+      "g5acc-q8-off-c4#1",
+      "g5acc-q8-off-c4#2",
+      "g5acc-q8-off-c5#0",
+      "g5acc-q8-off-c5#1",
+      "g5acc-q8-off-c5#2"
+     ],
+     "efd3c39f86538ccb/935bfc5d63509ee2": [
+      "g5acc-q8-off-c1#0",
+      "g5acc-q8-off-c1#1",
+      "g5acc-q8-off-c1#2"
+     ]
+    },
+    "P512": {
+     "658721edaa568d17/449e297c92bad1be": [
+      "g5acc-q8-off-c0#0",
+      "g5acc-q8-off-c0#1",
+      "g5acc-q8-off-c0#2",
+      "g5acc-q8-off-c2#0",
+      "g5acc-q8-off-c2#1",
+      "g5acc-q8-off-c2#2",
+      "g5acc-q8-off-c3#0",
+      "g5acc-q8-off-c3#1",
+      "g5acc-q8-off-c3#2",
+      "g5acc-q8-off-c4#0",
+      "g5acc-q8-off-c4#1",
+      "g5acc-q8-off-c4#2",
+      "g5acc-q8-off-c5#0",
+      "g5acc-q8-off-c5#1",
+      "g5acc-q8-off-c5#2"
+     ],
+     "6fe5d88526f3f0fb/8d051d9be00f0a7a": [
+      "g5acc-q8-off-c1#0",
+      "g5acc-q8-off-c1#1",
+      "g5acc-q8-off-c1#2"
+     ]
+    }
+   },
+   "sessions_detail": [
+    {
+     "name": "g5acc-q8-off-c0",
+     "hog_mb": 0,
+     "vram_used_held_gb": 8.261,
+     "vram_tier_slots": 10,
+     "device_peak_gb": 14.63,
+     "cap_gb": 14.2,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-off-c1",
+     "hog_mb": 300,
+     "vram_used_held_gb": 9.221,
+     "vram_tier_slots": 10,
+     "device_peak_gb": 15.764,
+     "cap_gb": 14.2,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "cpu"
+    },
+    {
+     "name": "g5acc-q8-off-c2",
+     "hog_mb": 150,
+     "vram_used_held_gb": 2.277,
+     "vram_tier_slots": 1107,
+     "device_peak_gb": 14.145,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-off-c3",
+     "hog_mb": 450,
+     "vram_used_held_gb": 2.628,
+     "vram_tier_slots": 1039,
+     "device_peak_gb": 14.129,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-off-c4",
+     "hog_mb": 75,
+     "vram_used_held_gb": 2.23,
+     "vram_tier_slots": 1116,
+     "device_peak_gb": 14.142,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-off-c5",
+     "hog_mb": 600,
+     "vram_used_held_gb": 2.78,
+     "vram_tier_slots": 1010,
+     "device_peak_gb": 14.155,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 0,
+     "split": "gpu"
+    }
+   ],
+   "problems": [
+    "g5acc-q8-off-c0: device peak 14.63 > cap 14.2",
+    "g5acc-q8-off-c1: device peak 15.764 > cap 14.2"
+   ]
+  },
+  "g5acc-q8-on-": {
+   "ok": false,
+   "sessions": 6,
+   "requests_per_prompt": {
+    "S1": 18,
+    "S2": 18,
+    "P512": 18
+   },
+   "distinct_ids_logits_per_prompt": {
+    "S1": 2,
+    "S2": 3,
+    "P512": 3
+   },
+   "max_distinct_within_one_session": 1,
+   "tiers_distinct": [
+    10,
+    833,
+    864,
+    927,
+    937
+   ],
+   "hog_mb": [
+    0,
+    75,
+    150,
+    300,
+    450,
+    600
+   ],
+   "decode_tok_s_median": {
+    "S1": 3.747,
+    "S2": 3.252,
+    "P512": 2.792
+   },
+   "keys": {
+    "S1": {
+     "00d0442a84d66cf3/46ee6b52ac24de77": [
+      "g5acc-q8-on-c0#0",
+      "g5acc-q8-on-c0#1",
+      "g5acc-q8-on-c0#2",
+      "g5acc-q8-on-c2#0",
+      "g5acc-q8-on-c2#1",
+      "g5acc-q8-on-c2#2",
+      "g5acc-q8-on-c3#0",
+      "g5acc-q8-on-c3#1",
+      "g5acc-q8-on-c3#2",
+      "g5acc-q8-on-c4#0",
+      "g5acc-q8-on-c4#1",
+      "g5acc-q8-on-c4#2",
+      "g5acc-q8-on-c5#0",
+      "g5acc-q8-on-c5#1",
+      "g5acc-q8-on-c5#2"
+     ],
+     "228db2cbeecc9ba7/448651a6e54c6ed5": [
+      "g5acc-q8-on-c1#0",
+      "g5acc-q8-on-c1#1",
+      "g5acc-q8-on-c1#2"
+     ]
+    },
+    "S2": {
+     "efd3c39f86538ccb/5e4337e52d56b71a": [
+      "g5acc-q8-on-c0#0",
+      "g5acc-q8-on-c0#1",
+      "g5acc-q8-on-c0#2"
+     ],
+     "efd3c39f86538ccb/935bfc5d63509ee2": [
+      "g5acc-q8-on-c1#0",
+      "g5acc-q8-on-c1#1",
+      "g5acc-q8-on-c1#2"
+     ],
+     "efd3c39f86538ccb/26897b5518080255": [
+      "g5acc-q8-on-c2#0",
+      "g5acc-q8-on-c2#1",
+      "g5acc-q8-on-c2#2",
+      "g5acc-q8-on-c3#0",
+      "g5acc-q8-on-c3#1",
+      "g5acc-q8-on-c3#2",
+      "g5acc-q8-on-c4#0",
+      "g5acc-q8-on-c4#1",
+      "g5acc-q8-on-c4#2",
+      "g5acc-q8-on-c5#0",
+      "g5acc-q8-on-c5#1",
+      "g5acc-q8-on-c5#2"
+     ]
+    },
+    "P512": {
+     "658721edaa568d17/449e297c92bad1be": [
+      "g5acc-q8-on-c0#0",
+      "g5acc-q8-on-c0#1",
+      "g5acc-q8-on-c0#2"
+     ],
+     "6fe5d88526f3f0fb/8d051d9be00f0a7a": [
+      "g5acc-q8-on-c1#0",
+      "g5acc-q8-on-c1#1",
+      "g5acc-q8-on-c1#2"
+     ],
+     "658721edaa568d17/d4b9866741532c50": [
+      "g5acc-q8-on-c2#0",
+      "g5acc-q8-on-c2#1",
+      "g5acc-q8-on-c2#2",
+      "g5acc-q8-on-c3#0",
+      "g5acc-q8-on-c3#1",
+      "g5acc-q8-on-c3#2",
+      "g5acc-q8-on-c4#0",
+      "g5acc-q8-on-c4#1",
+      "g5acc-q8-on-c4#2",
+      "g5acc-q8-on-c5#0",
+      "g5acc-q8-on-c5#1",
+      "g5acc-q8-on-c5#2"
+     ]
+    }
+   },
+   "sessions_detail": [
+    {
+     "name": "g5acc-q8-on-c0",
+     "hog_mb": 0,
+     "vram_used_held_gb": 8.456,
+     "vram_tier_slots": 10,
+     "device_peak_gb": 15.315,
+     "cap_gb": 14.2,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-on-c1",
+     "hog_mb": 300,
+     "vram_used_held_gb": 9.299,
+     "vram_tier_slots": 10,
+     "device_peak_gb": 15.571,
+     "cap_gb": 14.2,
+     "cap_holds": false,
+     "mtp_depth": 0,
+     "split": "cpu"
+    },
+    {
+     "name": "g5acc-q8-on-c2",
+     "hog_mb": 150,
+     "vram_used_held_gb": 2.29,
+     "vram_tier_slots": 927,
+     "device_peak_gb": 14.148,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-on-c3",
+     "hog_mb": 450,
+     "vram_used_held_gb": 2.614,
+     "vram_tier_slots": 864,
+     "device_peak_gb": 14.148,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-on-c4",
+     "hog_mb": 75,
+     "vram_used_held_gb": 2.24,
+     "vram_tier_slots": 937,
+     "device_peak_gb": 14.165,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    },
+    {
+     "name": "g5acc-q8-on-c5",
+     "hog_mb": 600,
+     "vram_used_held_gb": 2.777,
+     "vram_tier_slots": 833,
+     "device_peak_gb": 14.148,
+     "cap_gb": 14.2,
+     "cap_holds": true,
+     "mtp_depth": 3,
+     "split": "gpu"
+    }
+   ],
+   "problems": [
+    "g5acc-q8-on-c0: device peak 15.315 > cap 14.2",
+    "g5acc-q8-on-c1: device peak 15.571 > cap 14.2"
+   ]
+  }
+ }
+}

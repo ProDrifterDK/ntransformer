@@ -94,6 +94,8 @@ def main():
                                                    for g, v in deta['groups'].items()}
     ex['equal_ram'] = lj(od + '/equal-ram.json') or 'not run'
     ex['lanes_ab'] = lj(od + '/lab.json') or 'not run'
+    ex['lanes_acceptance'] = lj(od + '/lanes-acceptance.json') or 'not run'
+    ex['gate2'] = lj(od + '/gate2.json') or 'not run'
     post = [json.loads(l) for l in open(G + '/sessions-post.jsonl')] if os.path.exists(G + '/sessions-post.jsonl') else []
     sec = {}
     for s in post:
