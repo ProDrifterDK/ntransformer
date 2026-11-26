@@ -669,3 +669,30 @@ None of these changes the arithmetic. Every expert still runs on the GPU from a 
 and the parity shas stay as recorded (acceptance in `docs/benchmarks/9070xt-2026-11-25-x5`). Determinism holds:
 VRAM membership is still a function of the demand sequence (I7). A stream batch's staged experts leave VRAM in
 its end_layer, in a fixed order.
+
+## Prompt reads: where P512 time goes, and dropped mispredictions (wave 6, lane x6)
+
+The g5 gate left IQ2_XS P512 at 0.944x Strata (b) and 0.837x (a). A per-layer timeline of one P512 chunk at the
+gate's budgets (`Q4X_PREFILL_TRACE=1`, `Q4X_READ_TRACE=<file>`, `docs/benchmarks/9070xt-2026-11-26-x6`) shows a
+drive-bound chunk:
+- The drive is busy 95 % of the 2.8 s chunk, with 15 of 16 reads in flight, at about 4.0 GB/s, for 10.4-10.8 GB.
+  Dense and shared-expert GPU work (1.0 s) is hidden under it; expert dequantization is no longer on the path
+  (the grouped kernels read the experts in place).
+- Queue depth is not the lever. Under the GPU lock (no other engine reading), random 0.5 MiB reads give about
+  3.0 GB/s at any depth from 8 to 128 threads; only multi-MB contiguous requests go faster.
+- Bytes are the lever. Strata's counters put its P512 prompt at about 6.1-6.3 GB of file reads (request total
+  minus its decode's). Of the prompt's 12,539 routed experts our tiers hold about 5,900. A resident set ranked by
+  the profile, of the same size, would leave about 3,700 to read instead of about 6,700.
+- Holding prompt-popular experts costs decode. `Q4X_RAM_RANK_WINDOW` / `Q4X_VRAM_RANK_WINDOW` (default 0 = the SLRU
+  tail) evict the worst profile rank among the W oldest probation entries. VRAM W 256: P512 -4 %, S2 decode -3.5 %;
+  W 1024: -13 % / -20 %. The arena window behaves the same way. Both stay opt-in.
+- The prefill CPU share does not help here: `Q4X_PREFILL_CPU_SHARE=0.5` left P512 at 2.76 s, because the CPU lane
+  moves GPU and PCIe work, not drive bytes.
+- 9.3 % of the predicted next-layer stream is not routed, and 42 % of the stream is still queued when the layer's
+  router ids arrive. `Q4X_PREFILL_CANCEL=1` (default) drops those reads at that point
+  (`ExpertStore::cancel_prefetch`). Queued requests that fill only unrouted experts are never read. Landed ones
+  leave the arena. One with a part in flight leaves the index and its slot returns free when the read lands. This
+  took P512 from 2.77 to 2.63-2.64 s (9.89 vs 10.46 GB) and Q8_0 P1 from 6.97-7.09 to 6.52 s (34.6 vs 37.0 GB)
+  on the same binary, with decode unchanged (untimed sessions). It is
+  timing only: VRAM membership and every expert's lane are untouched.
+- The MTP arm also spends about 0.1 s of its 3.2 s chunk on the per-token MTP catch-up after the layers.

@@ -156,6 +156,14 @@ struct ExpertStoreConfig {
     // consecutive experts) are read in one request of at most merge_max bytes, copied out of the reader's
     // bounce buffer (Strata's merge rule). 0 = one request per part.
     size_t merge_max = size_t(4) << 20;
+    // Rank-aware arena victims (> 1, after load_profile): an admission-part victim is the worst profile rank
+    // among the ram_rank_window oldest evictable probation entries (unranked pairs rank last, ties go to the
+    // older), so experts every prompt routes stay resident longer. 0/1: the plain SLRU tail. Arena membership
+    // never changes VRAM membership or any bits (I7); timing only.
+    size_t ram_rank_window = 0;
+    // The same rule for VRAM victims (VictimPolicy::Ordered only), over the SLRU's probation segment outside the
+    // current batch: still a function of the demand sequence and the static profile (I7). 0/1: the SLRU tail.
+    size_t vram_rank_window = 0;
     // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
     // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
     bool part_h2d = true;
@@ -193,6 +201,7 @@ struct StoreStats {
     uint64_t read_requests = 0, read_bytes = 0, read_errors = 0;
     uint64_t prefetch_issued = 0, prefetch_skipped = 0, prefetch_dropped = 0;
     uint64_t demand_waits_on_prefetch = 0;
+    uint64_t prefetch_cancelled = 0, cancelled_bytes = 0;   // cancel_prefetch: experts dropped, request bytes never read
     uint64_t vram_fence_skips = 0;    // fenced VRAM slots passed over as victims (SkipFenced)
     uint64_t vram_fence_waits = 0;    // waits on a fenced victim (I1)
     uint64_t ram_busy_skips = 0;      // busy/claimed RAM slots passed over as victims (I2)
@@ -265,6 +274,12 @@ public:
     // or claimed slot (I2); experts already in either tier are skipped, and requests that find
     // no evictable slot are dropped. transient: the entry leaves the arena once a stream batch used it.
     void prefetch(int layer, const int32_t* ids, int n, bool transient = false);
+    // The layer's routing is known (keep[0, n) = its experts): its transient prefetches outside keep are dropped.
+    // A landed one leaves the arena; a queued merged request whose every part fills a dropped expert is taken out
+    // of the reader's queue (never read); an expert with a part still in flight leaves the index now and its slot
+    // returns free when that read lands (I2). Requests that also fill a kept expert are left alone. Returns the
+    // experts dropped. Never changes VRAM membership (I7) and no expert anyone routes.
+    size_t cancel_prefetch(int layer, const int32_t* keep, int n);
 
     // Blocks until every read this store submitted has finished.
     void drain_reads();

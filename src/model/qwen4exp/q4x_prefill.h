@@ -91,6 +91,10 @@
 //                        (default 2; a mispredicted read costs drive time the routed ones need). Timing only.
 //   Q4X_PREFILL_KEEP_TOKENS  stream batches admit the experts of the chunk's last N rows like a decode step
 //                        (default 2; 0 = stage every miss): decode goes on from there. Timing only.
+//   Q4X_PREFILL_CANCEL   1 (default): once a layer's router ids are read, its predicted-stream reads it does not
+//                        route are dropped (ExpertStore::cancel_prefetch): queued requests that fill only such
+//                        experts are never read, landed ones leave the arena. 0: they are read and kept as
+//                        admission entries (the rule before). Timing only, never bits.
 //   Q4X_PREFILL_PREDICT  1 (default): the next-layer stream reads the experts layer l + 1's router predicts
 //                        on layer l's rows; 0: the >= 90 % union rule. Timing only, never bits.
 //   Q4X_PREFILL_MOE      gemv (default): grouped expert kernels on q8_1 rows where the layer's pair has them
@@ -152,6 +156,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -172,6 +177,7 @@ struct PrefillOptions {
     int    keep_tokens = 2;    // Q4X_PREFILL_KEEP_TOKENS (stream batches admit the last rows' experts)
     bool   q8 = true;          // Q4X_PREFILL_Q8
     bool   admit = false;      // Q4X_PREFILL_ADMIT (0: stream batches, the tiers keep their experts)
+    bool   cancel = true;      // Q4X_PREFILL_CANCEL (drop a layer's unrouted predicted reads once it is routed)
     std::string scores_path;   // Q4X_PREFILL_SCORES (diagnostic)
     std::string dump_dir;      // Q4X_PREFILL_DUMP (diagnostic)
     static PrefillOptions from_env();
@@ -587,16 +593,16 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     if (I.opt.verbose)
         fprintf(stderr, "qwen4exp: prefill: chunk %d tokens (prompt %d, at most %d), %.2f GB of device scratch, "
                         "next-layer stream %.0f MB (%s), CPU share %.2f of the non-VRAM experts of <= %d tokens, exact %d, "
-                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d), admit %d, keep %d, predict-min %d "
-                        "(Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, "
+                        "routed experts on%s%s%s, q8 %d (FP16 dense scratch %d), admit %d, keep %d, predict-min %d, "
+                        "cancel %d (Q4X_PREFILL_CHUNK, Q4X_PREFILL_RING_MB, Q4X_PREFILL_PREDICT, Q4X_PREFILL_CPU_SHARE, "
                         "Q4X_PREFILL_EXACT, Q4X_PREFILL_MOE, Q4X_PREFILL_Q8, Q4X_PREFILL_ADMIT, Q4X_PREFILL_KEEP_TOKENS, "
-                        "Q4X_PREFILL_PREDICT_MIN)\n",
+                        "Q4X_PREFILL_PREDICT_MIN, Q4X_PREFILL_CANCEL)\n",
                 P->C, I.opt.prefill_tokens,
                 I.opt.plan.prefill_chunk > 0 ? I.opt.plan.prefill_chunk : moe::kPrefillChunkMax, P->dev_bytes / 1e9,
                 P->opt.ring_bytes / 1048576.0, P->opt.predict ? "router-predicted" : ">= 90 % union rule",
                 P->opt.cpu_share, kPrefillCpuMaxTokens, (int)P->opt.exact, any_gemv ? " grouped kernels" : "",
                 any_q8x ? " q8_0 GEMMs" : "", any_f16 ? " FP16 GEMMs" : "", (int)q8, (int)f16_dense,
-                (int)P->opt.admit, P->opt.keep_tokens, P->opt.predict_min);
+                (int)P->opt.admit, P->opt.keep_tokens, P->opt.predict_min, (int)P->opt.cancel);
     return P;
 }
 
@@ -634,6 +640,28 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int t = 0; t < T; ++t) std::memcpy(&o[(size_t)t * n], &h[(size_t)t * stride + c0], n * sizeof(float));
         prefill_dump_host(P.opt.dump_dir, name, l, 0, o.data(), o.size());
     };
+    // Q4X_PREFILL_TRACE (diagnostic): per layer host marks (steady_clock) and GPU stream marks (events),
+    // printed after the chunk. Synchronizes once at the chunk start; timing only.
+    static const bool ptrace = [] {
+        const char* v = std::getenv("Q4X_PREFILL_TRACE");
+        return v && *v && *v != '0';
+    }();
+    struct TraceMarks { PClock::time_point l0, r, b, w, e; cudaEvent_t g0 = nullptr, gd = nullptr, ge = nullptr; };
+    std::vector<TraceMarks> tm(ptrace ? (size_t)NL : 0);
+    std::vector<int32_t> pf_next;   // the predicted stream's reads for the next layer
+    std::vector<std::string> tunion(ptrace ? (size_t)NL : 0);   // per layer: <expert><V|P|R|N><tokens> ...
+    size_t pf_used = 0, pf_total = 0;
+    cudaEvent_t g_start = nullptr;
+    auto ev = [&](cudaEvent_t& e) {
+        ck(cudaEventCreate(&e), "cudaEventCreate (trace)");
+        ck(cudaEventRecord(e, s), "cudaEventRecord (trace)");
+    };
+    PClock::time_point t_start = t0;
+    if (ptrace) {
+        ck(cudaStreamSynchronize(s), "trace sync");
+        t_start = PClock::now();
+        ev(g_start);
+    }
     RouterParams rp = I.rp;   // Q4X_PREFILL_Q8: the softmax of ggml_vec_soft_max_f32's AVX-512 branch
     rp.ggml_avx512 = P.opt.q8;
     if (T < 1 || T > P.C) throw std::logic_error("qwen4exp: prefill chunk size");
@@ -719,6 +747,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
 
     for (int l = 0; l < NL; ++l) {
         const auto& w = I.L[l];
+        if (ptrace) {
+            tm[l].l0 = PClock::now();
+            ev(tm[l].g0);
+        }
         // ---- PLE ----
         if (w.ple) {
             const PleDims& pd = I.pd;
@@ -905,11 +937,13 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             launch_q8_act_quantize(P.m2, T * H, P.q8m, P.q8md, ActQ8Round::X86, s);
         else
             launch_prefill_to_f16(P.m2, P.m2h, (size_t)T * H, s);
+        if (ptrace) ev(tm[l].gd);
         {
             const auto tr = PClock::now();
             ck(cudaEventSynchronize(P.ids_ready), "router sync");
             router_sync += secs(tr);
         }
+        if (ptrace) tm[l].r = PClock::now();
         if (dumping) {
             D("ffn_moe_weights_norm", l, 0, P.ew, nu);
             std::vector<float> idf((size_t)T * nu);
@@ -947,6 +981,19 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             if (!q8x) launch_prefill_gather_rows(P.m2h, T, P.rows_d, T * nu, H, P.xe, s);
         }
         for (int e : pred_prev) pred_used += cnt[e] > 0;   // the prediction made at layer l - 1
+        if (ptrace) {   // the predicted stream's reads for this layer that it routes to; the union by source
+            for (int e : pf_next) pf_used += cnt[e] > 0;
+            pf_total += pf_next.size();
+            std::string& u = tunion[(size_t)l];
+            for (int e = 0; e < NE; ++e) {
+                if (!cnt[e]) continue;
+                const char c = st.in_vram(l, e) ? 'V'
+                               : std::find(pf_next.begin(), pf_next.end(), e) != pf_next.end() ? 'P'
+                               : st.in_ram(l, e) ? 'R' : 'N';
+                u += ' ' + std::to_string(e) + c + std::to_string(cnt[e]);
+            }
+            pf_next.clear();
+        }
         pred_prev.clear();
         order.clear();
         for (int e = 0; e < NE; ++e)
@@ -954,6 +1001,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int e = 0; e < NE; ++e)
             if (cnt[e] && !st.in_vram(l, e)) order.push_back(e);
         union_sum += order.size();
+        if (P.opt.cancel && P.opt.predict && l > 0) st.cancel_prefetch(l, order.data(), (int)order.size());
         // Q4X_PREFILL_KEEP_TOKENS: the experts the chunk's last rows route to are admitted as a decode step's
         // (the next tokens route much like them); the rest of a stream batch is staged.
         std::fill(keep_e.begin(), keep_e.end(), 0);
@@ -1131,6 +1179,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                     pre.resize(std::min(pre.size(), P.opt.ring_bytes / eb1));
                     if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                     prefetched += pre.size();
+                    if (ptrace) pf_next = pre;
                 }
             }
             if (!P.opt.predict && b0 + (size_t)nb >= order.size() && l + 1 < NL && P.opt.ring_bytes > 0 &&
@@ -1145,6 +1194,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                 prefetched += pre.size();
             }
+            if (ptrace && b0 == 0) tm[l].b = PClock::now();
             done.assign(nb, 0);
             pend.clear();
             wave.clear();
@@ -1198,8 +1248,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             flush();
             for (int k = 0; k < nb; ++k)
                 if (!done[k]) throw std::logic_error("qwen4exp: prefill expert never became usable");
+            if (ptrace) tm[l].w = PClock::now();
             st.end_layer(s);
         }
+        if (ptrace) tm[l].e = PClock::now();
         // ---- ordered reduce + gated shared expert, residual ----
         launch_prefill_moe_combine(P.ew, P.ye, P.pos_d, P.sh, P.gl, T, nu, H, P.ffn, s, P.opt.q8);
         D("ffn_out", l, 0, P.ffn, H);
@@ -1208,6 +1260,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         else
             launch_hc_combine(P.X, P.ffn, P.inj2, H, hc, T, s);
         D("hc_combine", l, 1, P.X, HD);
+        if (ptrace) ev(tm[l].ge);
     }
     // ---- head: the last row (every row for logits_all), with the decode kernels ----
     const int V = cfg.vocab_size;
@@ -1253,6 +1306,28 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     ck(cudaGetLastError(), "prefill launch");
     ck(cudaStreamSynchronize(s), "prefill sync");
     const double dt = secs(t0);
+    if (ptrace) {
+        // host ms since the chunk start: layer start, router ids read, reads issued, last expert launched, layer end;
+        // GPU ms (stream marks): layer start, dense + shared expert done, layer done
+        auto hm = [&](PClock::time_point t) { return std::chrono::duration<double, std::milli>(t - t_start).count(); };
+        auto gm = [&](cudaEvent_t e) {
+            float ms = 0;
+            ck(cudaEventElapsedTime(&ms, g_start, e), "cudaEventElapsedTime (trace)");
+            return (double)ms;
+        };
+        fprintf(stderr, "qwen4exp: prefill trace start %lld ns (steady), predicted stream reads routed %zu of %zu\n",
+                (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(t_start.time_since_epoch()).count(),
+                pf_used, pf_total);
+        for (int l = 0; l < NL; ++l) {
+            const TraceMarks& m = tm[(size_t)l];
+            fprintf(stderr,
+                    "qwen4exp: prefill trace l %d host %.2f %.2f %.2f %.2f %.2f gpu %.2f %.2f %.2f\n", l, hm(m.l0),
+                    hm(m.r), hm(m.b), hm(m.w), hm(m.e), gm(m.g0), gm(m.gd), gm(m.ge));
+            for (cudaEvent_t e : {m.g0, m.gd, m.ge}) (void)cudaEventDestroy(e);
+            fprintf(stderr, "qwen4exp: prefill trace union %d%s\n", l, tunion[(size_t)l].c_str());
+        }
+        (void)cudaEventDestroy(g_start);
+    }
     I.n_past += T;
     I.st.tokens += (uint64_t)T;
     I.st.step_seconds += dt;
@@ -1264,14 +1339,16 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 "qwen4exp: prefill chunk %d tokens at %d: %.3f s (%.1f tok/s), union %.1f experts/layer in %zu batches, "
                 "router sync %.3f s, SSD wait %.3f s, next-layer prefetch %zu experts, CPU share %zu experts %.3f s | "
                 "experts VRAM %llu RAM %llu SSD %llu, read %.2f GB, prefetch issued %llu dropped %llu, demand waits on "
-                "prefetch %llu, predicted %zu (%zu routed), grouped launches %zu\n",
+                "prefetch %llu, predicted %zu (%zu routed), grouped launches %zu, unrouted stream dropped %llu (%.2f GB never "
+                "read)\n",
                 T, p0, dt, T / dt, (double)union_sum / NL, batches, router_sync, ssd_wait, prefetched, cpu_n, cpu_s,
                 (unsigned long long)(st1.vram_hits - st0.vram_hits), (unsigned long long)(st1.ram_hits - st0.ram_hits),
                 (unsigned long long)(st1.nvme_misses - st0.nvme_misses), (st1.read_bytes - st0.read_bytes) / 1e9,
                 (unsigned long long)(st1.prefetch_issued - st0.prefetch_issued),
                 (unsigned long long)(st1.prefetch_dropped - st0.prefetch_dropped),
                 (unsigned long long)(st1.demand_waits_on_prefetch - st0.demand_waits_on_prefetch), pred_n, pred_used,
-                launches);
+                launches, (unsigned long long)(st1.prefetch_cancelled - st0.prefetch_cancelled),
+                (st1.cancelled_bytes - st0.cancelled_bytes) / 1e9);
     }
 }
 

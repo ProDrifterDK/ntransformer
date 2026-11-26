@@ -91,8 +91,11 @@ public:
         }
     }
     // free_ok(slot), can_evict(slot) -> bool. Returns npos when nothing is free or evictable.
+    // rank (may be null) with window > 1: the victim is the worst-ranked (largest rank(key)) of the `window`
+    // oldest evictable probation entries, the oldest on ties; otherwise the oldest evictable entry.
     template <class G, class F>
-    size_t insert(uint64_t key, uint64_t batch, G&& free_ok, F&& can_evict, uint64_t* evicted) {
+    size_t insert(uint64_t key, uint64_t batch, G&& free_ok, F&& can_evict, uint64_t* evicted,
+                  const uint32_t* rank = nullptr, size_t window = 0) {
         *evicted = UINT64_MAX;
         size_t slot = npos;
         for (size_t i = free_.size(); i-- > 0;) {
@@ -103,17 +106,21 @@ public:
         }
         if (slot == npos) {
             for (std::list<uint64_t>* q : {&probation_, &protected_}) {
-                for (auto it = q->end(); it != q->begin();) {
+                const size_t w = rank && q == &probation_ && window > 1 ? window : 1;
+                auto pick = q->end();
+                size_t seen = 0;
+                for (auto it = q->end(); it != q->begin() && seen < w;) {
                     --it;
-                    Entry& e = map_.at(*it);
-                    if (!can_evict(e.slot)) continue;
-                    slot = e.slot;
-                    *evicted = *it;
-                    map_.erase(*it);
-                    q->erase(it);
-                    break;
+                    if (!can_evict(map_.at(*it).slot)) continue;
+                    ++seen;
+                    if (pick == q->end() || rank[*it] > rank[*pick]) pick = it;
                 }
-                if (slot != npos) break;
+                if (pick == q->end()) continue;
+                slot = map_.at(*pick).slot;
+                *evicted = *pick;
+                map_.erase(*pick);
+                q->erase(pick);
+                break;
             }
             if (slot == npos) return npos;
         }
@@ -156,6 +163,7 @@ struct RamSlot {
     uint64_t owner = UINT64_MAX;   // profile slots: the profile expert that owns the slot
     bool claimed = false;          // held by the current demand batch (I2)
     bool transient = false;        // read for a stream batch: leaves the arena once one used it
+    bool cancelled = false;        // cancel_prefetch: unindexed, freed when its last read in flight lands
     int reads_left = 0;
     // Per part (T2.3): requests still reading, and whether the part's H2D is already enqueued.
     // A demand miss copies each part as soon as its own reads land, so the copy of gate/up
@@ -234,6 +242,14 @@ struct ExpertStore::Impl {
     // each round) and the counts summed over the session (heat, for the learned profile).
     std::vector<float> usage;
     std::vector<double> heat;
+    // Profile rank by key (load_profile; unranked pairs UINT32_MAX), for cfg.ram_rank_window.
+    std::vector<uint32_t> prank;
+    const uint32_t* rank_or_null() const { return prank.empty() ? nullptr : prank.data(); }
+    // Merged prefetch requests not yet completed, by tag: the (class, slot, part) each one fills (cancel_prefetch).
+    struct PfPart { int ci; size_t s; int p; };
+    static constexpr uint64_t kPfTag = uint64_t(1) << 63;
+    uint64_t pf_seq = 0;
+    std::unordered_map<uint64_t, std::vector<PfPart>> pf_reqs;
 
     Impl(const ExpertStoreConfig& c, io::Reader& r) : cfg(c), reader(r) {}
 
@@ -385,6 +401,7 @@ struct ExpertStore::Impl {
         r.state = RamState::Free;
         r.claimed = false;
         r.transient = false;
+        r.cancelled = false;
         r.err = nullptr;
     }
 
@@ -393,6 +410,7 @@ struct ExpertStore::Impl {
         r.state = RamState::Reading;
         r.claimed = demand;
         r.transient = false;
+        r.cancelled = false;
         r.err = nullptr;
         r.fence_set = false;
     }
@@ -434,7 +452,7 @@ struct ExpertStore::Impl {
             uint64_t evicted;
             rs = c.ram_idx.insert(
                 key, batch_id, [&](size_t s) { return ram_free_ok(c, s); }, [&](size_t s) { return ram_evictable(c, s); },
-                &evicted);
+                &evicted, rank_or_null(), cfg.ram_rank_window);
             if (rs != npos && evicted != UINT64_MAX) {
                 ++st.ram_evictions;
                 c.ram[rs].key = UINT64_MAX;
@@ -476,9 +494,13 @@ struct ExpertStore::Impl {
         for (;;) {
             uint64_t evicted;
             // A free slot may be fenced (a stream batch's staging slot): the same rule as for a victim.
+            // vram_rank_window (Ordered only: vram_evictable is then a function of the batch, so the victim stays a
+            // function of the demand sequence and the static profile, I7)
+            const bool ranked = cfg.vram_rank_window > 1 && cfg.vram_victims == VictimPolicy::Ordered;
             const size_t s = c.vram_idx.insert(
                 key, batch_id, [&](size_t v) { return vram_evictable(c, v); },
-                [&](size_t v) { return vram_evictable(c, v); }, &evicted);
+                [&](size_t v) { return vram_evictable(c, v); }, &evicted, ranked ? rank_or_null() : nullptr,
+                cfg.vram_rank_window);
             if (s != npos) {
                 VramSlot& v = c.vram[s];
                 if (!event_done(v.fence, v.fence_set) || !event_done(v.copy_done, v.copy_set)) {
@@ -555,7 +577,7 @@ struct ExpertStore::Impl {
             uint64_t evicted;
             const size_t s = c.ram_idx.insert(
                 key, batch_id, [&](size_t i) { return ram_free_ok(c, i); }, [&](size_t i) { return ram_evictable(c, i); },
-                &evicted);
+                &evicted, rank_or_null(), cfg.ram_rank_window);
             if (s != npos) {
                 RamSlot& r = c.ram[s];
                 // I2: never steal a READING slot, a slot with an H2D/D2H in flight, or a slot
@@ -592,6 +614,17 @@ struct ExpertStore::Impl {
         }
     }
 
+    // A cancelled slot (already out of ram_idx, its index on the free list) becomes free once no read
+    // writes it any more (I2: ram_free_ok needs state Free).
+    static void release_cancelled(RamSlot& r) {
+        r.key = UINT64_MAX;
+        r.state = RamState::Free;
+        r.claimed = false;
+        r.transient = false;
+        r.cancelled = false;
+        r.err = nullptr;
+    }
+
     void part_done(int ci, size_t s, int part, std::exception_ptr err) {
         std::lock_guard<std::mutex> lk(mu);
         SlotClass& c = cls[(size_t)ci];
@@ -599,7 +632,9 @@ struct ExpertStore::Impl {
         if (err && !r.err) r.err = err;
         --r.part_left[part];
         if (--r.reads_left == 0) {
-            if (r.err) {
+            if (r.cancelled) {   // cancel_prefetch took its queued parts: the slot was unindexed then
+                release_cancelled(r);
+            } else if (r.err) {
                 ++st.read_errors;
                 if (r.claimed) r.state = RamState::Failed;   // the demand batch reports and frees it
                 else free_ram(c, s);
@@ -719,9 +754,22 @@ struct ExpertStore::Impl {
             if (run.size() == 1) q.dst = dst(run[0]);
             else
                 for (const Span& x : run) q.pieces.push_back(io::ReadPiece{(size_t)(x.off - q.offset), x.len, dst(x)});
-            q.on_done = [this, run](const ReadRequest&, std::exception_ptr err) {
-                for (const Span& x : run) part_done(x.ci, x.s, x.p, err);
-            };
+            if (prio == ReadPriority::Prefetch) {   // cancellable while queued (cancel_prefetch): its parts by tag
+                q.tag = kPfTag | ++pf_seq;   // other requests' tags are slot indices: never this bit
+                auto& parts = pf_reqs[q.tag];
+                for (const Span& x : run) parts.push_back(PfPart{x.ci, x.s, x.p});
+                q.on_done = [this, run, tag = q.tag](const ReadRequest&, std::exception_ptr err) {
+                    {
+                        std::lock_guard<std::mutex> lk(mu);
+                        pf_reqs.erase(tag);
+                    }
+                    for (const Span& x : run) part_done(x.ci, x.s, x.p, err);
+                };
+            } else {
+                q.on_done = [this, run](const ReadRequest&, std::exception_ptr err) {
+                    for (const Span& x : run) part_done(x.ci, x.s, x.p, err);
+                };
+            }
             inflight_reads += (int)run.size();
             ++st.read_requests;
             st.read_bytes += q.len;
@@ -729,6 +777,7 @@ struct ExpertStore::Impl {
                 reader.submit(q, nullptr);
             } catch (...) {   // rejected synchronously: every part of the run fails through the usual path
                 const auto err = std::current_exception();
+                if (prio == ReadPriority::Prefetch) pf_reqs.erase(q.tag);
                 for (const Span& x : run) {
                     SlotClass& c = cls[(size_t)x.ci];
                     RamSlot& r = c.ram[x.s];
@@ -1088,6 +1137,70 @@ struct ExpertStore::Impl {
         }
     }
 
+    size_t cancel_prefetch(int layer, const int32_t* keep, int n) {
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<uint8_t> kept((size_t)cfg.n_experts, 0);
+        for (int k = 0; k < n; ++k) kept[(size_t)(key_of(layer, keep[k]) % (uint64_t)cfg.n_experts)] = 1;
+        const int ci = layer_cls[(size_t)layer];
+        SlotClass& c = cls[(size_t)ci];
+        // the layer's transient prefetches it does not route (admission part only, unclaimed)
+        std::vector<uint8_t> drop(c.ram.size(), 0);
+        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
+            const RamSlot& r = c.ram[s];
+            if (r.state == RamState::Free || r.state == RamState::Failed || r.claimed || !r.transient || r.cancelled ||
+                r.key == UINT64_MAX || layer_of(r.key) != layer || kept[(size_t)(r.key % (uint64_t)cfg.n_experts)])
+                continue;
+            drop[s] = 1;
+        }
+        size_t n_drop = 0;
+        // landed ones leave the arena now (no consumer will come for them)
+        for (size_t s = c.ram_profile; s < c.ram.size(); ++s)
+            if (drop[s] && c.ram[s].state == RamState::Ready && event_done(c.ram[s].fence, c.ram[s].fence_set)) {
+                free_ram(c, s);
+                drop[s] = 0;
+                ++n_drop;
+                ++st.prefetch_cancelled;
+            }
+        // queued requests whose every part fills a dropped slot are taken out of the reader's queue
+        const std::vector<io::ReadRequest> gone =
+            reader.cancel_queued(ReadPriority::Prefetch, [&](const io::ReadRequest& q) {
+                if (!(q.tag & kPfTag)) return false;
+                auto it = pf_reqs.find(q.tag);
+                if (it == pf_reqs.end()) return false;
+                for (const PfPart& x : it->second)
+                    if (x.ci != ci || !drop[x.s]) return false;
+                return true;
+            });
+        std::vector<uint8_t> touched(c.ram.size(), 0);
+        for (const io::ReadRequest& q : gone) {
+            auto it = pf_reqs.find(q.tag);
+            for (const PfPart& x : it->second) {
+                RamSlot& r = c.ram[x.s];
+                --r.part_left[x.p];
+                --r.reads_left;
+                --inflight_reads;
+                touched[x.s] = 1;
+            }
+            --st.read_requests;
+            st.read_bytes -= q.len;
+            st.cancelled_bytes += q.len;
+            pf_reqs.erase(it);
+        }
+        // every other dropped expert is still reading (some or all of its parts in flight): it leaves the index too
+        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
+            if ((!touched[s] && !drop[s]) || c.ram[s].state != RamState::Reading) continue;
+            RamSlot& r = c.ram[s];
+            c.ram_idx.erase(r.key);   // unindexed now; its slot is reusable once state is Free (I2)
+            ++n_drop;
+            ++st.prefetch_cancelled;
+            if (r.reads_left == 0) release_cancelled(r);
+            else r.cancelled = true;   // a part still in flight: part_done frees it
+        }
+        cv.notify_all();
+        if (cfg.check_invariants && !active) check_state(nullptr, 0, true);
+        return n_drop;
+    }
+
     void load_profile(const std::vector<std::pair<int, int>>& ranked, int percent) {
         std::unique_lock<std::mutex> lk(mu);
         if (percent < 0 || percent >= 100) throw std::invalid_argument("expert store: profile percent must be 0..99");
@@ -1095,6 +1208,13 @@ struct ExpertStore::Impl {
             throw std::logic_error("expert store: load_profile must run once, before any batch or prefetch");
         profile_done = true;
         const uint64_t digest = st.vram_digest;
+        if (cfg.ram_rank_window > 1 || cfg.vram_rank_window > 1) {   // victims by rank (a pair's first occurrence)
+            prank.assign((size_t)cfg.n_layers * (size_t)cfg.n_experts, UINT32_MAX);
+            for (size_t i = 0; i < ranked.size(); ++i) {
+                uint32_t& r = prank[(size_t)key_of(ranked[i].first, ranked[i].second)];
+                if (r == UINT32_MAX) r = (uint32_t)i;
+            }
+        }
         for (auto& c : cls) {
             c.ram_profile = c.n_ram * (size_t)percent / 100;
             if (!c.ram_profile) continue;
@@ -1321,6 +1441,11 @@ struct ExpertStore::Impl {
             for (size_t s = 0; s < c.ram.size(); ++s) {
                 const RamSlot& r = c.ram[s];
                 if (quiescent) NT_STORE_INVARIANT(!r.claimed, "I2", "RAM slot claimed outside a batch");
+                if (r.cancelled) {   // unindexed while a read in flight still writes it
+                    NT_STORE_INVARIANT(r.state == RamState::Reading && !r.claimed && ram_find(c, r.key) != s, "I2",
+                                       "cancelled RAM slot " + std::to_string(s) + " not a pending unindexed read");
+                    continue;
+                }
                 if (r.state == RamState::Free) continue;
                 NT_STORE_INVARIANT(ram_find(c, r.key) == s, "I3", "RAM slot " + std::to_string(s) + " not indexed");
             }
@@ -1389,6 +1514,10 @@ void ExpertStore::wait_all() {
 }
 
 void ExpertStore::end_layer(cudaStream_t stream) { impl_->end_layer(stream); }
+
+size_t ExpertStore::cancel_prefetch(int layer, const int32_t* keep, int n) {
+    return impl_->cancel_prefetch(layer, keep, n);
+}
 
 void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient) {
     impl_->prefetch(layer, ids, n, transient);

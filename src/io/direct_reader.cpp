@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -80,6 +81,19 @@ struct File {
 struct Pending {
     ReadRequest req;
     ReadGroup* group = nullptr;
+    int64_t t_submit = 0;   // steady_clock ns (Q4X_READ_TRACE)
+};
+
+int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// Q4X_READ_TRACE (diagnostic): one record per completed request, written as TSV when the reader is destroyed.
+struct TraceRec {
+    int64_t t_submit, t_start, t_end;
+    uint64_t len;
+    int prio, pieces;
 };
 
 void query_dio_alignment(File& f) {
@@ -136,6 +150,10 @@ struct Reader::Impl {
     std::atomic<uint64_t> requests{0}, bytes{0}, errors{0};
     std::atomic<uint64_t> by_prio[kReadPriorityCount] = {};
     std::atomic<uint64_t> busy_ns{0};
+
+    std::string trace_path;   // Q4X_READ_TRACE
+    std::mutex trace_mu;
+    std::vector<TraceRec> trace;
 
     const File& file(int id) const {
         if (id < 0 || id >= (int)files.size()) throw std::out_of_range("direct reader: bad file id");
@@ -207,6 +225,14 @@ struct Reader::Impl {
             busy_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count(),
                               std::memory_order_relaxed);
             bytes.fetch_add(job.req.len, std::memory_order_relaxed);
+            if (!trace_path.empty()) {
+                const TraceRec rec{job.t_submit,
+                                   std::chrono::duration_cast<std::chrono::nanoseconds>(t0.time_since_epoch()).count(),
+                                   std::chrono::duration_cast<std::chrono::nanoseconds>(t1.time_since_epoch()).count(),
+                                   (uint64_t)job.req.len, (int)job.req.prio, (int)job.req.pieces.size()};
+                std::lock_guard<std::mutex> lk(trace_mu);
+                trace.push_back(rec);
+            }
         } catch (...) {
             err = std::current_exception();
         }
@@ -226,6 +252,7 @@ struct Reader::Impl {
 
 Reader::Reader(const ReaderConfig& cfg) : impl_(std::make_unique<Impl>()) {
     impl_->cfg = cfg;
+    if (const char* v = std::getenv("Q4X_READ_TRACE"); v && *v) impl_->trace_path = v;
     const int n = std::clamp(cfg.threads, 1, 64);
     impl_->workers.reserve((size_t)n);
     for (int i = 0; i < n; ++i) impl_->workers.emplace_back([this] { impl_->worker(); });
@@ -239,6 +266,15 @@ Reader::~Reader() {
     impl_->cv.notify_all();
     for (auto& t : impl_->workers) t.join();
     for (auto& f : impl_->files) if (f.fd >= 0) ::close(f.fd);
+    if (!impl_->trace_path.empty()) {
+        // diagnostic: t_submit t_start t_end (steady_clock ns), bytes, priority, merged pieces (0 = one part)
+        if (FILE* f = std::fopen(impl_->trace_path.c_str(), "w")) {
+            for (const TraceRec& r : impl_->trace)
+                std::fprintf(f, "%lld\t%lld\t%lld\t%llu\t%d\t%d\n", (long long)r.t_submit, (long long)r.t_start,
+                             (long long)r.t_end, (unsigned long long)r.len, r.prio, r.pieces);
+            std::fclose(f);
+        }
+    }
 }
 
 int Reader::open_file(const std::string& path) {
@@ -279,7 +315,7 @@ void Reader::submit(const ReadRequest& req, ReadGroup* group) {
     if (group) group->add();
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
-        impl_->queues[p].push_back(Pending{req, group});
+        impl_->queues[p].push_back(Pending{req, group, impl_->trace_path.empty() ? 0 : now_ns()});
     }
     impl_->cv.notify_one();
 }
@@ -298,6 +334,24 @@ ReaderStats Reader::stats() const {
     for (int i = 0; i < kReadPriorityCount; ++i) s.by_prio[i] = impl_->by_prio[i].load();
     s.busy_seconds = (double)impl_->busy_ns.load() * 1e-9;
     return s;
+}
+
+std::vector<ReadRequest> Reader::cancel_queued(ReadPriority prio,
+                                               const std::function<bool(const ReadRequest&)>& pred) {
+    const int p = (int)prio;
+    if (p < 0 || p >= kReadPriorityCount) throw std::invalid_argument("direct reader: bad priority");
+    std::vector<ReadRequest> out;
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto& q = impl_->queues[p];
+    for (auto it = q.begin(); it != q.end();) {
+        if (!it->group && pred(it->req)) {
+            out.push_back(std::move(it->req));
+            it = q.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return out;
 }
 
 size_t Reader::queued() const {

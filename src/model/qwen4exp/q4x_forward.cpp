@@ -430,6 +430,8 @@ void EngineOptions::from_env() {
         read_chunk_kb = -1;
     }
     read_merge_kb = env_int("Q4X_READ_MERGE_KB", read_merge_kb, 0, 1 << 20);
+    ram_rank_window = env_int("Q4X_RAM_RANK_WINDOW", ram_rank_window, 0, 1 << 24);
+    vram_rank_window = env_int("Q4X_VRAM_RANK_WINDOW", vram_rank_window, 0, 1 << 24);
     if (const char* p = std::getenv("Q4X_STEP_LOG"); p && *p) step_log = p;
     pipeline = env_int("Q4X_PIPELINE", pipeline ? 1 : 0, 0, 1) != 0;
     part_h2d = env_int("Q4X_PART_H2D", part_h2d ? 1 : 0, 0, 1) != 0;
@@ -1627,6 +1629,8 @@ struct Engine::Impl {
             sc.chunk_min = opt.read_chunk_kb == 0 ? round_up(kAdaptiveChunkMin, sc.io_align) : 0;   // Q10 adaptive
             sc.part_h2d = opt.part_h2d;
             sc.merge_max = round_up((size_t)opt.read_merge_kb * 1024, sc.io_align);   // Q4X_READ_MERGE_KB
+            sc.ram_rank_window = (size_t)opt.ram_rank_window;                         // Q4X_RAM_RANK_WINDOW
+            sc.vram_rank_window = (size_t)opt.vram_rank_window;                       // Q4X_VRAM_RANK_WINDOW
             sc.swaps.every = opt.swap_every;
             sc.swaps.max = opt.swap_max;
             const size_t engine_before = dev_bytes;
