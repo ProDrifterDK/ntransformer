@@ -398,7 +398,10 @@ void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T,
         dense(P, I.s, DenseW{w.down_inject, w.type}, P.hcs.xn, P.hcs.li, li, hd, T, li);
     } else {
         dense(P, I.s, DenseW{w.down, w.type}, P.hcs.xn, P.hcs.li, lr, hd, T, li);
-        if (inj) dense(P, I.s, DenseW{w.inject, w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
+        // Q4X_HC_Q8 keeps the separate inject rows BF16 (HcMixWeights::inject_bf16), as hc_mix_from_xn
+        if (inj)
+            dense(P, I.s, DenseW{w.inject, w.inject_bf16 ? GGMLType::BF16 : w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T,
+                  li);
     }
     if (P.opt.q8)
         launch_prefill_hc_split_ggml(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);
@@ -461,6 +464,7 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
                                w.recr ? w.zgate.type : w.wk.type, w.recr ? w.beta.type : w.wv.type,
                                w.recr ? w.alpha.type : w.wo.type, w.recr ? w.ssm_out.type : GGMLType::Q8_0};
         for (GGMLType t : dt) f16_dense = f16_dense || t != GGMLType::Q8_0;
+        f16_dense = f16_dense || w.hc_attn.inject_bf16 || w.hc_ffn.inject_bf16;   // Q4X_HC_Q8's BF16 inject rows
     }
     P->X = I.template dalloc<float>(C * HD);
     P->emb = I.template dalloc<float>(C * H);
