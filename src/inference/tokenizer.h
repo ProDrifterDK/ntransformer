@@ -22,9 +22,16 @@ public:
     // Encode text to token IDs
     std::vector<int> encode(const std::string& text, bool add_bos = true) const;
 
+    // Encode with special-token parsing (llama.cpp parse_special): control and user-defined token
+    // strings in the text become their ids, the text between them is BPE-encoded. No BOS.
+    std::vector<int> encode_special(const std::string& text) const;
+
     // Decode token IDs to text
     std::string decode(const std::vector<int>& tokens) const;
     std::string decode_token(int token_id) const;
+    // llama.cpp token_to_piece(special = false): like decode_token, but user-defined tokens (type 4,
+    // e.g. Qwen's <think> and <tool_call>) give their text; control tokens give "".
+    std::string decode_piece(int token_id) const;
 
     int bos_id() const { return bos_id_; }
     int eos_id() const { return eos_id_; }
@@ -46,6 +53,7 @@ private:
     // GPT-2 style merges (DeepSeek and friends): "left right" -> rank
     std::unordered_map<std::string, int> merge_rank_;
     std::string pre_;
+    mutable std::vector<int> specials_;   // control / user-defined ids, longest string first (encode_special)
 
     // BPE merge step
     struct BPEMerge {

@@ -15,6 +15,7 @@
 #include "q4x_forward.h"
 #include "q4x_model.h"
 #include "q4x_mtp.h"
+#include "q4x_serve.h"
 #include "inference/tokenizer.h"
 #include "model/loader.h"
 
@@ -32,7 +33,6 @@
 #include <vector>
 
 namespace nt::q4x {
-namespace {
 
 int sample_host(std::vector<float>& logits, const GenOptions& opt, const std::vector<int>& history,
                 std::mt19937_64& rng) {
@@ -79,6 +79,8 @@ int sample_host(std::vector<float>& logits, const GenOptions& opt, const std::ve
     }
     return idx[keep - 1];
 }
+
+namespace {
 
 size_t count_nonfinite(const std::vector<float>& v) {
     size_t n = 0;
@@ -585,6 +587,29 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
             return 0;
         }
         if (opt.verbose) fprintf(stderr, "%s", plan_text.c_str());
+    }
+    if (opt.serve) {
+        // Prefill chunk: the planner's largest (moe::prefill_chunk_for at a prompt of ctx tokens);
+        // the prefix cache snapshots at its multiples (q4x_serve.h).
+        if (!eo.mtp_head.empty()) {
+            fprintf(stderr, "qwen4exp: --serve does not take an MTP head (the prefix cache does not save its cells)\n");
+            return 1;
+        }
+        eo.prefill_tokens = opt.ctx;
+        ServeOptions so;
+        so.host = opt.serve_host;
+        so.port = opt.serve_port;
+        so.model_id = opt.serve_model_id;
+        so.chunk = moe::prefill_chunk_for(eo.plan, eo.prefill_tokens, eo.ctx);
+        try {
+            Engine eng(ld, cfg, inv, eo);
+            const int rc = run_serve(eng, tok, cfg, opt, so);
+            save_learned_profile(eng, eo);
+            return rc;
+        } catch (const std::exception& e) {
+            fprintf(stderr, "qwen4exp: error: %s\n", e.what());
+            return 1;
+        }
     }
     if (!opt.bench_prompts.empty()) {
         // the prefill chunk is sized to the longest prompt of the file (run_bench reports a bad file)

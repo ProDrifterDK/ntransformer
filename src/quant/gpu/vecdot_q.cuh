@@ -260,6 +260,216 @@ struct FmtIQ4_XS {
     }
 };
 
+// Q4_K / Q5_1 / Q8_0 against q8_1 (srv: the Unsloth UD-Q4_K_XL file's experts), vec_dot_{q4_K,q5_1,q8_0}_q8_1
+// at the oracle pin with the non-FAST_FP16 float path; dequant = dequantize_row_{q4_K,q5_1,q8_0}.
+struct BlockQ4_K {          // QK_K = 256; d, dmin, 12 bytes of 6-bit scales and mins, 4-bit quants
+    __half  d;
+    __half  dmin;
+    uint8_t scales[12];
+    uint8_t qs[kQK_K / 2];
+};
+static_assert(sizeof(BlockQ4_K) == 144, "q4_K block");
+
+struct BlockQ5_1 {          // QK5_1 = 32; value q * d + m
+    __half  d;
+    __half  m;
+    uint8_t qh[4];
+    uint8_t qs[16];
+};
+static_assert(sizeof(BlockQ5_1) == 24, "q5_1 block");
+
+struct BlockQ8_0 {          // QK8_0 = 32
+    __half d;
+    int8_t qs[32];
+};
+static_assert(sizeof(BlockQ8_0) == 34, "q8_0 block");
+
+struct FmtQ4_K {
+    static constexpr int qk = kQK_K, qi = 32, vdr = 2, bs = sizeof(BlockQ4_K);
+
+    __device__ static __forceinline__ float vec_dot(const void* __restrict__ vbq, const BlockQ8_1* __restrict__ bq8_1,
+                                                    int kbx, int iqs) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ4_K* b = static_cast<const BlockQ4_K*>(vbq) + kbx;
+        const int bq8_offset = 2 * ((iqs / 2) / 4);   // QR4_K * ((iqs / 2) / (QI8_1 / 2))
+        const int* q4 = reinterpret_cast<const int*>(b->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+        const int v0 = q4[0], v1 = q4[4];
+        const uint16_t* scales = reinterpret_cast<const uint16_t*>(b->scales);
+        const int j = bq8_offset / 2, jm = j & 1;
+        const uint32_t s0 = scales[jm + 0], s2 = scales[jm + 2], s4 = scales[jm + 4];
+        const uint32_t hi = (uint32_t) - (int32_t)(j >= 2);
+        uint16_t aux[2];
+        aux[0] = (uint16_t)(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+        aux[1] = (uint16_t)(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+        const uint8_t* sc = reinterpret_cast<const uint8_t*>(aux);
+        const uint8_t* m = sc + 2;
+        float sumf_d = 0.0f, sumf_m = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {   // QR4_K
+            const BlockQ8_1* y = bq8_1 + bq8_offset + i;
+            const int* q8 = reinterpret_cast<const int*>(y->qs) + ((iqs / 2) % 4);
+            const int v0i = (v0 >> (4 * i)) & 0x0F0F0F0F, v1i = (v1 >> (4 * i)) & 0x0F0F0F0F;
+            const int dot1 = __dp4a(v1i, q8[4], __dp4a(v0i, q8[0], 0));
+            const int dot2 = __dp4a(0x01010101, q8[4], __dp4a(0x01010101, q8[0], 0));
+            const float d8 = __half2float(y->d);
+            sumf_d = add_rn(sumf_d, mul_rn(d8, (float)(dot1 * sc[i])));
+            sumf_m = add_rn(sumf_m, mul_rn(d8, (float)(dot2 * m[i])));
+        }
+        return add_rn(mul_rn(__half2float(b->d), sumf_d), -mul_rn(__half2float(b->dmin), sumf_m));
+    }
+
+    __device__ static __forceinline__ float dequant(const void* blocks, int64_t i) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ4_K* b = static_cast<const BlockQ4_K*>(blocks) + i / qk;
+        const int e = (int)(i % qk), g = e / 64, r = e % 64, l = r % 32, is = 2 * g + r / 32;
+        const uint8_t* q = b->scales;
+        int sc, mn;   // get_scale_min_k4
+        if (is < 4) {
+            sc = q[is] & 63;
+            mn = q[is + 4] & 63;
+        } else {
+            sc = (q[is + 4] & 0xF) | ((q[is - 4] >> 6) << 4);
+            mn = (q[is + 4] >> 4) | ((q[is] >> 6) << 4);
+        }
+        const float d1 = mul_rn(__half2float(b->d), (float)sc), m1 = mul_rn(__half2float(b->dmin), (float)mn);
+        const uint8_t qb = b->qs[32 * g + l];
+        const int v = r < 32 ? qb & 0xF : qb >> 4;
+        return add_rn(mul_rn(d1, (float)v), -m1);   // d1 * (q & 0xF) - m1
+    }
+};
+
+struct BlockQ5_K {          // QK_K = 256; Q4_K plus one high bit per weight
+    __half  d;
+    __half  dmin;
+    uint8_t scales[12];
+    uint8_t qh[kQK_K / 8];
+    uint8_t qs[kQK_K / 2];
+};
+static_assert(sizeof(BlockQ5_K) == 176, "q5_K block");
+
+// get_scale_min_k4 of the shared Q4_K / Q5_K scale packing.
+__device__ __forceinline__ void scale_min_k4(int j, const uint8_t* q, int* sc, int* mn) {
+    if (j < 4) {
+        *sc = q[j] & 63;
+        *mn = q[j + 4] & 63;
+    } else {
+        *sc = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+        *mn = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+struct FmtQ5_K {
+    static constexpr int qk = kQK_K, qi = 32, vdr = 2, bs = sizeof(BlockQ5_K);
+
+    __device__ static __forceinline__ float vec_dot(const void* __restrict__ vbq, const BlockQ8_1* __restrict__ bq8_1,
+                                                    int kbx, int iqs) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ5_K* b = static_cast<const BlockQ5_K*>(vbq) + kbx;
+        const int bq8_offset = 2 * ((iqs / 2) / 4);   // QR5_K * ((iqs / 2) / (QI8_1 / 2))
+        const int* ql = reinterpret_cast<const int*>(b->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+        const int* qh = reinterpret_cast<const int*>(b->qh + 4 * ((iqs / 2) % 4));
+        const int vl0 = ql[0], vl1 = ql[4], vh0 = qh[0] >> bq8_offset, vh1 = qh[4] >> bq8_offset;
+        const uint16_t* scales = reinterpret_cast<const uint16_t*>(b->scales);
+        const int j = bq8_offset / 2, jm = j & 1;
+        const uint32_t s0 = scales[jm + 0], s2 = scales[jm + 2], s4 = scales[jm + 4];
+        const uint32_t hi = (uint32_t) - (int32_t)(j >= 2);
+        uint16_t aux[2];
+        aux[0] = (uint16_t)(((s0 & 0x3f3f) & ~hi) | ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+        aux[1] = (uint16_t)(((s2 & 0x3f3f) & ~hi) | ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+        const uint8_t* sc = reinterpret_cast<const uint8_t*>(aux);
+        const uint8_t* m = sc + 2;
+        float sumf_d = 0.0f, sumf_m = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {   // QR5_K
+            const BlockQ8_1* y = bq8_1 + bq8_offset + i;
+            const int* q8 = reinterpret_cast<const int*>(y->qs) + ((iqs / 2) % 4);
+            const int v0i = ((vl0 >> (4 * i)) & 0x0F0F0F0F) | (((vh0 >> i) << 4) & 0x10101010);
+            const int v1i = ((vl1 >> (4 * i)) & 0x0F0F0F0F) | (((vh1 >> i) << 4) & 0x10101010);
+            const int dot1 = __dp4a(v0i, q8[0], __dp4a(v1i, q8[4], 0));
+            const int dot2 = __dp4a(0x01010101, q8[0], __dp4a(0x01010101, q8[4], 0));
+            const float d8 = __half2float(y->d);
+            sumf_d = add_rn(sumf_d, mul_rn(d8, (float)(dot1 * sc[i])));
+            sumf_m = add_rn(sumf_m, mul_rn(d8, (float)(dot2 * m[i])));
+        }
+        return add_rn(mul_rn(__half2float(b->d), sumf_d), -mul_rn(__half2float(b->dmin), sumf_m));
+    }
+
+    __device__ static __forceinline__ float dequant(const void* blocks, int64_t i) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ5_K* b = static_cast<const BlockQ5_K*>(blocks) + i / qk;
+        const int e = (int)(i % qk), g = e / 64, r = e % 64, l = r % 32, is = 2 * g + r / 32;
+        int sc, mn;
+        scale_min_k4(is, b->scales, &sc, &mn);
+        const float d1 = mul_rn(__half2float(b->d), (float)sc), m1 = mul_rn(__half2float(b->dmin), (float)mn);
+        const uint8_t qb = b->qs[32 * g + l];
+        const int u = (r < 32 ? 1 : 2) << (2 * g);
+        const int v = (r < 32 ? qb & 0xF : qb >> 4) + ((b->qh[l] & u) ? 16 : 0);
+        return add_rn(mul_rn(d1, (float)v), -m1);   // d1 * ((ql & 0xF) + (qh & u1 ? 16 : 0)) - m1
+    }
+};
+
+struct FmtQ5_1 {
+    static constexpr int qk = 32, qi = 4, vdr = 2, bs = sizeof(BlockQ5_1);
+
+    __device__ static __forceinline__ float vec_dot(const void* __restrict__ vbq, const BlockQ8_1* __restrict__ bq8_1,
+                                                    int kbx, int iqs) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ5_1* b = static_cast<const BlockQ5_1*>(vbq) + kbx;
+        int sumi = 0;
+#pragma unroll
+        for (int i = 0; i < vdr; ++i) {
+            const int vl = get_int_b4(b->qs, iqs + i);
+            const int vh = get_int_b4(b->qh, 0) >> (4 * (iqs + i));
+            int vi0 = (vl >> 0) & 0x0F0F0F0F;
+            vi0 |= (vh << 4) & 0x00000010;
+            vi0 |= (vh << 11) & 0x00001000;
+            vi0 |= (vh << 18) & 0x00100000;
+            vi0 |= (vh << 25) & 0x10000000;
+            sumi = __dp4a(vi0, get_int_b4(bq8_1->qs, iqs + i), sumi);
+            int vi1 = (vl >> 4) & 0x0F0F0F0F;
+            vi1 |= (vh >> 12) & 0x00000010;
+            vi1 |= (vh >> 5) & 0x00001000;
+            vi1 |= (vh << 2) & 0x00100000;
+            vi1 |= (vh << 9) & 0x10000000;
+            sumi = __dp4a(vi1, get_int_b4(bq8_1->qs, iqs + i + qi), sumi);
+        }
+        const float d5d8 = mul_rn(__half2float(b->d), __half2float(bq8_1->d));
+        const float m5s8 = mul_rn(__half2float(b->m), __half2float(bq8_1->s));
+        return add_rn(mul_rn((float)sumi, d5d8), mul_rn(m5s8, 0.5f));   // m5s8 / (QI5_1 / vdr), exact
+    }
+
+    __device__ static __forceinline__ float dequant(const void* blocks, int64_t i) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ5_1* b = static_cast<const BlockQ5_1*>(blocks) + i / qk;
+        const int e = (int)(i % qk), j = e % 16;
+        const uint32_t qh = (uint32_t)b->qh[0] | ((uint32_t)b->qh[1] << 8) | ((uint32_t)b->qh[2] << 16) |
+                            ((uint32_t)b->qh[3] << 24);
+        const int x = e < 16 ? (b->qs[j] & 0x0F) | (int)(((qh >> (j + 0)) << 4) & 0x10)
+                             : (b->qs[j] >> 4) | (int)((qh >> (j + 12)) & 0x10);
+        return add_rn(mul_rn((float)x, __half2float(b->d)), __half2float(b->m));   // x * d + m
+    }
+};
+
+struct FmtQ8_0 {
+    static constexpr int qk = 32, qi = 8, vdr = 2, bs = sizeof(BlockQ8_0);
+
+    __device__ static __forceinline__ float vec_dot(const void* __restrict__ vbq, const BlockQ8_1* __restrict__ bq8_1,
+                                                    int kbx, int iqs) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ8_0* b = static_cast<const BlockQ8_0*>(vbq) + kbx;
+        int sumi = 0;
+#pragma unroll
+        for (int i = 0; i < vdr; ++i) sumi = __dp4a(get_int_b2(b->qs, iqs + i), get_int_b4(bq8_1->qs, iqs + i), sumi);
+        return mul_rn(mul_rn(__half2float(b->d), __half2float(bq8_1->d)), (float)sumi);
+    }
+
+    __device__ static __forceinline__ float dequant(const void* blocks, int64_t i) {
+        NT_QUANT_NO_CONTRACT
+        const BlockQ8_0* b = static_cast<const BlockQ8_0*>(blocks) + i / qk;
+        return mul_rn((float)b->qs[i % qk], __half2float(b->d));
+    }
+};
+
 struct FmtQ6_K {
     static constexpr int qk = kQK_K, qi = 32, vdr = 2, bs = sizeof(BlockQ6_K);
 

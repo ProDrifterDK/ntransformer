@@ -30,7 +30,8 @@ void require(bool ok, const char* what) {
     if (!ok) throw std::invalid_argument(std::string("expert kernels: ") + what);
 }
 
-enum Inst : int { kIQ2_S = 0, kIQ2_XXS = 1, kIQ1_M = 2, kQ2_0Fused = 3, kQ8F32 = 4, kQ8Avx2 = 5, kQ8Generic = 6 };
+enum Inst : int { kIQ2_S = 0, kIQ2_XXS = 1, kIQ1_M = 2, kQ2_0Fused = 3, kQ8F32 = 4, kQ8Avx2 = 5, kQ8Generic = 6,
+                  kQ4K_Q5_1 = 7, kQ4K_Q8_0 = 8, kQ5K_Q8_0 = 9 };   // srv: the Unsloth UD-Q4_K_XL file's pairs (q8_1)
 
 // Column j of a group: its token and slot when both are in range, else (0, -1): computed on column 0 and not
 // stored, so nothing outside the activations or the outputs is ever touched.
@@ -414,6 +415,9 @@ InstInfo inst_info(int id) {
         case kIQ2_XXS:   return {quant::FmtIQ2_XXS::qk, quant::FmtIQ2_XXS::bs, quant::FmtQ2_0::qk, quant::FmtQ2_0::bs};
         case kIQ1_M:     return {quant::FmtIQ1_M::qk, quant::FmtIQ1_M::bs, quant::FmtQ2_0::qk, quant::FmtQ2_0::bs};
         case kQ2_0Fused: return {quant::FmtQ2_0::qk, quant::FmtQ2_0::bs, quant::FmtQ2_0::qk, quant::FmtQ2_0::bs};
+        case kQ4K_Q5_1:  return {quant::FmtQ4_K::qk, quant::FmtQ4_K::bs, quant::FmtQ5_1::qk, quant::FmtQ5_1::bs};
+        case kQ4K_Q8_0:  return {quant::FmtQ4_K::qk, quant::FmtQ4_K::bs, quant::FmtQ8_0::qk, quant::FmtQ8_0::bs};
+        case kQ5K_Q8_0:  return {quant::FmtQ5_K::qk, quant::FmtQ5_K::bs, quant::FmtQ8_0::qk, quant::FmtQ8_0::bs};
         default:         return {32, 34, 32, 34};   // Q8_0
     }
 }
@@ -456,6 +460,11 @@ ExpertKernels expert_kernels(GGMLType gate_up, GGMLType down, bool fused, Expert
         } else if (gate_up == quant::kGGMLTypeQ2_0) {
             k.id = kQ2_0Fused;
         }
+    } else if (act == ExpertAct::Q8_1 && gate_up == GGMLType::Q4_K && !fused) {
+        if (down == GGMLType::Q5_1) k.id = kQ4K_Q5_1;
+        if (down == GGMLType::Q8_0) k.id = kQ4K_Q8_0;
+    } else if (act == ExpertAct::Q8_1 && gate_up == GGMLType::Q5_K && down == GGMLType::Q8_0 && !fused) {
+        k.id = kQ5K_Q8_0;
     } else if (gate_up == GGMLType::Q8_0 && down == GGMLType::Q8_0 && !fused) {
         switch (act) {
             case ExpertAct::F32:       k.id = kQ8F32; break;
@@ -489,6 +498,9 @@ void expert_gate_up(const ExpertKernels& k, const ExpertGroup* groups, int n_gro
         case kIQ2_XXS:   gate_up_q8_1<quant::FmtIQ2_XXS, 3, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kIQ1_M:     gate_up_q8_1<quant::FmtIQ1_M, 3, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kQ2_0Fused: gate_up_q8_1<quant::FmtQ2_0, 3, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, true, stream); break;
+        case kQ4K_Q5_1:
+        case kQ4K_Q8_0:  gate_up_q8_1<quant::FmtQ4_K, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
+        case kQ5K_Q8_0:  gate_up_q8_1<quant::FmtQ5_K, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kQ8F32:     gate_up_q8_0<kModeF32>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
         case kQ8Avx2:    gate_up_q8_0<kModeAvx2>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
         default:         gate_up_q8_0<kModeGeneric>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
@@ -505,6 +517,9 @@ void expert_down(const ExpertKernels& k, const ExpertGroup* groups, int n_groups
         case kIQ2_XXS:
         case kIQ1_M:
         case kQ2_0Fused: down_q8_1<quant::FmtQ2_0, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
+        case kQ4K_Q5_1:  down_q8_1<quant::FmtQ5_1, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
+        case kQ4K_Q8_0:
+        case kQ5K_Q8_0:  down_q8_1<quant::FmtQ8_0, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
         case kQ8F32:     down_q8_0<kModeF32>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         case kQ8Avx2:    down_q8_0<kModeAvx2>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         default:         down_q8_0<kModeGeneric>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
@@ -524,7 +539,12 @@ void expert_down_f32h(const ExpertKernels& k, const ExpertGroup* groups, int n_g
     check_launch(k, n_groups, max_nc, a, dims, n_slots, n_slots, false);
     require(n_groups <= 65535, "n_groups must be <= 65535");
     if (n_groups == 0) return;
-    down_q8_1_qh<quant::FmtQ2_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream);
+    switch (k.id) {
+        case kQ4K_Q5_1: down_q8_1_qh<quant::FmtQ5_1, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
+        case kQ4K_Q8_0:
+        case kQ5K_Q8_0: down_q8_1_qh<quant::FmtQ8_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
+        default:        down_q8_1_qh<quant::FmtQ2_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
+    }
 }
 
 } // namespace nt::moe
