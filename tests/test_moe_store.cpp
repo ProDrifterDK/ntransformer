@@ -621,6 +621,9 @@ void test_merge(Env& env, std::string& js) {
         } catch (const std::runtime_error& e) {
             threw = std::strstr(e.what(), "injected") != nullptr;
         }
+        // The batch aborts at the first failed request; the other merged requests may still be completing (each
+        // one's per-slot completions raise read_errors), so the count is final only once every read has landed.
+        s.drain_reads();
         bool dropped = true;
         for (int e : ids) dropped = dropped && !s.in_vram(0, e) && !s.in_ram(0, e);
         check(threw && dropped && s.stats().read_errors == 4, "merged failure: surfaced, 4 experts dropped (" +
@@ -726,6 +729,10 @@ void test_cancel(Env& env, std::string& js) {
     s.prefetch(0, np1, 1);        // non-transient
     s.prefetch(0, np2, 2);
     s.prefetch(3, other, 1, true);   // another layer of the class
+    // The reader thread must hold the first request before the cancel, or that request is still queued and is
+    // cancelled too (seen on a loaded box: 9 never read, 15 run)
+    for (int i = 0; i < 5000 && reads.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(reads.load() == 1, "setup: the reader holds the first request");
     const StoreStats a = s.stats();
     const int32_t keep[1] = {12};
     const size_t dropped = s.cancel_prefetch(0, keep, 1);
