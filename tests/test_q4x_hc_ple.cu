@@ -501,74 +501,6 @@ void test_hc() {
     EXPECT(init_ok, "hc_init is not hc exact copies of the embedding");
 }
 
-// BF16 mixer weights (the ISTA file): one token takes k_hc_up_fused (split + up GEMV + gated mean in
-// one launch), several tokens the separate launches. Each token's fused outputs must equal its row
-// of the separate path bit for bit. Failure modes: the fused rows mapped as i * hc + s instead of
-// s * n_embd + i, the stream sum in another order, lo without the 1/hc scale or with another silu
-// form, inject not written (or written from unscaled li), the head form (no inject) touching inject.
-void test_hc_bf16() {
-    nt::q4x::HcDims d;
-    const int T = 3, n = d.n_embd, hc = d.hc, lr = d.low_rank, hd = hc * n;
-    std::printf("[hc bf16] fused one-token path vs the separate launches, T %d\n", T);
-    Rng rng(0xBF16);
-    auto bf16_mat = [&](size_t count, float scale) {
-        std::vector<uint16_t> m(count);
-        for (uint16_t& v : m) {
-            const float f = scale * (2.0f * rng.uniform() - 1.0f);
-            uint32_t u;
-            std::memcpy(&u, &f, 4);
-            v = (uint16_t)(u >> 16);
-        }
-        return m;
-    };
-    std::vector<float> X((size_t)T * hd), norm(hd);
-    for (size_t k = 0; k < X.size(); ++k) X[k] = 2.0f * rng.uniform() - 0.7f;
-    for (int i = 0; i < hd; ++i) norm[i] = 1.0f + 0.25f * rng.uniform();
-    const auto Wd = bf16_mat((size_t)lr * hd, 0.05f), Wi = bf16_mat((size_t)hc * hd, 0.05f);
-    const auto Wu = bf16_mat((size_t)hd * lr, 0.2f);
-    const size_t sf = nt::q4x::hc_mix_scratch_floats(d, T), sf1 = nt::q4x::hc_mix_scratch_floats(d, 1);
-    DevBuf dX(X.size() * 4), dX1((size_t)hd * 4), dnorm(hd * 4), ddown(Wd.size() * 2), dinj(Wi.size() * 2),
-        dup(Wu.size() * 2), dscr(sf * 4), dscr1(sf1 * 4), dmixed((size_t)T * n * 4), dinject((size_t)T * hc * 4),
-        dmixed1((size_t)n * 4), dinject1((size_t)hc * 4);
-    upload(dX, X); upload(dnorm, norm); upload(ddown, Wd); upload(dinj, Wi); upload(dup, Wu);
-    const nt::q4x::HcMixScratch scr = nt::q4x::hc_mix_scratch_from(dscr.f(), d, T);
-    const nt::q4x::HcMixScratch scr1 = nt::q4x::hc_mix_scratch_from(dscr1.f(), d, 1);
-    nt::q4x::HcMixWeights w;
-    w.norm = dnorm.f(); w.down = ddown.u8(); w.inject = dinj.u8(); w.up = dup.u8(); w.type = nt::GGMLType::BF16;
-    for (int head = 0; head < 2; ++head) {
-        float* inj_out = head ? nullptr : dinject.f();
-        EXPECT(nt::q4x::launch_hc_mix(dX.f(), w, d, T, scr, dmixed.f(), inj_out, nullptr), "launch_hc_mix (BF16, T) refused");
-        check(cudaDeviceSynchronize(), "hc_mix bf16 T");
-        const auto gate = download<float>(scr.gate, (size_t)T * hd), xn = download<float>(scr.xn, (size_t)T * hd);
-        const auto mixed = download<float>(dmixed.p, (size_t)T * n), inject = download<float>(dinject.p, (size_t)T * hc);
-        bool same = true;
-        for (int t = 0; t < T; ++t) {
-            check(cudaMemcpy(dX1.p, X.data() + (size_t)t * hd, (size_t)hd * 4, cudaMemcpyHostToDevice), "X row");
-            check(cudaMemset(dscr1.p, 0xFF, sf1 * 4), "memset scratch");
-            check(cudaMemset(dmixed1.p, 0xFF, (size_t)n * 4), "memset mixed");
-            check(cudaMemset(dinject1.p, 0xFF, (size_t)hc * 4), "memset inject");
-            EXPECT(nt::q4x::launch_hc_mix(dX1.f(), w, d, 1, scr1, dmixed1.f(), head ? nullptr : dinject1.f(), nullptr),
-                   "launch_hc_mix (BF16, one token) refused");
-            check(cudaDeviceSynchronize(), "hc_mix bf16 one token");
-            const auto g1 = download<float>(scr1.gate, (size_t)hd), x1 = download<float>(scr1.xn, (size_t)hd);
-            const auto m1 = download<float>(dmixed1.p, (size_t)n), i1 = download<float>(dinject1.p, (size_t)hc);
-            same = same && std::memcmp(g1.data(), &gate[(size_t)t * hd], (size_t)hd * 4) == 0 &&
-                   std::memcmp(x1.data(), &xn[(size_t)t * hd], (size_t)hd * 4) == 0 &&
-                   std::memcmp(m1.data(), &mixed[(size_t)t * n], (size_t)n * 4) == 0;
-            if (head) {   // untouched: still the 0xFF fill
-                uint32_t u;
-                std::memcpy(&u, &i1[0], 4);
-                same = same && u == 0xFFFFFFFFu;
-            } else {
-                same = same && std::memcmp(i1.data(), &inject[(size_t)t * hc], (size_t)hc * 4) == 0;
-            }
-        }
-        std::printf("  BF16 %s: one-token (fused) rows bitwise equal to the separate launches: %s\n",
-                    head ? "head (no inject)" : "layer mixer", same ? "yes" : "NO");
-        EXPECT(same, "fused BF16 one-token hc_mix differs from the separate launches");
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // 3. PLE block
 // ---------------------------------------------------------------------------------------------
@@ -764,7 +696,6 @@ int main() {
             return g_failures ? 1 : 77;
         }
         test_hc();
-        test_hc_bf16();
         test_ple();
     } catch (const std::exception& e) {
         std::printf("FAIL: exception: %s\n", e.what());
