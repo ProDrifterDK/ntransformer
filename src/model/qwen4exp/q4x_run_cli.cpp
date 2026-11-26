@@ -135,9 +135,28 @@ bool read_bench_prompts(const std::string& path, std::vector<BenchPrompt>* out, 
     return !out->empty();
 }
 
+// Length of the well-formed UTF-8 sequence (RFC 3629) that starts at s[i], or 0 when there is none.
+size_t utf8_seq_len(const std::string& s, size_t i) {
+    const auto at = [&](size_t j) { return j < s.size() ? (unsigned char)s[j] : 0u; };
+    const unsigned c = at(i);
+    unsigned len, lo = 0x80, hi = 0xBF;   // the bounds of the second byte
+    if (c >= 0xC2 && c <= 0xDF) len = 2;
+    else if (c >= 0xE0 && c <= 0xEF) len = 3, lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+    else if (c >= 0xF0 && c <= 0xF4) len = 4, lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+    else return 0;
+    if (at(i + 1) < lo || at(i + 1) > hi) return 0;
+    for (unsigned k = 2; k < len; ++k)
+        if (at(i + k) < 0x80 || at(i + k) > 0xBF) return 0;
+    return len;
+}
+
+// A JSON string: well-formed UTF-8 passes through, each other byte becomes U+FFFD. The generated
+// text can end inside a character (128 tokens cut an emoji), and a strict reader must load it; the
+// exact bytes stay in gen_ids.
 std::string json_str(const std::string& s) {
     std::string o = "\"";
-    for (unsigned char c : s) {
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
         if (c == '"' || c == '\\') {
             o += '\\';
             o += (char)c;
@@ -145,9 +164,20 @@ std::string json_str(const std::string& s) {
             char b[8];
             snprintf(b, sizeof b, "\\u%04x", c);
             o += b;
+        } else if (c >= 0x80) {
+            const size_t n = utf8_seq_len(s, i);
+            if (n == 0) {
+                o += "\\ufffd";
+                ++i;
+            } else {
+                o.append(s, i, n);
+                i += n;
+            }
+            continue;
         } else {
             o += (char)c;
         }
+        ++i;
     }
     return o + "\"";
 }
