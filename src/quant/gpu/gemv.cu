@@ -156,6 +156,9 @@ GemvFn gemv_fn(GGMLType type) {
         case (int)GGMLType::IQ4_NL:  return gemv_launch<FmtIQ4_NL, 3, 1>;
         case (int)GGMLType::IQ4_XS:  return gemv_launch<FmtIQ4_XS, 1, 1>;
         case (int)GGMLType::Q6_K:    return gemv_launch<FmtQ6_K, 2, 1>;
+        case (int)GGMLType::Q4_K:    return gemv_launch<FmtQ4_K, 2, 1>;   // srv: untuned, Q6_K's U/R
+        case (int)GGMLType::Q5_1:    return gemv_launch<FmtQ5_1, 3, 1>;   // srv: untuned, IQ4_NL's U/R
+        case (int)GGMLType::Q5_K:    return gemv_launch<FmtQ5_K, 2, 1>;   // srv: untuned, Q6_K's U/R
         case (int)GGMLType::IQ3_S:   return gemv_launch<FmtIQ3_S, 1, 2>;
         case (int)GGMLType::IQ2_S:   return gemv_launch<FmtIQ2_S, 1, 2>;
         case (int)GGMLType::IQ2_XXS: return gemv_launch<FmtIQ2_XXS, 3, 1>;

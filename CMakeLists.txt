@@ -119,6 +119,7 @@ set(CORE_SOURCES
     src/model/qwen4exp/q4x_forward.cpp
     src/model/qwen4exp/q4x_prefill.cpp
     src/model/qwen4exp/q4x_run_cli.cpp
+    src/model/qwen4exp/q4x_serve.cpp
     src/inference/tokenizer.cpp
     src/inference/sampler.cpp
     src/inference/engine.cpp
@@ -329,6 +330,8 @@ target_include_directories(ntransformer_lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
 )
+# Vendored single header (q4x_serve.cpp): nlohmann/json v3.12.0 as llama.cpp e6d624b9a vendors it.
+target_include_directories(ntransformer_lib PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 
 if(USE_HIP)
     # The compat-shim directory satisfies the project's literal

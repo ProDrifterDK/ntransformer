@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
     // G7: dispatch.
     for (const Fmt& f : kFmts)
         if (!q::gemv_fn(f.type) || !q::dequant_f16_fn(f.type)) fail(std::string("no kernel for ") + f.name);
-    for (GGMLType t : {GGMLType::Q4_0, GGMLType::Q5_K, GGMLType::F32})
+    for (GGMLType t : {GGMLType::Q4_0, GGMLType::Q3_K, GGMLType::F32})   // Q5_K has a kernel since srv
         if (q::gemv_fn(t) || q::dequant_f16_fn(t)) fail("unsupported type " + std::to_string((int)t) + " has a kernel");
 
     // G9: shape refusals.

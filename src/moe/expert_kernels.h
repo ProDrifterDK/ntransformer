@@ -79,7 +79,8 @@ struct ExpertKernels {
     bool ok() const { return id >= 0; }
 };
 
-// Supported: (IQ2_S | IQ2_XXS | IQ1_M, Q2_0, not fused) and (Q2_0, Q2_0, fused) with act Q8_1;
+// Supported: (IQ2_S | IQ2_XXS | IQ1_M, Q2_0, not fused), (Q4_K, Q5_1 | Q8_0, not fused), (Q5_K, Q8_0, not fused) and (Q2_0, Q2_0, fused)
+// with act Q8_1;
 // (Q8_0, Q8_0, not fused) with act F32, Q8Avx2 or Q8Generic. Anything else returns !ok(), and the caller
 // refuses the layer naming its tensors.
 ExpertKernels expert_kernels(GGMLType gate_up, GGMLType down, bool fused, ExpertAct act);

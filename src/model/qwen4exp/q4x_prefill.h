@@ -378,6 +378,12 @@ inline void ck(cudaError_t e, const char* what) {
 // (or Q4X_PREFILL_Q8=0) the FP16 GEMM.
 inline void dense(PrefillState& P, cudaStream_t s, const DenseW& W, const float* x, float* y, int rows, int cols,
                   int T, int ldy = 0) {
+    if (W.type == GGMLType::F32) {   // srv: small F32 matrices (hc inject, ssm_alpha/beta) as K3 columns
+        for (int t = 0; t < T; t += 8)   // K3 takes 1..8 columns
+            launch_f32_gemv_cols(static_cast<const float*>(W.w), x + (size_t)t * cols, y + (size_t)t * (ldy ? ldy : rows),
+                                 rows, cols, std::min(8, T - t), ldy, s);
+        return;
+    }
     if (!P.opt.q8 || W.type != GGMLType::Q8_0) return P.gemm->dense(W, x, y, rows, cols, T, ldy);
     if (T <= 0) return;
     if ((size_t)T * cols > (size_t)P.C * P.q8_cols) throw std::logic_error("qwen4exp: prefill q8 scratch");
@@ -398,7 +404,7 @@ void hc_mix(E& I, PrefillState& P, const float* X, const HcMixWeights& w, int T,
         dense(P, I.s, DenseW{w.down_inject, w.type}, P.hcs.xn, P.hcs.li, li, hd, T, li);
     } else {
         dense(P, I.s, DenseW{w.down, w.type}, P.hcs.xn, P.hcs.li, lr, hd, T, li);
-        if (inj) dense(P, I.s, DenseW{w.inject, w.type}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
+        if (inj) dense(P, I.s, DenseW{w.inject, w.inj_type()}, P.hcs.xn, P.hcs.li + lr, hc, hd, T, li);
     }
     if (P.opt.q8)
         launch_prefill_hc_split_ggml(P.hcs.li, P.hcs.lo, inj, lr, hc, T, I.s);

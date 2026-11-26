@@ -157,6 +157,12 @@ struct GenOptions {
     std::string bench_prompts;
     int bench_reps = 6;
     std::string bench_json;
+    // --serve (srv, q4x_serve.h): the OpenAI-compatible server on serve_host:serve_port, model id
+    // serve_model_id (--alias).
+    bool serve = false;
+    std::string serve_host = "127.0.0.1";
+    int serve_port = 18310;
+    std::string serve_model_id = "qwen3.8-flash-next-abliterated-q4kxl";
 };
 
 // Returns -1 when the file is not a qwen4exp model, otherwise the process exit code.
@@ -316,6 +322,14 @@ public:
     // Empties the context (KV, GDN, QSA and PLE states, n_past = 0) for a new request; the expert
     // tiers, the PLE row cache and the counters are kept.
     void reset();
+    // Prefix cache (srv). save_prefix() snapshots the context at n_past() (pinned host copies of the
+    // GDN, QSA ring, PLE and n-gram states; the KV cells below n_past() stay in place);
+    // restore_prefix() returns to it bitwise, whatever ran after the save, until reset() drops it
+    // (false when there is none). prefix_n_past(): the saved n_past, -1 for none. Not with a verify
+    // window open or an MTP head loaded (throws std::logic_error).
+    void save_prefix();
+    bool restore_prefix();
+    int prefix_n_past() const;
 
     // Copies the last step's logits (vocab floats) to host memory.
     void logits(float* host) const;

@@ -38,6 +38,9 @@ DequantF16Fn dequant_f16_fn(GGMLType type) {
         case (int)GGMLType::IQ4_NL:  return dequant_launch<FmtIQ4_NL>;
         case (int)GGMLType::IQ4_XS:  return dequant_launch<FmtIQ4_XS>;
         case (int)GGMLType::Q6_K:    return dequant_launch<FmtQ6_K>;
+        case (int)GGMLType::Q4_K:    return dequant_launch<FmtQ4_K>;
+        case (int)GGMLType::Q5_1:    return dequant_launch<FmtQ5_1>;
+        case (int)GGMLType::Q5_K:    return dequant_launch<FmtQ5_K>;
         case (int)GGMLType::IQ3_S:   return dequant_launch<FmtIQ3_S>;
         case (int)GGMLType::IQ2_S:   return dequant_launch<FmtIQ2_S>;
         case (int)GGMLType::IQ2_XXS: return dequant_launch<FmtIQ2_XXS>;
