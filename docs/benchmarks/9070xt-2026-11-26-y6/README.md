@@ -30,7 +30,8 @@ KL(ours || llama.cpp CPU) on Q5's KL set (IQ2_XS; prose, code, chat, spanish; 1,
 | `Q4X_HC_Q8=1`, batched prompt, df3f7cf | **0.008613** | **0.008601** | 0.9653 |
 | `Q4X_HC_Q8=1`, token path (`Q4X_PREFILL=0`) | 0.009975 | 0.010192 | 0.9618 |
 
-KL on this set is chaotic (z5): any arithmetic change moves it by +-0.001, so "below the exact default" is not a
+Logits: `hermes-cold/qwen38-dumps/y6/kl/` (`SHA256.txt`; v4b = 420d79d's prompt path, v5b = df3f7cf's, v4t = the
+token path). KL on this set is chaotic (z5): any arithmetic change moves it by +-0.001, so "below the exact default" is not a
 quality claim. The mode stays opt-in and labelled approximate.
 
 ## 2. Bench JSON strings (8035a70)
