@@ -91,8 +91,11 @@ public:
         }
     }
     // free_ok(slot), can_evict(slot) -> bool. Returns npos when nothing is free or evictable.
+    // rank (may be null) with window > 1: the victim is the worst-ranked (largest rank(key)) of the `window`
+    // oldest evictable probation entries, the oldest on ties; otherwise the oldest evictable entry.
     template <class G, class F>
-    size_t insert(uint64_t key, uint64_t batch, G&& free_ok, F&& can_evict, uint64_t* evicted) {
+    size_t insert(uint64_t key, uint64_t batch, G&& free_ok, F&& can_evict, uint64_t* evicted,
+                  const uint32_t* rank = nullptr, size_t window = 0) {
         *evicted = UINT64_MAX;
         size_t slot = npos;
         for (size_t i = free_.size(); i-- > 0;) {
@@ -103,17 +106,21 @@ public:
         }
         if (slot == npos) {
             for (std::list<uint64_t>* q : {&probation_, &protected_}) {
-                for (auto it = q->end(); it != q->begin();) {
+                const size_t w = rank && q == &probation_ && window > 1 ? window : 1;
+                auto pick = q->end();
+                size_t seen = 0;
+                for (auto it = q->end(); it != q->begin() && seen < w;) {
                     --it;
-                    Entry& e = map_.at(*it);
-                    if (!can_evict(e.slot)) continue;
-                    slot = e.slot;
-                    *evicted = *it;
-                    map_.erase(*it);
-                    q->erase(it);
-                    break;
+                    if (!can_evict(map_.at(*it).slot)) continue;
+                    ++seen;
+                    if (pick == q->end() || rank[*it] > rank[*pick]) pick = it;
                 }
-                if (slot != npos) break;
+                if (pick == q->end()) continue;
+                slot = map_.at(*pick).slot;
+                *evicted = *pick;
+                map_.erase(*pick);
+                q->erase(pick);
+                break;
             }
             if (slot == npos) return npos;
         }
@@ -234,6 +241,9 @@ struct ExpertStore::Impl {
     // each round) and the counts summed over the session (heat, for the learned profile).
     std::vector<float> usage;
     std::vector<double> heat;
+    // Profile rank by key (load_profile; unranked pairs UINT32_MAX), for cfg.ram_rank_window.
+    std::vector<uint32_t> prank;
+    const uint32_t* rank_or_null() const { return prank.empty() ? nullptr : prank.data(); }
 
     Impl(const ExpertStoreConfig& c, io::Reader& r) : cfg(c), reader(r) {}
 
@@ -434,7 +444,7 @@ struct ExpertStore::Impl {
             uint64_t evicted;
             rs = c.ram_idx.insert(
                 key, batch_id, [&](size_t s) { return ram_free_ok(c, s); }, [&](size_t s) { return ram_evictable(c, s); },
-                &evicted);
+                &evicted, rank_or_null(), cfg.ram_rank_window);
             if (rs != npos && evicted != UINT64_MAX) {
                 ++st.ram_evictions;
                 c.ram[rs].key = UINT64_MAX;
@@ -476,9 +486,13 @@ struct ExpertStore::Impl {
         for (;;) {
             uint64_t evicted;
             // A free slot may be fenced (a stream batch's staging slot): the same rule as for a victim.
+            // vram_rank_window (Ordered only: vram_evictable is then a function of the batch, so the victim stays a
+            // function of the demand sequence and the static profile, I7)
+            const bool ranked = cfg.vram_rank_window > 1 && cfg.vram_victims == VictimPolicy::Ordered;
             const size_t s = c.vram_idx.insert(
                 key, batch_id, [&](size_t v) { return vram_evictable(c, v); },
-                [&](size_t v) { return vram_evictable(c, v); }, &evicted);
+                [&](size_t v) { return vram_evictable(c, v); }, &evicted, ranked ? rank_or_null() : nullptr,
+                cfg.vram_rank_window);
             if (s != npos) {
                 VramSlot& v = c.vram[s];
                 if (!event_done(v.fence, v.fence_set) || !event_done(v.copy_done, v.copy_set)) {
@@ -555,7 +569,7 @@ struct ExpertStore::Impl {
             uint64_t evicted;
             const size_t s = c.ram_idx.insert(
                 key, batch_id, [&](size_t i) { return ram_free_ok(c, i); }, [&](size_t i) { return ram_evictable(c, i); },
-                &evicted);
+                &evicted, rank_or_null(), cfg.ram_rank_window);
             if (s != npos) {
                 RamSlot& r = c.ram[s];
                 // I2: never steal a READING slot, a slot with an H2D/D2H in flight, or a slot
@@ -1095,6 +1109,13 @@ struct ExpertStore::Impl {
             throw std::logic_error("expert store: load_profile must run once, before any batch or prefetch");
         profile_done = true;
         const uint64_t digest = st.vram_digest;
+        if (cfg.ram_rank_window > 1 || cfg.vram_rank_window > 1) {   // victims by rank (a pair's first occurrence)
+            prank.assign((size_t)cfg.n_layers * (size_t)cfg.n_experts, UINT32_MAX);
+            for (size_t i = 0; i < ranked.size(); ++i) {
+                uint32_t& r = prank[(size_t)key_of(ranked[i].first, ranked[i].second)];
+                if (r == UINT32_MAX) r = (uint32_t)i;
+            }
+        }
         for (auto& c : cls) {
             c.ram_profile = c.n_ram * (size_t)percent / 100;
             if (!c.ram_profile) continue;

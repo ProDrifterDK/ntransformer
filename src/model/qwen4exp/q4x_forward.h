@@ -38,6 +38,12 @@
 //   Q4X_READ_MERGE_KB  largest merged read in KiB (default 4096; 0 = off): the reads one expert batch or
 //                    prefetch issues are sorted by offset and touching parts (the same matrix of
 //                    consecutive experts) are read in one request (moe/expert_store.h merge_max)
+//   Q4X_RAM_RANK_WINDOW  arena victims with a loaded profile: the worst profile rank among this many oldest
+//                    evictable probation entries (0/1 = the SLRU tail; moe/expert_store.h ram_rank_window).
+//                    Timing only (I7: never VRAM membership, never bits)
+//   Q4X_VRAM_RANK_WINDOW  the same for VRAM victims (probation segment, outside the current batch): VRAM
+//                    membership stays a function of the demand sequence and the profile (I7); bits change only
+//                    where residency picks a lane (hybrid / cpu split, CPU share)
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4; smaller requests raise
 //                    the NVMe queue depth. 0 = adaptive (Q10): a demand miss submitted while
 //                    fewer reads than readers are in flight is split over the idle readers
@@ -180,6 +186,8 @@ struct EngineOptions {
     moe::Plan plan;
     platform::HwProbe hw;              // the probe the plan used (H2D, CPU rates, workers)
     int    read_merge_kb = 4096;       // Q4X_READ_MERGE_KB (largest merged expert read; 0 = one request per part)
+    int    ram_rank_window = 0;        // Q4X_RAM_RANK_WINDOW (rank-aware arena victims; 0/1 = SLRU tail)
+    int    vram_rank_window = 0;       // Q4X_VRAM_RANK_WINDOW (rank-aware VRAM victims; 0/1 = SLRU tail)
     int    read_chunk_kb = -1;         // Q4X_READ_CHUNK_KB (-1 unset: one request per matrix; 0 adaptive)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)

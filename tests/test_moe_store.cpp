@@ -635,6 +635,74 @@ void test_merge(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// Rank-aware arena victims (ram_rank_window, Q4X_RAM_RANK_WINDOW). Failure modes: the window ignored (the SLRU
+// tail evicted although a worse-ranked entry sits inside the window); the rank order inverted (the best-ranked
+// evicted); the window one entry too long or too short; ties going to the newer entry; the default (0) or a store
+// without a loaded profile not the plain SLRU tail; a VRAM decision changed by the window (I7: the digest of a
+// VRAM-touching sequence must not depend on it). A busy slot chosen (I2) throws in reserve_ram's invariant check.
+void test_rank(Env& env, std::string& js) {
+    std::printf("[rank] arena victim = worst profile rank among the window's oldest evictable entries\n");
+    const int before = g_fail;
+    Reader rd(ReaderConfig{4, false, {}});
+    const int f = rd.open_file(env.sy.path);
+    std::string out;
+    // Class 0 (layers 0, 3): 12 admission slots. Profile ranks 0..5 = layer-0 experts 0..5, seeded into the arena
+    // hottest at the MRU end (tail: 5, 4, .., 0); then 6 unranked prefetches 40..45 fill it (MRU end). Order from the
+    // tail: 5 4 3 2 1 0 40 41 42 43 44 45. The next insert evicts per the window: W <= 1 or 6: expert 5 (the worst of
+    // ranks 5..0); W 7: 40 (unranked = last); W 8: 40 again (ties: the older of 40 / 41).
+    auto victim = [&](size_t w, bool profile) {
+        ExpertStoreConfig cfg = env.config(f, 4, 6);
+        cfg.ram_rank_window = w;
+        ExpertStore s(cfg, rd);
+        std::vector<std::pair<int, int>> ranked;
+        for (int e = 0; e < 6; ++e) ranked.emplace_back(0, e);
+        if (profile) s.load_profile(ranked, 0);
+        else {   // the same arena order without a profile: CPU-lane misses 5..0, admitted in that order
+            for (int e = 5; e >= 0; --e) run_batch(env, s, 0, {e}, {1}, "rank-fill");
+        }
+        for (int e = 40; e < 46; ++e) {
+            const int32_t id = e;
+            s.prefetch(0, &id, 1);
+            s.drain_reads();
+        }
+        bool full = true;
+        for (int e : {0, 1, 2, 3, 4, 5, 40, 41, 42, 43, 44, 45}) full = full && s.in_ram(0, e);
+        check(full, "setup: arena holds 0..5 and 40..45");
+        const uint64_t ev0 = s.stats().ram_evictions;
+        const int32_t nid = 50;
+        s.prefetch(0, &nid, 1);
+        s.drain_reads();
+        check(s.stats().ram_evictions == ev0 + 1 && s.in_ram(0, 50), "one eviction for the new entry");
+        check(exclusive(s), "exclusive after the rank phase");
+        std::string gone;
+        for (int e : {0, 1, 2, 3, 4, 5, 40, 41, 42, 43, 44, 45})
+            if (!s.in_ram(0, e)) gone += (gone.empty() ? "" : ",") + std::to_string(e);
+        return gone;
+    };
+    const std::string w0 = victim(0, true), w1 = victim(1, true), w6 = victim(6, true);
+    const std::string w7 = victim(7, true), w8 = victim(8, true), np = victim(7, false);
+    check(w0 == "5" && w1 == "5", "W 0 / 1: the SLRU tail (got " + w0 + " / " + w1 + ")");
+    check(w6 == "5", "W 6: the worst rank among 5..0 is 5 (got " + w6 + ")");
+    check(w7 == "40", "W 7: the unranked 40 inside the window (got " + w7 + ")");
+    check(w8 == "40", "W 8: ties go to the older entry (got " + w8 + ")");
+    check(np == "5", "no profile loaded: the SLRU tail whatever the window (got " + np + ")");
+    // I7: VRAM membership after the same demand sequence does not depend on the window.
+    auto digest = [&](size_t w) {
+        ExpertStoreConfig cfg = env.config(f, 4, 6);
+        cfg.ram_rank_window = w;
+        ExpertStore s(cfg, rd);
+        std::vector<std::pair<int, int>> ranked;
+        for (int e = 0; e < 64; e += 3) ranked.emplace_back(0, e);
+        s.load_profile(ranked, 0);
+        for (int b = 0; b < 16; ++b) run_batch(env, s, b % 2 ? 3 : 0, range_ids(b * 5 % 50, 6), {}, "rank-i7");
+        return s.stats().vram_digest;
+    };
+    check(digest(0) == digest(9), "VRAM digest equal for windows 0 and 9 (I7)");
+    out = w0 + "|" + w1 + "|" + w6 + "|" + w7 + "|" + w8 + "|" + np;
+    js += ",\"rank\":{\"evicted\":\"" + out + "\"}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -684,6 +752,7 @@ int main(int argc, char** argv) {
         test_poll(env, js);
         test_stream(env, js);
         test_merge(env, js);
+        test_rank(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

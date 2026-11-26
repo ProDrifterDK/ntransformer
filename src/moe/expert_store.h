@@ -156,6 +156,14 @@ struct ExpertStoreConfig {
     // consecutive experts) are read in one request of at most merge_max bytes, copied out of the reader's
     // bounce buffer (Strata's merge rule). 0 = one request per part.
     size_t merge_max = size_t(4) << 20;
+    // Rank-aware arena victims (> 1, after load_profile): an admission-part victim is the worst profile rank
+    // among the ram_rank_window oldest evictable probation entries (unranked pairs rank last, ties go to the
+    // older), so experts every prompt routes stay resident longer. 0/1: the plain SLRU tail. Arena membership
+    // never changes VRAM membership or any bits (I7); timing only.
+    size_t ram_rank_window = 0;
+    // The same rule for VRAM victims (VictimPolicy::Ordered only), over the SLRU's probation segment outside the
+    // current batch: still a function of the demand sequence and the static profile (I7). 0/1: the SLRU tail.
+    size_t vram_rank_window = 0;
     // Copy each part of a demand miss to VRAM as soon as that part's reads land (T2.3).
     // false: the whole expert is copied once all its parts are in (the T1.5 behavior).
     bool part_h2d = true;
