@@ -692,6 +692,7 @@ drive-bound chunk:
   router ids arrive. `Q4X_PREFILL_CANCEL=1` (default) drops those reads at that point
   (`ExpertStore::cancel_prefetch`). Queued requests that fill only unrouted experts are never read. Landed ones
   leave the arena. One with a part in flight leaves the index and its slot returns free when the read lands. This
-  took P512 from 2.77 to 2.63-2.64 s (9.89 vs 10.46 GB) on the same binary, with decode unchanged. It is
+  took P512 from 2.77 to 2.63-2.64 s (9.89 vs 10.46 GB) and Q8_0 P1 from 6.97-7.09 to 6.52 s (34.6 vs 37.0 GB)
+  on the same binary, with decode unchanged (untimed sessions). It is
   timing only: VRAM membership and every expert's lane are untouched.
 - The MTP arm also spends about 0.1 s of its 3.2 s chunk on the per-token MTP catch-up after the layers.

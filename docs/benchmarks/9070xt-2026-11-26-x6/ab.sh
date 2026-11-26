@@ -4,7 +4,8 @@
 # one session = one fresh engine process, warm-up pass + one measured pass, 128 tokens, greedy, EOS off, ctx 4096;
 # equal-RAM rule per session (ours at Q4X_RAM_GB = min(9.87, partner Strata copy - 0.13)), so the partner Strata
 # session runs first in every pair; the pairs' order is reversed every cycle; every session waits for CLEAN_BOX
-# (polled every 60 s) and memwait.sh (MemAvailable >= 12 GiB, device VRAM in use <= 3.5 GB).
+# (polled every 60 s), memwait.sh (MemAvailable >= 12 GiB, device VRAM in use <= 3.5 GB) and Bonsai 27B asleep
+# (127.0.0.1:18120/health not answering); bonsai_after is recorded and abscore.py drops sessions it overlapped.
 # usage: ab.sh <cycle> [arm...]   (default arms: the cycle's full order below)
 # arms: sb / sa / sc       Strata (b) IQ2_XS no MTP, (a) IQ2_XS MTP, (c) Q8_0 (run_qwen.sh, baseline config)
 #       obn / obb          ours IQ2_XS plain: NEW binary + NEWENV / BASE binary (d9228f3)     <- sb's copy
@@ -39,6 +40,7 @@ snap() {
     "$(date +%s.%N)" "$(cat /sys/class/drm/card1/device/mem_info_vram_used)" "$(awk '$3=="nvme2n1"{print $6}' /proc/diskstats)" \
     "${t:-null}" "$(cut -d' ' -f1-3 /proc/loadavg)" "$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 }
+bonsai() { curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18120/health 2>/dev/null; }
 copy=null; ram=null
 pin() {   # pin <partner strata arm>: copy (Strata's GiB) and ram (our Q4X_RAM_GB) of this cycle
   local f=$O/copy/c$cyc-$1
@@ -74,6 +76,7 @@ for arm in "$@"; do
   [ -f $O/STOP ] && { echo "STOP"; exit 0; }
   until [ -f $FLAG ]; do sleep 60; done
   bash $G/memwait.sh 12 3.5
+  until [ "$(bonsai)" = 000 ]; do sleep 15; done   # Bonsai 27B asleep (it takes up to ~8.4 GB VRAM awake)
   pre=$(snap)
   copy=null; ram=null; rc=0
   case $arm in
@@ -88,7 +91,7 @@ for arm in "$@"; do
     ocb) if pin sc; then ours $name $BASE $Q8 $PQ8; rc=$?; else rc=7; fi ;;
     *) echo "unknown arm $arm"; continue ;;
   esac
-  echo "{\"cycle\": $cyc, \"arm\": \"$arm\", \"name\": \"$name\", \"rc\": $rc, \"strata_copy_gib\": $copy, \"ours_ram_gb\": $ram, \"newenv\": \"$NEWENV\", \"pre\": $pre, \"post\": $(snap)}" >> $LOG
+  echo "{\"cycle\": $cyc, \"arm\": \"$arm\", \"name\": \"$name\", \"rc\": $rc, \"strata_copy_gib\": $copy, \"ours_ram_gb\": $ram, \"newenv\": \"$NEWENV\", \"bonsai_after\": \"$(bonsai)\", \"pre\": $pre, \"post\": $(snap)}" >> $LOG
   echo "$(date +%T) $name rc=$rc copy=$copy ram=$ram"
   [ $rc = 3 ] && { echo "ABORT present: stop"; exit 3; }
 done

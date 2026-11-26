@@ -47,6 +47,21 @@ no longer on the path: the grouped kernels read the experts in place.
 | VRAM rank window 64 / 256 / 1024 / all | 2.745 / 2.665 / 2.419 / 2.410 s | 10.41 / 10.10 / 9.24 / 9.23 GB | 256: S2 16.27 (VRAM share 0.659 vs 0.743); 1024: S2 13.57 |
 | both windows all (rv-both) | 2.462 s | 6.73 GB | S2 4.71 (302 MB/t) |
 | `Q4X_PREFILL_CPU_SHARE=0.5` (cs50, approximate) | 2.764 s | 10.55 GB | (other texts) |
+| cancel on, stream in two submissions by predicted rows >= 3 (r-ps3 / r-ps3b vs r-ps0 / r-ps0b) | 2.691 / 2.614 s vs 2.662 / 2.577 s | 9.67 / 9.32 vs 9.82 / 9.47 GB | equal; reverted (fewer bytes, but slower) |
+
+Q8_0 P1chat76 + S1 (q8c*, `MODEL`=Q8_0, `DEVMAX=14.20`, `RAMGB=8.81` = g5's equal-RAM value, tier 1,405-1,408):
+- Cancel on: P1 prompt 6.523 / 6.515 s, 34.55 GB read (1.57 GB never read). Decode P1 4.96 / 4.95, S1 4.81 / 4.81
+  tok/s.
+- Cancel off: 6.970 / 7.094 s, 36.96 GB. Decode 4.91 / 4.98 and 4.79 / 4.83 tok/s.
+- So -7 % on the Q8_0 prompt, with decode equal.
+
+Gate-like tier: r-ps0b had the desktop at 0.95 GB, so the tier was 5,761 slots (g5's ob had 5,745-5,746). There
+P512 took 2.577 s = 198.7 tok/s, against g5's 2.68 s at the same tier (n = 1, untimed).
+
+Contaminated and discarded: pm3, ps3, ps0. A Bonsai 27B llama-server (port 18120) woke at about 12:55 and took up
+to 8.7 GB of VRAM; the device peaked at 17.04-17.06 GB, and ps0 got a 30-slot tier. `prof.sh` and `ab.sh` now start
+a session only while Bonsai is asleep (`/health` not answering), record its state afterwards (`sessions.txt`,
+`bonsai_after`), and abscore.py drops the sessions it overlapped.
 
 - **Rank windows** (`Q4X_RAM_RANK_WINDOW`, `Q4X_VRAM_RANK_WINDOW`, default 0). They move prompt bytes only by
   taking slots from the decode working set. The prompt gain and the decode loss grow together. Kept opt-in.
@@ -54,7 +69,7 @@ no longer on the path: the grouped kernels read the experts in place.
   CPU lane would not be the lever on this box either.
 - **Cancellation** (`Q4X_PREFILL_CANCEL=1`, the default). It saves 0.19 GB of reads that are never issued. Freeing
   the mispredicted entries also avoids arena evictions inside the prompt. Total: -0.57 GB, -5 % P512, decode
-  unchanged.
+  unchanged. On Q8_0 P1 it gives -7 % (-2.4 GB).
 
 Expected gate effect (an estimate, not measured): g5's ob 2.68 s at -5 % gives about 2.55 s, about 201 tok/s,
 against Strata (b) 202.7, so about 0.99x. oa 2.86 s gives about 2.72 s, about 188 tok/s, against Strata (a) 214,
@@ -66,8 +81,11 @@ acc2 ran on the cancel-on binary `60de1756b781935f` (= 60c5be1). Every check pas
 - **C1** parity: Q8_0 `12429824f2e34af5`, IQ2_XS `6016aeec93501ea8`.
 - **C2** default IQ2_XS: S1 `6a48508206a61cdc`, P512 `f76e267c85963417`.
 - **C3** with Strata's profile and both windows at 100000 plus both traces: the same S1 and P512 shas.
+- **C4** Q8_0 default S1 at `Q4X_VRAM_GB=6`: `04c6fe8e573c34db` (g5 A3).
 
-`ctest -R "test_q4x|test_moe|test_quant"` passes 20/20 (at 94efd38). test_moe_store passes 10/10 phases at
+acc3 re-ran C1-C4 on the final binary `60de1756b781935f`: all pass.
+
+`ctest -R "test_q4x|test_moe|test_quant"` passes 20/20, at 94efd38 and again on the final build (60c5be1 code). test_moe_store passes 10/10 phases at
 60c5be1, including [rank] and [cancel].
 
 Mutants, each in a scratch build, reverted:

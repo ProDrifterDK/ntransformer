@@ -54,14 +54,15 @@ def main():
     out = sys.argv[sys.argv.index('--out') + 1] if '--out' in sys.argv else None
     rows = [json.loads(line) for line in open(os.path.join(o, 'sessions.jsonl'))]
     cyc = sorted({r['cycle'] for r in rows if r['cycle'] >= first and r['rc'] == 0})
+    res_dropped = [r['name'] for r in rows if r.get('bonsai_after', '000') != '000']
     data = {}
     for r in rows:
-        if r['cycle'] < first or r['rc'] != 0:
-            continue
+        if r['cycle'] < first or r['rc'] != 0 or r.get('bonsai_after', '000') != '000':
+            continue   # failed, or Bonsai woke during the session (contaminated)
         v = strata(r['name']) if r['arm'] in ('sa', 'sb', 'sc') else ours(o, r['name'])
         if v:
             data.setdefault(r['arm'], {})[r['cycle']] = v
-    res = {'cycles': cyc, 'rows': {}}
+    res = {'cycles': cyc, 'dropped_bonsai': res_dropped, 'rows': {}}
 
     def row(label, arm, key):
         res['rows'][label] = med([data.get(arm, {}).get(c, {}).get(key) for c in cyc])

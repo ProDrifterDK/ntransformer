@@ -3,6 +3,7 @@
 # first 16 hex; ionice -c 3, Q4X_RAM_GB=5, Q4X_DEVICE_MAX_GB=14.45, no learned profile). Failure modes:
 #   C1 the parity arithmetic moved                par-q8 = 12429824f2e34af5, par-iq2 = 6016aeec93501ea8 (recorded)
 #   C2 the default arithmetic moved (IQ2_XS)      def-v8-S1 = 6a48508206a61cdc, def-v8-P512 = f76e267c85963417 (g5 A4)
+#   C4 the Q8_0 default (batched prefill with cancel)  q8def-v6 = 04c6fe8e573c34db (g5 A3)
 #   C3 the diagnostics or the rank windows move bits: with Strata's profile loaded, windows 0 vs 100000 (arena and
 #      VRAM) and Q4X_PREFILL_TRACE / Q4X_READ_TRACE on give the same P512 and S1 logits
 # usage: acc.sh <bin>
@@ -45,7 +46,9 @@ p prof-P512 iq $P512 1 Q4X_VRAM_GB=8 $PROF
 p rank-P512 iq $P512 1 Q4X_VRAM_GB=8 $PROF $W Q4X_PREFILL_TRACE=1 Q4X_READ_TRACE=$O/rank-P512.reads.tsv
 p prof-S1 iq $S1 32 Q4X_VRAM_GB=8 $PROF
 p rank-S1 iq $S1 32 Q4X_VRAM_GB=8 $PROF $W
+p q8def-v6 q8 $S1 32 Q4X_VRAM_GB=6
 ck C1 par-q8 12429824f2e34af5; ck C1 par-iq2 6016aeec93501ea8
 ck C2 def-v8-S1 6a48508206a61cdc; ck C2 def-v8-P512 f76e267c85963417
+ck C4 q8def-v6 04c6fe8e573c34db
 ck C3 prof-P512 def-v8-P512; ck C3 rank-P512 def-v8-P512; ck C3 prof-S1 def-v8-S1; ck C3 rank-S1 def-v8-S1
 rm -f $O/rank-P512.reads.tsv
