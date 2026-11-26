@@ -7,7 +7,7 @@
 set -u
 what=$1; bin=$2; tag=$3; shift 3
 D=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps
-O=$D/y6/hc; mkdir -p $O
+O=${HC_O:-$D/y6/hc}; mkdir -p $O   # g6: HC_O overridable
 R=/home/prodrifterdk/Documentos/projects/ntransformer-q4x-p3w6-y
 PROF=/home/prodrifterdk/.hermes/vendor/strata/terminal/data/expert-profile.bin
 IQ=/home/prodrifterdk/.hermes/models/qwen3.8-flash-next-ista/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf

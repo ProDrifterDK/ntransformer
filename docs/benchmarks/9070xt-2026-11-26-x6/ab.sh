@@ -40,7 +40,9 @@ snap() {
     "$(date +%s.%N)" "$(cat /sys/class/drm/card1/device/mem_info_vram_used)" "$(awk '$3=="nvme2n1"{print $6}' /proc/diskstats)" \
     "${t:-null}" "$(cut -d' ' -f1-3 /proc/loadavg)" "$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 }
-bonsai() { curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18120/health 2>/dev/null; }
+# g6: read the units' state instead of probing 127.0.0.1:18120/health: that port is bonsai27b.socket, so a probe
+# starts the server, and while it loads the 3 s probe times out (000 = read as asleep). 000 = both units inactive.
+bonsai() { systemctl --user is-active -q bonsai27b bonsai27b-proxy && echo active || echo 000; }
 copy=null; ram=null
 pin() {   # pin <partner strata arm>: copy (Strata's GiB) and ram (our Q4X_RAM_GB) of this cycle
   local f=$O/copy/c$cyc-$1

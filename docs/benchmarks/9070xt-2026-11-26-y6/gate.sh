@@ -21,7 +21,7 @@ DU=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps
 BIN=${BIN:-$DU/y6/ntransformer-final}
 BASE=${BASE:-$DU/y6/ntransformer-base}
 D=/home/prodrifterdk/.hermes/workspaces/strata-data
-O=$DU/y6/gate; mkdir -p $O/copy
+O=${O:-$DU/y6/gate}; mkdir -p $O/copy   # g6: O overridable (its lab run writes to dumps/g6/lab/y6)
 LOG=$O/sessions.jsonl
 IQ=/home/prodrifterdk/.hermes/models/qwen3.8-flash-next-ista/IQ2_XS/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf
 PIQ=$D/prompts/prompts.json
@@ -59,7 +59,7 @@ for arm in "$@"; do
   until [ -f $FLAG ]; do sleep 60; done
   # Bonsai 27B (a permanent llama-server, up to 8.4 GB VRAM when awake) must be asleep; a session whose pre or
   # post snapshot shows it active is contaminated (score.py drops it and reports it)
-  while systemctl --user is-active -q bonsai27b; do sleep 30; done
+  while systemctl --user is-active -q bonsai27b bonsai27b-proxy; do sleep 30; done
   bash $G3/memwait.sh 12 3.5
   pre=$(snap); copy=null; ram=null; rc=0
   case $arm in

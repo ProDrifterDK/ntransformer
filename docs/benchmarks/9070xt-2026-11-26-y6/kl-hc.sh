@@ -9,7 +9,7 @@
 set -u
 bt=$1; tt=$2; A=$3; mkdir -p $A
 R=$(cd "$(dirname "$0")/../../.." && pwd)
-E=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/y6/hc
+E=${HC_O:-/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/y6/hc}   # g6: HC_O overridable
 G=/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/g5/kl
 H=/media/prodrifterdk/hdd4tb/Resyst/hermes-cold/qwen38-dumps/q5
 NP=/home/prodrifterdk/.hermes/venvs/gguf-convert/bin/python
