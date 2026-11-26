@@ -152,6 +152,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -634,6 +635,28 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         for (int t = 0; t < T; ++t) std::memcpy(&o[(size_t)t * n], &h[(size_t)t * stride + c0], n * sizeof(float));
         prefill_dump_host(P.opt.dump_dir, name, l, 0, o.data(), o.size());
     };
+    // Q4X_PREFILL_TRACE (diagnostic): per layer host marks (steady_clock) and GPU stream marks (events),
+    // printed after the chunk. Synchronizes once at the chunk start; timing only.
+    static const bool ptrace = [] {
+        const char* v = std::getenv("Q4X_PREFILL_TRACE");
+        return v && *v && *v != '0';
+    }();
+    struct TraceMarks { PClock::time_point l0, r, b, w, e; cudaEvent_t g0 = nullptr, gd = nullptr, ge = nullptr; };
+    std::vector<TraceMarks> tm(ptrace ? (size_t)NL : 0);
+    std::vector<int32_t> pf_next;   // the predicted stream's reads for the next layer
+    std::vector<std::string> tunion(ptrace ? (size_t)NL : 0);   // per layer: <expert><V|P|R|N><tokens> ...
+    size_t pf_used = 0, pf_total = 0;
+    cudaEvent_t g_start = nullptr;
+    auto ev = [&](cudaEvent_t& e) {
+        ck(cudaEventCreate(&e), "cudaEventCreate (trace)");
+        ck(cudaEventRecord(e, s), "cudaEventRecord (trace)");
+    };
+    PClock::time_point t_start = t0;
+    if (ptrace) {
+        ck(cudaStreamSynchronize(s), "trace sync");
+        t_start = PClock::now();
+        ev(g_start);
+    }
     RouterParams rp = I.rp;   // Q4X_PREFILL_Q8: the softmax of ggml_vec_soft_max_f32's AVX-512 branch
     rp.ggml_avx512 = P.opt.q8;
     if (T < 1 || T > P.C) throw std::logic_error("qwen4exp: prefill chunk size");
@@ -719,6 +742,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
 
     for (int l = 0; l < NL; ++l) {
         const auto& w = I.L[l];
+        if (ptrace) {
+            tm[l].l0 = PClock::now();
+            ev(tm[l].g0);
+        }
         // ---- PLE ----
         if (w.ple) {
             const PleDims& pd = I.pd;
@@ -905,11 +932,13 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             launch_q8_act_quantize(P.m2, T * H, P.q8m, P.q8md, ActQ8Round::X86, s);
         else
             launch_prefill_to_f16(P.m2, P.m2h, (size_t)T * H, s);
+        if (ptrace) ev(tm[l].gd);
         {
             const auto tr = PClock::now();
             ck(cudaEventSynchronize(P.ids_ready), "router sync");
             router_sync += secs(tr);
         }
+        if (ptrace) tm[l].r = PClock::now();
         if (dumping) {
             D("ffn_moe_weights_norm", l, 0, P.ew, nu);
             std::vector<float> idf((size_t)T * nu);
@@ -947,6 +976,19 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             if (!q8x) launch_prefill_gather_rows(P.m2h, T, P.rows_d, T * nu, H, P.xe, s);
         }
         for (int e : pred_prev) pred_used += cnt[e] > 0;   // the prediction made at layer l - 1
+        if (ptrace) {   // the predicted stream's reads for this layer that it routes to; the union by source
+            for (int e : pf_next) pf_used += cnt[e] > 0;
+            pf_total += pf_next.size();
+            std::string& u = tunion[(size_t)l];
+            for (int e = 0; e < NE; ++e) {
+                if (!cnt[e]) continue;
+                const char c = st.in_vram(l, e) ? 'V'
+                               : std::find(pf_next.begin(), pf_next.end(), e) != pf_next.end() ? 'P'
+                               : st.in_ram(l, e) ? 'R' : 'N';
+                u += ' ' + std::to_string(e) + c + std::to_string(cnt[e]);
+            }
+            pf_next.clear();
+        }
         pred_prev.clear();
         order.clear();
         for (int e = 0; e < NE; ++e)
@@ -1131,6 +1173,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                     pre.resize(std::min(pre.size(), P.opt.ring_bytes / eb1));
                     if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                     prefetched += pre.size();
+                    if (ptrace) pf_next = pre;
                 }
             }
             if (!P.opt.predict && b0 + (size_t)nb >= order.size() && l + 1 < NL && P.opt.ring_bytes > 0 &&
@@ -1145,6 +1188,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
                 if (!pre.empty()) st.prefetch(l + 1, pre.data(), (int)pre.size(), !P.opt.admit);
                 prefetched += pre.size();
             }
+            if (ptrace && b0 == 0) tm[l].b = PClock::now();
             done.assign(nb, 0);
             pend.clear();
             wave.clear();
@@ -1198,8 +1242,10 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             flush();
             for (int k = 0; k < nb; ++k)
                 if (!done[k]) throw std::logic_error("qwen4exp: prefill expert never became usable");
+            if (ptrace) tm[l].w = PClock::now();
             st.end_layer(s);
         }
+        if (ptrace) tm[l].e = PClock::now();
         // ---- ordered reduce + gated shared expert, residual ----
         launch_prefill_moe_combine(P.ew, P.ye, P.pos_d, P.sh, P.gl, T, nu, H, P.ffn, s, P.opt.q8);
         D("ffn_out", l, 0, P.ffn, H);
@@ -1208,6 +1254,7 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         else
             launch_hc_combine(P.X, P.ffn, P.inj2, H, hc, T, s);
         D("hc_combine", l, 1, P.X, HD);
+        if (ptrace) ev(tm[l].ge);
     }
     // ---- head: the last row (every row for logits_all), with the decode kernels ----
     const int V = cfg.vocab_size;
@@ -1253,6 +1300,28 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
     ck(cudaGetLastError(), "prefill launch");
     ck(cudaStreamSynchronize(s), "prefill sync");
     const double dt = secs(t0);
+    if (ptrace) {
+        // host ms since the chunk start: layer start, router ids read, reads issued, last expert launched, layer end;
+        // GPU ms (stream marks): layer start, dense + shared expert done, layer done
+        auto hm = [&](PClock::time_point t) { return std::chrono::duration<double, std::milli>(t - t_start).count(); };
+        auto gm = [&](cudaEvent_t e) {
+            float ms = 0;
+            ck(cudaEventElapsedTime(&ms, g_start, e), "cudaEventElapsedTime (trace)");
+            return (double)ms;
+        };
+        fprintf(stderr, "qwen4exp: prefill trace start %lld ns (steady), predicted stream reads routed %zu of %zu\n",
+                (long long)std::chrono::duration_cast<std::chrono::nanoseconds>(t_start.time_since_epoch()).count(),
+                pf_used, pf_total);
+        for (int l = 0; l < NL; ++l) {
+            const TraceMarks& m = tm[(size_t)l];
+            fprintf(stderr,
+                    "qwen4exp: prefill trace l %d host %.2f %.2f %.2f %.2f %.2f gpu %.2f %.2f %.2f\n", l, hm(m.l0),
+                    hm(m.r), hm(m.b), hm(m.w), hm(m.e), gm(m.g0), gm(m.gd), gm(m.ge));
+            for (cudaEvent_t e : {m.g0, m.gd, m.ge}) (void)cudaEventDestroy(e);
+            fprintf(stderr, "qwen4exp: prefill trace union %d%s\n", l, tunion[(size_t)l].c_str());
+        }
+        (void)cudaEventDestroy(g_start);
+    }
     I.n_past += T;
     I.st.tokens += (uint64_t)T;
     I.st.step_seconds += dt;
