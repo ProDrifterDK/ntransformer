@@ -1,5 +1,5 @@
 {
- "note": "untimed (no CLEAN_BOX), dumps/y6/prof.sh, ionice idle, gate budgets; tags: base*/b* = d9228f3, v4*, v7*, v8*, pf* = v7 prompts.json +- Q4X_PREFETCH, q8pf* = v7 Q8_0 q8set, oppf* = v7 + head",
+ "note": "untimed (no CLEAN_BOX), dumps/y6/prof.sh, ionice idle, gate budgets; tags: base*/b* = d9228f3, v4*, v7*, v8*, pf* = v7 prompts.json +- Q4X_PREFETCH, q8pf* = v7 Q8_0 q8set, oppf* = v7 + head; opb0/opv7 = planner MTP prompts.json (base / v7), ms0*/ms7* = planner MTP S1 alone (base / v7)",
  "binaries": {
   "base": "d9228f3 303361f0905fd46c",
   "v4": "6e95925 + router RB1 + BF16 pair (scratch)",
@@ -558,6 +558,148 @@
      "ssd_wait_ms": 37.87,
      "gen_hash": "9b814e4388f1d877",
      "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "opb0": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4900,
+   "pinned_gib": 9.939,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 25.7,
+     "work_ms": 13.25,
+     "ssd_wait_ms": 23.99,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 22.272,
+     "work_ms": 13.14,
+     "ssd_wait_ms": 29.98,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 22.18,
+     "work_ms": 13.92,
+     "ssd_wait_ms": 29.32,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "opv7": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 4901,
+   "pinned_gib": 9.939,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 23.763,
+     "work_ms": 13.37,
+     "ssd_wait_ms": 27.06,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    },
+    "S2": {
+     "decode_tok_s": 19.896,
+     "work_ms": 13.0,
+     "ssd_wait_ms": 35.49,
+     "gen_hash": "c2c860b0eb9fdd11",
+     "logits_hash": "9e306f82c0900138"
+    },
+    "P512": {
+     "decode_tok_s": 22.081,
+     "work_ms": 13.79,
+     "ssd_wait_ms": 29.66,
+     "gen_hash": "9b814e4388f1d877",
+     "logits_hash": "f26b1db77a691a28"
+    }
+   }
+  },
+  "ms0a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 53.443,
+     "work_ms": 17.35,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms7a": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 54.62,
+     "work_ms": 16.95,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms0b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 56.107,
+     "work_ms": 16.47,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
+    }
+   }
+  },
+  "ms7b": {
+   "model": "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf",
+   "vram_tier_slots": 5127,
+   "pinned_gib": 9.932,
+   "mtp_depth": 3,
+   "bonsai27b_before_after": [
+    "inactive",
+    "inactive"
+   ],
+   "measured": {
+    "S1": {
+     "decode_tok_s": 54.941,
+     "work_ms": 16.85,
+     "ssd_wait_ms": 0.0,
+     "gen_hash": "ef5e53c5cca24813",
+     "logits_hash": "b30accb9de3b11ec"
     }
    }
   }

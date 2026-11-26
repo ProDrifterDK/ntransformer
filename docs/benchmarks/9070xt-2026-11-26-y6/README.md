@@ -70,6 +70,11 @@ Step A/B, S1 alone (tok/s, work ms): d9228f3 42.58 / 23.3 and 42.81 / 23.2, inte
 against Strata (b) 24.10) the same -0.6 ms projects to about 23.5 tok/s = 0.976x: still short, and still
 untimed.
 
+MTP rows (the planner's choice, depth 3, head given): bit-identical on both binaries (gen / logits hashes, acceptance
+0.871 / 0.939 / 0.989 = g5's). S1 alone, warm, interleaved: d9228f3 53.44 / 56.11 tok/s, a66bfc8 54.62 / 54.94
+(medians 54.78 both): not lower. With prompts.json the work part is equal (13.2 / 13.1 / 13.9 against
+13.4 / 13.0 / 13.8 ms) and the tok/s difference follows the SSD wait (siblings reading the drive).
+
 The SSD wait is the larger part of the gate's S1 step (18.3 of 43.1 ms, about 0.76 ms per SSD miss). Q10's
 next-layer prefetch (`Q4X_PREFETCH=1`, bit-neutral: gen and logits hashes equal with it off and on, and equal to
 g5's gate session) was turned off after Q10's old-box measurement (below 5 %). On Box A2, v7 at the gate budgets
