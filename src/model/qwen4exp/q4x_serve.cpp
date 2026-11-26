@@ -456,6 +456,7 @@ struct Server {
     const ServeOptions& so;
     std::mutex mu;   // one request on the engine at a time
     uint64_t seq = 0;
+    bool sse_started = false;   // the current request's SSE headers went out (errors then go as an event)
     std::vector<int32_t> snap_ids;   // the snapshot's tokens (eng.prefix_n_past() of them)
     std::vector<float> logits;
     long created = (long)std::time(nullptr);
@@ -523,20 +524,31 @@ struct Server {
             eng.reset();
             snap_ids.clear();
         }
+        // SSE starts before the prompt: a long prefill sends a comment line per chunk, so the client sees
+        // the stream alive (prefill runs chunk by chunk here: the same chunks Engine::prefill makes).
+        bool client_ok = true;
+        if (stream) {
+            client_ok = send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            sse_started = true;
+        }
         const auto tp0 = std::chrono::steady_clock::now();
+        auto prefill_range = [&](int from, int to) {
+            for (int i = from; i < to; i += C) {
+                const int T = std::min(C, to - i);
+                eng.prefill(ids.data() + i, T, nullptr, false);
+                if (stream && client_ok && i + T < n)
+                    client_ok = send_all(fd, ": prefill " + std::to_string(i + T) + "/" + std::to_string(n) + "\n\n");
+            }
+        };
         if (b > start) {
-            eng.prefill(ids.data() + start, b - start, nullptr, false);
+            prefill_range(start, b);
             eng.save_prefix();
             snap_ids.assign(ids.begin(), ids.begin() + b);
         }
-        eng.prefill(ids.data() + b, n - b, nullptr, false);
+        prefill_range(b, n);
         const double prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tp0).count();
 
         // ---- decode
-        if (stream) {
-            send_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
-        }
-        bool client_ok = true;
         auto sse = [&](const json& j) {
             if (client_ok) client_ok = send_all(fd, "data: " + j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n");
         };
@@ -676,12 +688,20 @@ struct Server {
                     respond(fd, 400, error_json("body must be a JSON object with messages", "invalid_request_error"));
                 } else {
                     std::lock_guard<std::mutex> lk(mu);
+                    sse_started = false;
+                    auto fail = [&](int code, const char* what, const char* type) {
+                        if (sse_started) send_all(fd, "data: " + error_json(what, type).dump() + "\n\n");
+                        else respond(fd, code, error_json(what, type));
+                    };
                     try {
                         chat(fd, rq);
                     } catch (const std::invalid_argument& e) {
-                        respond(fd, 400, error_json(e.what(), "invalid_request_error"));
+                        fail(400, e.what(), "invalid_request_error");
                     } catch (const json::exception& e) {
-                        respond(fd, 400, error_json(e.what(), "invalid_request_error"));
+                        fail(400, e.what(), "invalid_request_error");
+                    } catch (const std::exception& e) {
+                        std::fprintf(stderr, "qwen4exp serve: error: %s\n", e.what());
+                        fail(500, e.what(), "server_error");
                     }
                 }
             } else {

@@ -641,8 +641,15 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
         plan_reason(&p, b);
     }
     if (gpu_only) {
-        std::snprintf(b, sizeof b, "%d layers have expert types without a CPU kernel: split gpu (q8_0_q8_0 row stands in)",
-                      gpu_only);
+        // R3 (no VRAM expert slots in the plan) moves the split to cpu; these types cannot take it, so
+        // every miss still goes over PCIe into the engine's upload slots.
+        const bool moved = p.split.mode != moe::SplitMode::Gpu;
+        p.split.mode = moe::SplitMode::Gpu;
+        for (int k = 0; k < platform::kExpertPairs; ++k) p.share[k] = 1.0;
+        p.pool_workers = 0;
+        p.repeatable = true;
+        std::snprintf(b, sizeof b, "%d layers have expert types without a CPU kernel: split gpu%s (q8_0_q8_0 row stands in)",
+                      gpu_only, moved ? ", kept over the regime's cpu" : "");
         plan_reason(&p, b);
     }
     plan_reason(&p, cached ? "probe rates from the cache" : "probe measured now and cached");
