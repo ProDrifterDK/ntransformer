@@ -7,10 +7,32 @@ ntransformer -m <first shard>.gguf --serve --host 127.0.0.1 --port 18310 \
     --alias qwen3.8-flash-next-abliterated-q4kxl -c 65536
 ```
 
-On this box it runs as the user unit `~/.config/systemd/user/qwen38-ntransformer.service` (not enabled;
-`systemctl --user start|stop qwen38-ntransformer`). That unit pins 3 GiB of RAM (`Q4X_RAM_GB=3`), caps
-the unit at 6G and keeps the device at or below 14.34 GB (`Q4X_DEVICE_MAX_GB`). Stop it before GPU lanes.
-SIGINT/SIGTERM let the running request finish, then write the learned expert profile.
+On this box it runs on demand: `qwen38.socket` listens on 18310 and starts `qwen38.service`
+(`systemd-socket-proxyd --exit-idle-time=120s` to 18311), which requires `qwen38-ntransformer.service`
+(the server on 18311, `StopWhenUnneeded=yes`, `ExecStartPost` waits for `/health`, refused while the
+clean-box flag exists). 120 s after the last connection the proxy exits and the server stops, which frees
+its VRAM and RAM; the next connection starts both again. The server unit pins 3 GiB of RAM
+(`Q4X_RAM_GB=3`), caps the unit at 6G with no swap and keeps the device at or below 14.34 GB
+(`Q4X_DEVICE_MAX_GB`). SIGINT/SIGTERM let the running request finish, then write the learned expert profile.
+
+The unit runs `~/.local/lib/ntransformer/ntransformer`, never a build tree. Install a build there only
+after verifying it (tests, the exact-mode logits shas, the serve E2E):
+
+```bash
+scripts/deploy.sh build-hip/ntransformer <sha256 of the verified binary>
+```
+
+It refuses other bytes and a worktree with uncommitted changes, renames the copy into place (a running
+server keeps its old inode until it stops), keeps the previous binary as `ntransformer.prev` and records
+`ntransformer.sha256` and a line in `deploy.log` (time, sha256, commit, branch, source).
+
+A request that fails inside the engine (an exception mid-step) gets its error (HTTP 500, or an SSE error
+event once the stream started), then `Engine::recover()` returns the engine to a fresh context: it ends an
+open graph capture, waits for the device, closes the expert store's open batch
+(`ExpertStore::cancel_batch`), resets the router-mailbox counts to the device's and calls `reset()`, which
+drops the prefix snapshot. Without the count reset the next decode reads the previous launch's ids from
+the mailbox and silently routes wrong. If the device itself failed, the process exits (70). The test hook
+`Q4X_FAULT_FILE=<file>` throws once where the file says (`prefill`, `step`, `router`).
 
 ## Routes
 
