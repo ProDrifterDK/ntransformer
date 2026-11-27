@@ -1,0 +1,471 @@
+{
+ "rows": [
+  {
+   "gate": "Decode IQ2_XS no MTP vs (b)",
+   "prompt": "S1",
+   "g5_ours": "23.20 [23.15-23.38] n6",
+   "g6_ours": "21.54 [21.45-21.70] n6",
+   "g5_strata": "24.10 [23.78-24.16] n6",
+   "g6_strata": "18.60 [14.38-21.46] n6",
+   "g5_ratio": 0.963,
+   "g6_ratio": 1.158,
+   "g5_gate1": "MISS",
+   "g6_gate1": "pass",
+   "delta": "+0.195"
+  },
+  {
+   "gate": "Decode IQ2_XS no MTP vs (b)",
+   "prompt": "S2",
+   "g5_ours": "17.86 [17.81-17.89] n6",
+   "g6_ours": "15.86 [15.79-15.95] n6",
+   "g5_strata": "14.95 [13.22-15.00] n6",
+   "g6_strata": "11.95 [11.02-12.25] n6",
+   "g5_ratio": 1.195,
+   "g6_ratio": 1.327,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.132"
+  },
+  {
+   "gate": "Decode IQ2_XS no MTP vs (b)",
+   "prompt": "P512",
+   "g5_ours": "17.80 [17.75-17.85] n6",
+   "g6_ours": "16.11 [16.06-16.18] n6",
+   "g5_strata": "17.69 [17.05-20.86] n6",
+   "g6_strata": "15.73 [15.23-17.16] n6",
+   "g5_ratio": 1.006,
+   "g6_ratio": 1.024,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.018"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice vs (a)",
+   "prompt": "S1",
+   "g5_ours": "30.93 [30.83-31.06] n6",
+   "g6_ours": "27.29 [26.84-27.45] n6",
+   "g5_strata": "28.49 [22.53-37.37] n6",
+   "g6_strata": "23.24 [20.95-25.73] n6",
+   "g5_ratio": 1.086,
+   "g6_ratio": 1.174,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.088"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice vs (a)",
+   "prompt": "S2",
+   "g5_ours": "24.13 [23.99-24.20] n6",
+   "g6_ours": "20.66 [20.59-20.84] n6",
+   "g5_strata": "10.81 [9.65-12.64] n6",
+   "g6_strata": "9.58 [7.67-10.85] n6",
+   "g5_ratio": 2.232,
+   "g6_ratio": 2.157,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "-0.075"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP planner choice vs (a)",
+   "prompt": "P512",
+   "g5_ours": "23.93 [23.85-24.02] n6",
+   "g6_ours": "20.82 [20.72-20.96] n6",
+   "g5_strata": "18.49 [16.68-24.87] n6",
+   "g6_strata": "15.41 [13.95-17.75] n6",
+   "g5_ratio": 1.294,
+   "g6_ratio": 1.351,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.057"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3 vs (a)",
+   "prompt": "S1",
+   "g5_ours": "30.94 [30.74-31.03] n6",
+   "g6_ours": "27.26 [27.17-27.31] n6",
+   "g5_strata": "28.49 [22.53-37.37] n6",
+   "g6_strata": "23.24 [20.95-25.73] n6",
+   "g5_ratio": 1.086,
+   "g6_ratio": 1.173,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.087"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3 vs (a)",
+   "prompt": "S2",
+   "g5_ours": "24.14 [24.01-24.28] n6",
+   "g6_ours": "20.62 [20.55-20.86] n6",
+   "g5_strata": "10.81 [9.65-12.64] n6",
+   "g6_strata": "9.58 [7.67-10.85] n6",
+   "g5_ratio": 2.233,
+   "g6_ratio": 2.153,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "-0.080"
+  },
+  {
+   "gate": "Decode IQ2_XS MTP depth 3 vs (a)",
+   "prompt": "P512",
+   "g5_ours": "23.84 [23.78-23.99] n6",
+   "g6_ours": "20.80 [20.03-21.02] n6",
+   "g5_strata": "18.49 [16.68-24.87] n6",
+   "g6_strata": "15.41 [13.95-17.75] n6",
+   "g5_ratio": 1.289,
+   "g6_ratio": 1.35,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.061"
+  },
+  {
+   "gate": "Decode Q8_0 vs (c)",
+   "prompt": "P1chat76",
+   "g5_ours": "4.87 [4.82-4.91] n6",
+   "g6_ours": "4.83 [4.79-4.85] n6",
+   "g5_strata": "3.28 [3.27-3.29] n6",
+   "g6_strata": "3.23 [3.01-3.28] n6",
+   "g5_ratio": 1.484,
+   "g6_ratio": 1.494,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.010"
+  },
+  {
+   "gate": "Decode Q8_0 vs (c)",
+   "prompt": "S1",
+   "g5_ours": "4.66 [4.63-4.70] n6",
+   "g6_ours": "4.72 [4.70-4.76] n6",
+   "g5_strata": "2.88 [2.88-2.96] n6",
+   "g6_strata": "2.83 [2.77-2.92] n6",
+   "g5_ratio": 1.616,
+   "g6_ratio": 1.672,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "+0.056"
+  },
+  {
+   "gate": "Decode Q8_0 vs (c)",
+   "prompt": "S2",
+   "g5_ours": "3.37 [3.35-3.40] n6",
+   "g6_ours": "3.32 [3.31-3.33] n6",
+   "g5_strata": "2.50 [2.50-2.50] n6",
+   "g6_strata": "2.47 [2.33-2.53] n6",
+   "g5_ratio": 1.346,
+   "g6_ratio": 1.343,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "-0.003"
+  },
+  {
+   "gate": "Decode Q8_0 vs (c)",
+   "prompt": "P512",
+   "g5_ours": "3.85 [3.82-3.88] n6",
+   "g6_ours": "3.80 [3.78-3.81] n6",
+   "g5_strata": "2.60 [2.51-2.62] n6",
+   "g6_strata": "2.60 [2.40-2.78] n6",
+   "g5_ratio": 1.48,
+   "g6_ratio": 1.459,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "-0.021"
+  },
+  {
+   "gate": "Prefill IQ2_XS P512 tok/s vs (b)",
+   "prompt": "P512",
+   "g5_ours": "191.44 [190.76-192.05] n6",
+   "g6_ours": "162.51 [161.51-162.85] n6",
+   "g5_strata": "202.74 [200.16-213.03] n6",
+   "g6_strata": "165.63 [159.06-172.73] n6",
+   "g5_ratio": 0.944,
+   "g6_ratio": 0.981,
+   "g5_gate1": "MISS",
+   "g6_gate1": "MISS",
+   "delta": "+0.037"
+  },
+  {
+   "gate": "Prefill IQ2_XS P512 tok/s vs (a)",
+   "prompt": "P512",
+   "g5_ours": "179.18 [178.83-179.90] n6",
+   "g6_ours": "149.03 [148.62-150.90] n6",
+   "g5_strata": "214.17 [196.08-228.71] n6",
+   "g6_strata": "171.54 [161.00-178.87] n6",
+   "g5_ratio": 0.837,
+   "g6_ratio": 0.869,
+   "g5_gate1": "MISS",
+   "g6_gate1": "MISS",
+   "delta": "+0.032"
+  },
+  {
+   "gate": "Prefill Q8_0 P1 s (time ratio)",
+   "prompt": "P1chat76",
+   "g5_ours": "7.44 [7.43-7.46] n6",
+   "g6_ours": "7.18 [7.12-7.21] n6",
+   "g5_strata": "9.52 [9.48-9.57] n6",
+   "g6_strata": "9.50 [9.41-9.62] n6",
+   "g5_ratio": 0.782,
+   "g6_ratio": 0.756,
+   "g5_gate1": "pass",
+   "g6_gate1": "pass",
+   "delta": "-0.026"
+  },
+  {
+   "gate": "Decode IQ2_XS Q4X_HC_Q8=1 (approximate, labelled) vs (b)",
+   "prompt": "S1",
+   "g5_ours": "47.85 [47.67-48.00] n6",
+   "g6_ours": "23.37 [22.51-23.45] n6",
+   "g5_strata": "24.10 [23.78-24.16] n6",
+   "g6_strata": "18.60 [14.38-21.46] n6",
+   "g5_ratio": 1.985,
+   "g6_ratio": 1.257,
+   "g5_gate1": "not gated",
+   "g6_gate1": "not gated",
+   "delta": "-0.728"
+  },
+  {
+   "gate": "Decode IQ2_XS Q4X_HC_Q8=1 (approximate, labelled) vs (b)",
+   "prompt": "S2",
+   "g5_ours": "52.86 [52.80-53.04] n6",
+   "g6_ours": "14.94 [14.60-15.03] n6",
+   "g5_strata": "14.95 [13.22-15.00] n6",
+   "g6_strata": "11.95 [11.02-12.25] n6",
+   "g5_ratio": 3.535,
+   "g6_ratio": 1.25,
+   "g5_gate1": "not gated",
+   "g6_gate1": "not gated",
+   "delta": "-2.285"
+  },
+  {
+   "gate": "Decode IQ2_XS Q4X_HC_Q8=1 (approximate, labelled) vs (b)",
+   "prompt": "P512",
+   "g5_ours": "51.43 [51.36-51.46] n6",
+   "g6_ours": "15.76 [15.33-15.86] n6",
+   "g5_strata": "17.69 [17.05-20.86] n6",
+   "g6_strata": "15.73 [15.23-17.16] n6",
+   "g5_ratio": 2.907,
+   "g6_ratio": 1.002,
+   "g5_gate1": "not gated",
+   "g6_gate1": "not gated",
+   "delta": "-1.905"
+  }
+ ],
+ "determinism": {
+  "oa P512": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oa S1": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oa S2": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob P512": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob S1": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "ob S2": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc P1chat76": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc P512": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc S1": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "oc S2": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "op P512": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "op S1": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  },
+  "op S2": {
+   "g5": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   },
+   "g6": {
+    "n": 6,
+    "distinct_outputs": 1,
+    "distinct_logits": 1
+   }
+  }
+ },
+ "kl": {
+  "iq2 vulkan": {
+   "g5": {
+    "kl_test_ref": 0.00953,
+    "kl_ref_test": 0.009869,
+    "top1": 0.9598
+   },
+   "g6": {
+    "kl_test_ref": 0.00953,
+    "kl_ref_test": 0.009869,
+    "top1": 0.9598
+   }
+  },
+  "iq2 gate": {
+   "g5": {
+    "kl_test_ref": 0.009146,
+    "kl_ref_test": 0.009263,
+    "top1": 0.9618
+   },
+   "g6": {
+    "kl_test_ref": 0.009146,
+    "kl_ref_test": 0.009263,
+    "top1": 0.9618
+   }
+  },
+  "q8 vulkan": {
+   "g5": {
+    "kl_test_ref": 0.011606,
+    "kl_ref_test": 0.011952,
+    "top1": 0.9628
+   },
+   "g6": {
+    "kl_test_ref": 0.011606,
+    "kl_ref_test": 0.011952,
+    "top1": 0.9628
+   }
+  },
+  "q8 gate": {
+   "g5": {
+    "kl_test_ref": 9.9e-05,
+    "kl_ref_test": 0.000102,
+    "top1": 0.9985
+   },
+   "g6": {
+    "kl_test_ref": 9.9e-05,
+    "kl_ref_test": 0.000102,
+    "top1": 0.9985
+   }
+  },
+  "q8 par": {
+   "g5": {
+    "kl_test_ref": 0.012489,
+    "kl_ref_test": 0.012784,
+    "top1": 0.9613
+   },
+   "g6": {
+    "kl_test_ref": 0.012489,
+    "kl_ref_test": 0.012784,
+    "top1": 0.9613
+   }
+  }
+ }
+}

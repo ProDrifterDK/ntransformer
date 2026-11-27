@@ -1,0 +1,265 @@
+{
+ "cycles": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6
+ ],
+ "dropped_bonsai": [],
+ "rows": {
+  "P512 prompt tok/s sb": [
+   178.017,
+   168.782,
+   182.616,
+   6
+  ],
+  "decode S1 sb": [
+   21.128,
+   18.215,
+   22.571,
+   6
+  ],
+  "decode S2 sb": [
+   11.625,
+   11.516,
+   12.616,
+   6
+  ],
+  "decode P512 sb": [
+   16.177,
+   14.197,
+   16.947,
+   6
+  ],
+  "P512 prompt tok/s obn": [
+   173.322,
+   171.115,
+   174.904,
+   6
+  ],
+  "decode S1 obn": [
+   21.662,
+   21.47,
+   21.876,
+   6
+  ],
+  "decode S2 obn": [
+   16.198,
+   16.036,
+   16.365,
+   6
+  ],
+  "decode P512 obn": [
+   16.453,
+   16.279,
+   16.598,
+   6
+  ],
+  "P512 prompt tok/s obb": [
+   164.921,
+   163.511,
+   166.473,
+   6
+  ],
+  "decode S1 obb": [
+   21.616,
+   21.386,
+   22.216,
+   6
+  ],
+  "decode S2 obb": [
+   16.167,
+   15.923,
+   16.664,
+   6
+  ],
+  "decode P512 obb": [
+   16.346,
+   16.129,
+   16.707,
+   6
+  ],
+  "P512 prompt tok/s sa": [
+   178.078,
+   164.636,
+   188.93,
+   6
+  ],
+  "decode S1 sa": [
+   24.567,
+   17.463,
+   29.045,
+   6
+  ],
+  "decode S2 sa": [
+   9.624,
+   9.528,
+   11.053,
+   6
+  ],
+  "decode P512 sa": [
+   17.348,
+   11.146,
+   21.317,
+   6
+  ],
+  "P512 prompt tok/s oan": [
+   157.925,
+   96.343,
+   159.206,
+   6
+  ],
+  "decode S1 oan": [
+   27.925,
+   22.189,
+   28.162,
+   6
+  ],
+  "decode S2 oan": [
+   21.287,
+   19.464,
+   21.439,
+   6
+  ],
+  "decode P512 oan": [
+   21.575,
+   20.739,
+   21.672,
+   6
+  ],
+  "P512 prompt tok/s oab": [
+   152.642,
+   148.117,
+   153.307,
+   6
+  ],
+  "decode S1 oab": [
+   27.919,
+   27.629,
+   28.091,
+   6
+  ],
+  "decode S2 oab": [
+   21.395,
+   21.063,
+   21.545,
+   6
+  ],
+  "decode P512 oab": [
+   21.404,
+   21.039,
+   21.591,
+   6
+  ],
+  "Q8_0 P1chat76 prompt s sc": [
+   9.346,
+   9.118,
+   9.375,
+   6
+  ],
+  "Q8_0 decode P1chat76 sc": [
+   3.226,
+   3.208,
+   3.397,
+   6
+  ],
+  "Q8_0 decode S1 sc": [
+   4.322,
+   2.983,
+   4.355,
+   6
+  ],
+  "Q8_0 P1chat76 prompt s ocn": [
+   6.535,
+   6.506,
+   6.75,
+   6
+  ],
+  "Q8_0 decode P1chat76 ocn": [
+   5.022,
+   4.98,
+   5.1,
+   6
+  ],
+  "Q8_0 decode S1 ocn": [
+   4.886,
+   4.843,
+   4.934,
+   6
+  ],
+  "Q8_0 P1chat76 prompt s ocb": [
+   7.0,
+   6.987,
+   7.01,
+   6
+  ],
+  "Q8_0 decode P1chat76 ocb": [
+   5.047,
+   4.964,
+   5.094,
+   6
+  ],
+  "Q8_0 decode S1 ocb": [
+   4.904,
+   4.837,
+   4.938,
+   6
+  ]
+ },
+ "acceptance": {
+  "P512 new / Strata (b)": 0.974,
+  "P512 new MTP / Strata (a)": 0.887,
+  "P512 base / Strata (b)": 0.926,
+  "P512 base MTP / Strata (a)": 0.857,
+  "Q8_0 P1 prompt new / base (time)": 0.934,
+  "Q8_0 P1 prompt new / Strata (time)": 0.699
+ },
+ "new_vs_base": {
+  "P512 prompt tok/s obn/obb": [
+   1.051,
+   "beyond noise"
+  ],
+  "decode S1 obn/obb": [
+   1.002,
+   "noise"
+  ],
+  "decode S2 obn/obb": [
+   1.002,
+   "noise"
+  ],
+  "decode P512 obn/obb": [
+   1.007,
+   "noise"
+  ],
+  "P512 prompt tok/s oan/oab": [
+   1.035,
+   "noise"
+  ],
+  "decode S1 oan/oab": [
+   1.0,
+   "noise"
+  ],
+  "decode S2 oan/oab": [
+   0.995,
+   "noise"
+  ],
+  "decode P512 oan/oab": [
+   1.008,
+   "noise"
+  ],
+  "Q8_0 P1chat76 prompt s ocn/ocb": [
+   0.934,
+   "beyond noise"
+  ],
+  "Q8_0 decode P1chat76 ocn/ocb": [
+   0.995,
+   "noise"
+  ],
+  "Q8_0 decode S1 ocn/ocb": [
+   0.996,
+   "noise"
+  ]
+ }
+}

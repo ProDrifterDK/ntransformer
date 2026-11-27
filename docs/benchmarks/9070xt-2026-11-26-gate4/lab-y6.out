@@ -1,0 +1,34 @@
+ob   P512  tok/s {'median': 16.477, 'min': 13.406, 'max': 16.698, 'n': 6}  work {'median': 25.615, 'min': 25.48, 'max': 26.11, 'n': 6}
+ob   S1    tok/s {'median': 21.97, 'min': 18.945, 'max': 22.196, 'n': 6}  work {'median': 23.665, 'min': 23.59, 'max': 23.86, 'n': 6}
+ob   S2    tok/s {'median': 16.433, 'min': 16.202, 'max': 16.586, 'n': 6}  work {'median': 24.745, 'min': 24.69, 'max': 24.86, 'n': 6}
+ob0  P512  tok/s {'median': 16.297, 'min': 12.526, 'max': 16.405, 'n': 6}  work {'median': 26.49, 'min': 26.3, 'max': 45.71, 'n': 6}
+ob0  S1    tok/s {'median': 21.595, 'min': 21.342, 'max': 21.712, 'n': 6}  work {'median': 24.4, 'min': 24.35, 'max': 24.49, 'n': 6}
+ob0  S2    tok/s {'median': 16.23, 'min': 11.728, 'max': 16.316, 'n': 6}  work {'median': 25.515, 'min': 25.4, 'max': 49.24, 'n': 6}
+obp  P512  tok/s {'median': 17.297, 'min': 16.92, 'max': 17.495, 'n': 6}  work {'median': 26.57, 'min': 26.39, 'max': 26.73, 'n': 6}
+obp  S1    tok/s {'median': 22.553, 'min': 22.251, 'max': 22.769, 'n': 6}  work {'median': 24.325, 'min': 24.29, 'max': 24.42, 'n': 6}
+obp  S2    tok/s {'median': 16.079, 'min': 15.705, 'max': 16.24, 'n': 6}  work {'median': 25.31, 'min': 25.09, 'max': 25.35, 'n': 6}
+op   P512  tok/s {'median': 21.438, 'min': 17.616, 'max': 21.589, 'n': 6}  work {'median': 12.955, 'min': 12.9, 'max': 13.05, 'n': 6}
+op   S1    tok/s {'median': 28.085, 'min': 27.698, 'max': 28.346, 'n': 6}  work {'median': 12.47, 'min': 12.25, 'max': 12.55, 'n': 6}
+op   S2    tok/s {'median': 21.453, 'min': 21.009, 'max': 21.721, 'n': 6}  work {'median': 12.06, 'min': 11.88, 'max': 12.15, 'n': 6}
+op0  P512  tok/s {'median': 21.416, 'min': 20.667, 'max': 21.75, 'n': 6}  work {'median': 13.0, 'min': 12.88, 'max': 13.71, 'n': 6}
+op0  S1    tok/s {'median': 28.03, 'min': 26.856, 'max': 28.272, 'n': 6}  work {'median': 12.52, 'min': 12.26, 'max': 13.53, 'n': 6}
+op0  S2    tok/s {'median': 21.477, 'min': 20.672, 'max': 21.678, 'n': 6}  work {'median': 12.075, 'min': 11.75, 'max': 12.88, 'n': 6}
+opp  P512  tok/s {'median': 21.669, 'min': 20.88, 'max': 21.91, 'n': 6}  work {'median': 13.1, 'min': 12.75, 'max': 13.8, 'n': 6}
+opp  S1    tok/s {'median': 28.111, 'min': 27.122, 'max': 28.185, 'n': 6}  work {'median': 12.545, 'min': 12.16, 'max': 13.3, 'n': 6}
+opp  S2    tok/s {'median': 21.48, 'min': 20.74, 'max': 21.691, 'n': 6}  work {'median': 12.11, 'min': 11.82, 'max': 12.83, 'n': 6}
+sa   P512  tok/s {'median': 15.602, 'min': 12.167, 'max': 21.025, 'n': 6}  work None
+sa   S1    tok/s {'median': 21.978, 'min': 16.041, 'max': 29.22, 'n': 6}  work None
+sa   S2    tok/s {'median': 10.182, 'min': 8.713, 'max': 10.684, 'n': 6}  work None
+sb   P512  tok/s {'median': 16.38, 'min': 13.745, 'max': 17.059, 'n': 6}  work None
+sb   S1    tok/s {'median': 22.517, 'min': 18.493, 'max': 24.653, 'n': 6}  work None
+sb   S2    tok/s {'median': 11.525, 'min': 11.075, 'max': 12.633, 'n': 6}  work None
+S1 {'ob/sb': {'ratio': 0.976, 'beyond_noise': False}, 'ob/sa': {'ratio': 1.0, 'beyond_noise': False}, 'op/sa': {'ratio': 1.278, 'beyond_noise': False}, 'ob/ob0': {'ratio': 1.017, 'beyond_noise': False}, 'op/op0': {'ratio': 1.002, 'beyond_noise': False}, 'obp/sb': {'ratio': 1.002, 'beyond_noise': False}, 'opp/sa': {'ratio': 1.279, 'beyond_noise': False}, 'obp/ob': {'ratio': 1.027, 'beyond_noise': True}, 'opp/op': {'ratio': 1.001, 'beyond_noise': False}}
+S2 {'ob/sb': {'ratio': 1.426, 'beyond_noise': True}, 'ob/sa': {'ratio': 1.614, 'beyond_noise': True}, 'op/sa': {'ratio': 2.107, 'beyond_noise': True}, 'ob/ob0': {'ratio': 1.013, 'beyond_noise': False}, 'op/op0': {'ratio': 0.999, 'beyond_noise': False}, 'obp/sb': {'ratio': 1.395, 'beyond_noise': True}, 'opp/sa': {'ratio': 2.11, 'beyond_noise': True}, 'obp/ob': {'ratio': 0.978, 'beyond_noise': False}, 'opp/op': {'ratio': 1.001, 'beyond_noise': False}}
+P512 {'ob/sb': {'ratio': 1.006, 'beyond_noise': False}, 'ob/sa': {'ratio': 1.056, 'beyond_noise': False}, 'op/sa': {'ratio': 1.374, 'beyond_noise': False}, 'ob/ob0': {'ratio': 1.011, 'beyond_noise': False}, 'op/op0': {'ratio': 1.001, 'beyond_noise': False}, 'obp/sb': {'ratio': 1.056, 'beyond_noise': False}, 'opp/sa': {'ratio': 1.389, 'beyond_noise': False}, 'obp/ob': {'ratio': 1.05, 'beyond_noise': True}, 'opp/op': {'ratio': 1.011, 'beyond_noise': False}}
+MISS no-MTP S1 >= 1.0x Strata (b)
+PASS no-MTP S1 >= 1.0x Strata (a)
+PASS no-MTP S1 >= 1.0x Strata (b) with Q4X_PREFETCH=1 (obp, report)
+MISS work part S1 <= 22 ms
+PASS MTP rows not lower than d9228f3 beyond noise
+PASS equal RAM in every session
+PASS determinism 1 distinct per arm and prompt

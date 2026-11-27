@@ -16,7 +16,7 @@ def ours(o, name):
     p = os.path.join(o, name + '.json')
     if not os.path.exists(p):
         return None
-    d = json.load(open(p))
+    d = json.load(open(p, encoding='utf-8', errors='replace'))   # d9228f3's bench JSON: raw gen_text bytes (fixed in 8035a70)
     r = {'slots': d.get('vram_tier_slots'), 'pinned_gib': d.get('pinned_gib')}
     for s in d['summary']:
         r['dec_' + s['prompt']] = s['decode_tok_s_median']
@@ -94,7 +94,8 @@ def main():
             kb = k[:-len(n)] + b
             if R.get(k) and R.get(kb):
                 lo_n, hi_n, lo_b, hi_b = R[k][1], R[k][2], R[kb][1], R[kb][2]
-                noise[k[:-len(n) - 1] + ' new/base'] = [round(R[k][0] / R[kb][0], 3),
+                # g6: arm names in the key (with ' new/base' the MTP pair overwrote the plain pair's row)
+                noise[k[:-len(n) - 1] + f' {n}/{b}'] = [round(R[k][0] / R[kb][0], 3),
                                                         'beyond noise' if hi_n < lo_b or hi_b < lo_n else 'noise']
     res['new_vs_base'] = noise
     print(json.dumps(res, indent=1))

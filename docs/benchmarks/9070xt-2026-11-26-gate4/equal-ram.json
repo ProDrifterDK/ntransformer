@@ -1,0 +1,385 @@
+{
+ "rule": "ours Q4X_RAM_GB = min(9.87, Strata copy - 0.13) per session, Strata copy from its engine log \"RAM copy built (X GiB)\" of the same cycle; holds when ours pinned <= copy and >= min(copy, 9.94) - 0.2",
+ "all_measured_hold": true,
+ "strata_copies": {
+  "sb": {
+   "0": 10.0,
+   "1": 10.0,
+   "2": 10.0,
+   "3": 10.0,
+   "4": 10.0,
+   "5": 10.0,
+   "6": 10.0
+  },
+  "sa": {
+   "0": 10.0,
+   "1": 10.0,
+   "2": 10.0,
+   "3": 10.0,
+   "4": 10.0,
+   "5": 10.0,
+   "6": 10.0
+  },
+  "sc": {
+   "0": 8.94,
+   "1": 8.94,
+   "2": 8.94,
+   "3": 8.93,
+   "4": 8.93,
+   "5": 8.94,
+   "6": 8.94
+  }
+ },
+ "sessions": [
+  {
+   "cycle": 0,
+   "arm": "ob",
+   "partner": "c0-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 0,
+   "arm": "oa",
+   "partner": "c0-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 0,
+   "arm": "op",
+   "partner": "c0-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 0,
+   "arm": "oc",
+   "partner": "c0-sc",
+   "strata_copy_gib": 8.94,
+   "ours_Q4X_RAM_GB": 8.81,
+   "ours_pinned_gib": 8.878,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 0,
+   "arm": "oh",
+   "partner": "c0-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 1,
+   "arm": "oc",
+   "partner": "c1-sc",
+   "strata_copy_gib": 8.94,
+   "ours_Q4X_RAM_GB": 8.81,
+   "ours_pinned_gib": 8.878,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 1,
+   "arm": "op",
+   "partner": "c1-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 1,
+   "arm": "oa",
+   "partner": "c1-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 1,
+   "arm": "ob",
+   "partner": "c1-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 1,
+   "arm": "oh",
+   "partner": "c1-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 2,
+   "arm": "ob",
+   "partner": "c2-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 2,
+   "arm": "oa",
+   "partner": "c2-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 2,
+   "arm": "op",
+   "partner": "c2-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 2,
+   "arm": "oc",
+   "partner": "c2-sc",
+   "strata_copy_gib": 8.94,
+   "ours_Q4X_RAM_GB": 8.81,
+   "ours_pinned_gib": 8.878,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 2,
+   "arm": "oh",
+   "partner": "c2-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 3,
+   "arm": "oc",
+   "partner": "c3-sc",
+   "strata_copy_gib": 8.93,
+   "ours_Q4X_RAM_GB": 8.8,
+   "ours_pinned_gib": 8.869,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 3,
+   "arm": "op",
+   "partner": "c3-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 3,
+   "arm": "oa",
+   "partner": "c3-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 3,
+   "arm": "ob",
+   "partner": "c3-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 3,
+   "arm": "oh",
+   "partner": "c3-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 4,
+   "arm": "ob",
+   "partner": "c4-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 4,
+   "arm": "oa",
+   "partner": "c4-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 4,
+   "arm": "op",
+   "partner": "c4-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 4,
+   "arm": "oc",
+   "partner": "c4-sc",
+   "strata_copy_gib": 8.93,
+   "ours_Q4X_RAM_GB": 8.8,
+   "ours_pinned_gib": 8.869,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 4,
+   "arm": "oh",
+   "partner": "c4-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 5,
+   "arm": "oc",
+   "partner": "c5-sc",
+   "strata_copy_gib": 8.94,
+   "ours_Q4X_RAM_GB": 8.81,
+   "ours_pinned_gib": 8.878,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 5,
+   "arm": "op",
+   "partner": "c5-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 5,
+   "arm": "oa",
+   "partner": "c5-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 5,
+   "arm": "ob",
+   "partner": "c5-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 5,
+   "arm": "oh",
+   "partner": "c5-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 6,
+   "arm": "ob",
+   "partner": "c6-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 6,
+   "arm": "oa",
+   "partner": "c6-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 6,
+   "arm": "op",
+   "partner": "c6-sa",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 6,
+   "arm": "oc",
+   "partner": "c6-sc",
+   "strata_copy_gib": 8.94,
+   "ours_Q4X_RAM_GB": 8.81,
+   "ours_pinned_gib": 8.878,
+   "rc": 0,
+   "rule_holds": true
+  },
+  {
+   "cycle": 6,
+   "arm": "oh",
+   "partner": "c6-sb",
+   "strata_copy_gib": 10.0,
+   "ours_Q4X_RAM_GB": 9.87,
+   "ours_pinned_gib": 9.939,
+   "rc": 0,
+   "rule_holds": true
+  }
+ ]
+}
