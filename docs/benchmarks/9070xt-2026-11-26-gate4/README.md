@@ -15,7 +15,12 @@ Lane g6 of Phase 3B wave 6. Tree: `feature/qwen4exp` at d9228f3 (gate 3) with th
 - 0fb32c5 `tests/test_moe_store.cpp`, test only (see Correctness).
 
 The frozen binary is `dumps/g6/ntransformer-g6`, sha256 `2e21ae50c1e94973`. The rebuild after 0fb32c5 is byte-identical.
-That binary is what `deploy.sh` installed for the Hermes profile's server (below).
+After the gates, `scripts/deploy.sh build-hip/ntransformer 2e21ae50c1e9497384a9e715aaf7561662b10e08a1814a2bc7de35847309099f`
+(05:42:57) installed that binary as `~/.local/lib/ntransformer/ntransformer`, the path the Hermes profile's
+qwen38-ntransformer unit runs:
+- `ntransformer.sha256` reads `2e21ae50...`; `ntransformer.prev` is s6's `e757bd5b`;
+- deploy.log records commit 252a6ab (this README's later fixes are docs only);
+- the unit was inactive at deploy time, so its next start runs the gated binary.
 
 Timed window: CLEAN_BOX appeared at 2026-11-27 00:24:42. Lab A/Bs ran 00:24-03:04, the gate cycles 03:04-05:20, and
 splits plus the secondary table 05:20-05:38.
@@ -46,7 +51,7 @@ below the 0.6 x 2.59 GB/s floor. Gate 3 had no flagged cycle. The cause is the d
   against 1.88-1.99 GB/s in g5's window. File MB/token was identical (33.7 vs 34.8 on S1: same text class).
 - **Strata slowed too.** Its IQ2_XS read rate fell (sb P512 1.53 -> 1.31 GB/s, sa 1.73 -> 1.47). Its Q8_0 large
   reads barely moved (3.32 -> 3.25).
-- **Direct probe.** x6's `drive.sh`, rerun at 05:45 under the GPU lock with the box still clean
+- **Direct probe.** x6's `drive.sh`, rerun at 05:39-05:40 under the GPU lock with the box still clean
   (`dumps/g6/drive.out`): random 520 KiB O_DIRECT reads gave 2.20 / 3.23 / 2.26 / 2.24 / 2.24 GB/s at
   8 / 16 / 32 / 64 / 128 threads. x6 measured 2.89 / 3.11 / 2.99 / 2.85 / 3.47 on 11-26, on a loaded box.
 - **Not heat.** The drive was cooler than in gate 3 (median 49.9 C vs 51.9). It is 89 % full (50 GB free).
