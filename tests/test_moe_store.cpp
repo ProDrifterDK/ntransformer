@@ -813,6 +813,60 @@ void test_promote(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// y7: a decode's next-layer prefetch (transient, in rank order) and drop_predicted at the layer's readback.
+// Failure modes: in_order requests merged or queued by offset instead of rank; a routed prediction dropped; an
+// unrouted one left in the arena (it keeps an admission slot) or still read when it was queued; an unrouted one in
+// flight freed before its read lands (I2) or never freed; a dropped expert served stale bytes later.
+void test_drop_predicted(Env& env, std::string& js) {
+    std::printf("[drop_predicted] transient rank-ordered prediction: unrouted ones dropped, queued ones never read\n");
+    const int before = g_fail;
+    std::atomic<bool> hold{true};
+    std::mutex m;
+    std::vector<uint64_t> order;   // offsets in the order the reader started them
+    Reader rd(ReaderConfig{1, false, [&](const ReadRequest& q) {
+                               {
+                                   std::lock_guard<std::mutex> lk(m);
+                                   order.push_back(q.offset);
+                               }
+                               if (order.size() == 1)
+                                   while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           }});
+    const int f = rd.open_file(env.sy.path);
+    const ExpertStoreConfig sc = env.config(f, 4, 6);
+    ExpertStore s(sc, rd);   // class 0 (layers 0, 3): 3 parts per expert, one request each
+    const int32_t pred[3] = {14, 10, 12};   // rank order, not offset order
+    s.prefetch(0, pred, 3, true, true);
+    for (int i = 0; i < 5000 && order.empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto off = [&](int e, int p) { return dio_span(sc.layers[0][(size_t)p].base + (uint64_t)e * sc.layers[0][(size_t)p].stride,
+                                                         sc.layers[0][(size_t)p].len, sc.io_align).offset; };
+    {
+        std::lock_guard<std::mutex> lk(m);
+        check(order.size() == 1 && order[0] == off(14, 0), "the best-ranked prediction (14) is read first");
+    }
+    check(rd.queued() == 8, "9 unmerged requests: one in flight, 8 queued (got " + std::to_string(rd.queued()) + ")");
+    const StoreStats a = s.stats();
+    const int32_t routed[2] = {10, 40};   // 10 routed; 14 (in flight) and 12 (queued) not
+    const size_t dropped = s.drop_predicted(0, pred, 3, routed, 2);
+    const StoreStats b = s.stats();
+    check(dropped == 2, "14 and 12 dropped (got " + std::to_string(dropped) + ")");
+    check(!s.in_ram(0, 14) && !s.in_ram(0, 12) && s.in_ram(0, 10), "dropped ones left the index, the routed one kept");
+    check(b.read_requests == a.read_requests - 5, "12's 3 and 14's 2 queued requests never read");
+    hold = false;
+    s.drain_reads();
+    {
+        std::lock_guard<std::mutex> lk(m);
+        bool no12 = true;
+        for (uint64_t o : order) no12 = no12 && o != off(12, 0) && o != off(12, 1) && o != off(12, 2);
+        check(order.size() == 4 && no12, "the reader ran 14's held part and 10's 3 only (" + std::to_string(order.size()) + ")");
+    }
+    check(s.stats().read_errors == 0 && exclusive(s), "no read error, exclusive");
+    std::string src;
+    run_batch(env, s, 0, {10, 14, 12}, {}, "drop-after", &src);   // bytes checked
+    check(src.substr(src.size() - 3) == "RNN", "10 a RAM hit, the dropped ones read again (" + src + ")");
+    js += ",\"drop_predicted\":{\"dropped\":" + std::to_string(dropped) + ",\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -865,6 +919,7 @@ int main(int argc, char** argv) {
         test_rank(env, js);
         test_cancel(env, js);
         test_promote(env, js);
+        test_drop_predicted(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

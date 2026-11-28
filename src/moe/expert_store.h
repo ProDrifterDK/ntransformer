@@ -280,13 +280,17 @@ public:
     // requests still queued to DEMAND priority). Never blocks, never evicts a busy
     // or claimed slot (I2); experts already in either tier are skipped, and requests that find
     // no evictable slot are dropped. transient: the entry leaves the arena once a stream batch used it.
-    void prefetch(int layer, const int32_t* ids, int n, bool transient = false);
+    // in_order: the requests are queued in ids order, unmerged (a decode's prediction, best rank first).
+    void prefetch(int layer, const int32_t* ids, int n, bool transient = false, bool in_order = false);
     // The layer's routing is known (keep[0, n) = its experts): its transient prefetches outside keep are dropped.
     // A landed one leaves the arena; a queued merged request whose every part fills a dropped expert is taken out
     // of the reader's queue (never read); an expert with a part still in flight leaves the index now and its slot
     // returns free when that read lands (I2). Requests that also fill a kept expert are left alone. Returns the
     // experts dropped. Never changes VRAM membership (I7) and no expert anyone routes.
     size_t cancel_prefetch(int layer, const int32_t* keep, int n);
+    // The same over the experts pred[0, np) only, without scanning the arena (a decode's next-layer prediction,
+    // read transient: the predicted experts the layer does not route leave the arena or are never read).
+    size_t drop_predicted(int layer, const int32_t* pred, int np, const int32_t* keep, int n);
 
     // Blocks until every read this store submitted has finished.
     void drain_reads();

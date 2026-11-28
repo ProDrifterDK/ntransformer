@@ -8,7 +8,8 @@
 // to ExpertStore::prefetch, which reads the ones in neither tier into the RAM arena's admission
 // part at PREFETCH priority (never evicting a busy or claimed slot, never touching VRAM
 // membership: I7 rule 1-2 hold, the bits do not change). At layer l+1 the prediction is scored
-// against the routed ids (precision logged in the stats line and the bench JSON).
+// against the routed ids (precision logged in the stats line and the bench JSON) and the
+// prefetched experts the layer does not route are dropped (read transient, y7).
 
 #include "moe/expert_store.h"
 
@@ -37,9 +38,10 @@ public:
     // Non-blocking: when every word of the expected launch is in, calls store.prefetch on the
     // predicted ids of that layer and returns true (later calls return false until expect()).
     bool poll(moe::ExpertStore& store);
-    // At `layer`'s readback: scores the prediction taken for it against the routed ids and clears
-    // it; a prediction never taken counts as late.
-    void score(int layer, const int32_t* ids);
+    // At `layer`'s readback: scores the prediction taken for it against the routed ids, drops its prefetched
+    // experts the layer does not route from the store (ExpertStore::drop_predicted: the prefetches are transient) and
+    // clears it; a prediction never taken counts as late.
+    void score(int layer, const int32_t* ids, moe::ExpertStore& store);
     // After a failed step (Engine::recover): seq = the device counter; nothing expected or taken.
     void resync(uint64_t seq) {
         seq_ = seq;
@@ -51,6 +53,7 @@ private:
     const volatile int32_t* mail_ = nullptr;
     int n_used_ = 0, n_expert_ = 0, k_ = 0;
     uint64_t seq_ = 0;        // launches expected so far (the device counter's value after the last)
+    int n_issued_ = 0;        // the taken prediction's ids handed to the store (the first n_issued_ of ids_)
     int want_layer_ = -1;     // expected, not taken yet
     int have_layer_ = -1;     // taken, not scored yet
     int32_t ids_[16] = {};

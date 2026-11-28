@@ -41,14 +41,20 @@ bool NextLayerPrefetch::poll(moe::ExpertStore& store) {
         miss_[k] = k < n && !store.in_vram(have_layer_, ids[k]);
     }
     ++st_.taken;
-    if (n) store.prefetch(have_layer_, ids, std::min(n, k_));
+    // transient, in rank order: score() drops the ones the layer does not route (y7)
+    n_issued_ = std::min(n, k_);
+    if (n) store.prefetch(have_layer_, ids, n_issued_, true, true);
     return true;
 }
 
-void NextLayerPrefetch::score(int layer, const int32_t* ids) {
+void NextLayerPrefetch::score(int layer, const int32_t* ids, moe::ExpertStore& store) {
     if (want_layer_ == layer) want_layer_ = -1;   // late: the routed ids are here first
     if (have_layer_ != layer) return;
     have_layer_ = -1;
+    // The prefetched experts this layer does not route leave the arena now, or are never read when still queued, so
+    // wrong guesses do not keep admission slots (they evicted the experts later requests hit: y7, P512 prompt reads
+    // 9.58 -> 9.84 GB after a prefetching decode). The routed ones stay as regular arena entries.
+    if (n_issued_) store.drop_predicted(layer, ids_, n_issued_, ids, n_used_);
     for (int k = 0; k < n_used_ && ids_[k] >= 0; ++k) {
         bool routed = false;
         for (int j = 0; j < n_used_; ++j) routed = routed || ids[j] == ids_[k];

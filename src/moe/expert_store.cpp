@@ -1160,7 +1160,7 @@ struct ExpertStore::Impl {
         if (cfg.check_invariants) check_state(nullptr, 0, true);
     }
 
-    void prefetch(int layer, const int32_t* ids, int n, bool transient) {
+    void prefetch(int layer, const int32_t* ids, int n, bool transient, bool in_order) {
         std::lock_guard<std::mutex> lk(mu);
         const uint64_t digest = st.vram_digest;
         std::vector<std::pair<int, size_t>> reads;
@@ -1175,7 +1175,12 @@ struct ExpertStore::Impl {
             ++st.prefetch_issued;
             reads.emplace_back(ci, s);
         }
-        submit_batch(reads, ReadPriority::Prefetch, false);   // chunking is for demand reads only: merge as without it
+        // Chunking is for demand reads only: the parts merge as without it, unless in_order (a decode's next-layer
+        // prefetch: the experts are queued in the caller's order, the predictions' rank, best first, so under the
+        // reader's PREFETCH cap the likelier ones are read first; its experts seldom touch, merging gains little)
+        if (!in_order) submit_batch(reads, ReadPriority::Prefetch, false);
+        else
+            for (const auto& r : reads) submit_reads(r.first, r.second, ReadPriority::Prefetch, false);
         if (cfg.check_invariants) {
             NT_STORE_INVARIANT(st.vram_digest == digest, "I7", "prefetch changed VRAM membership");
             if (!active) check_state(nullptr, 0, true);
@@ -1189,18 +1194,47 @@ struct ExpertStore::Impl {
         const int ci = layer_cls[(size_t)layer];
         SlotClass& c = cls[(size_t)ci];
         // the layer's transient prefetches it does not route (admission part only, unclaimed)
-        std::vector<uint8_t> drop(c.ram.size(), 0);
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
-            const RamSlot& r = c.ram[s];
-            if (r.state == RamState::Free || r.state == RamState::Failed || r.claimed || !r.transient || r.cancelled ||
-                r.key == UINT64_MAX || layer_of(r.key) != layer || kept[(size_t)(r.key % (uint64_t)cfg.n_experts)])
-                continue;
-            drop[s] = 1;
+        std::vector<size_t> slots;
+        for (size_t s = c.ram_profile; s < c.ram.size(); ++s)
+            if (droppable(c.ram[s], layer, kept)) slots.push_back(s);
+        return drop_transient(ci, slots);
+    }
+
+    // The same for the experts pred[0, np) only (a decode's next-layer prediction): no scan of the arena.
+    size_t drop_predicted(int layer, const int32_t* pred, int np, const int32_t* keep, int n) {
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<uint8_t> kept((size_t)cfg.n_experts, 0);
+        for (int k = 0; k < n; ++k) kept[(size_t)(key_of(layer, keep[k]) % (uint64_t)cfg.n_experts)] = 1;
+        const int ci = layer_cls[(size_t)layer];
+        SlotClass& c = cls[(size_t)ci];
+        std::vector<size_t> slots;
+        for (int k = 0; k < np; ++k) {
+            const size_t s = ram_find(c, key_of(layer, pred[k]));
+            if (s != npos && s >= c.ram_profile && droppable(c.ram[s], layer, kept) &&
+                std::find(slots.begin(), slots.end(), s) == slots.end())
+                slots.push_back(s);
         }
+        return slots.empty() ? 0 : drop_transient(ci, slots);
+    }
+
+    // A transient prefetch of `layer` that its routing (kept[expert] != 0) does not use, unclaimed and not dropped yet.
+    bool droppable(const RamSlot& r, int layer, const std::vector<uint8_t>& kept) const {
+        return r.state != RamState::Free && r.state != RamState::Failed && !r.claimed && r.transient && !r.cancelled &&
+               r.key != UINT64_MAX && layer_of(r.key) == layer && !kept[(size_t)(r.key % (uint64_t)cfg.n_experts)];
+    }
+
+    // Drops the transient prefetches in class ci's admission slots `slots` (caller holds mu; each droppable):
+    // landed ones leave the arena now, queued requests that fill only dropped slots are taken out of the reader's
+    // queue (never read), an expert with a part still in flight leaves the index and its slot returns free when that
+    // read lands (I2). Returns the experts dropped.
+    size_t drop_transient(int ci, const std::vector<size_t>& slots) {
+        SlotClass& c = cls[(size_t)ci];
+        std::unordered_map<size_t, uint8_t> drop;   // slot -> still to drop
+        for (size_t s : slots) drop[s] = 1;
         size_t n_drop = 0;
         // landed ones leave the arena now (no consumer will come for them)
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s)
-            if (drop[s] && c.ram[s].state == RamState::Ready && event_done(c.ram[s].fence, c.ram[s].fence_set)) {
+        for (size_t s : slots)
+            if (c.ram[s].state == RamState::Ready && event_done(c.ram[s].fence, c.ram[s].fence_set)) {
                 free_ram(c, s);
                 drop[s] = 0;
                 ++n_drop;
@@ -1212,11 +1246,13 @@ struct ExpertStore::Impl {
                 if (!(q.tag & kPfTag)) return false;
                 auto it = pf_reqs.find(q.tag);
                 if (it == pf_reqs.end()) return false;
-                for (const PfPart& x : it->second)
-                    if (x.ci != ci || !drop[x.s]) return false;
+                for (const PfPart& x : it->second) {
+                    auto d = drop.find(x.s);
+                    if (x.ci != ci || d == drop.end() || !d->second) return false;
+                }
                 return true;
             });
-        std::vector<uint8_t> touched(c.ram.size(), 0);
+        std::unordered_map<size_t, uint8_t> touched;
         for (const io::ReadRequest& q : gone) {
             auto it = pf_reqs.find(q.tag);
             for (const PfPart& x : it->second) {
@@ -1232,8 +1268,8 @@ struct ExpertStore::Impl {
             pf_reqs.erase(it);
         }
         // every other dropped expert is still reading (some or all of its parts in flight): it leaves the index too
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
-            if ((!touched[s] && !drop[s]) || c.ram[s].state != RamState::Reading) continue;
+        for (size_t s : slots) {
+            if ((!touched.count(s) && !drop[s]) || c.ram[s].state != RamState::Reading) continue;
             RamSlot& r = c.ram[s];
             c.ram_idx.erase(r.key);   // unindexed now; its slot is reusable once state is Free (I2)
             ++n_drop;
@@ -1564,6 +1600,10 @@ size_t ExpertStore::cancel_prefetch(int layer, const int32_t* keep, int n) {
     return impl_->cancel_prefetch(layer, keep, n);
 }
 
+size_t ExpertStore::drop_predicted(int layer, const int32_t* pred, int np, const int32_t* keep, int n) {
+    return impl_->drop_predicted(layer, pred, np, keep, n);
+}
+
 void ExpertStore::cancel_batch() {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->active) return;
@@ -1571,8 +1611,8 @@ void ExpertStore::cancel_batch() {
     if (impl_->cfg.check_invariants) impl_->check_state(nullptr, 0, true);
 }
 
-void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient) {
-    impl_->prefetch(layer, ids, n, transient);
+void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient, bool in_order) {
+    impl_->prefetch(layer, ids, n, transient, in_order);
 }
 
 void ExpertStore::drain_reads() {

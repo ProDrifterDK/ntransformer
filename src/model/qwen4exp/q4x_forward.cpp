@@ -517,12 +517,9 @@ struct OwnVram {
 // Q4X_PREFETCH_INFLIGHT default (y7, docs/benchmarks/9070xt-2026-11-28-y7).
 constexpr int kPrefetchInflightDefault = 2;
 
-// Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
-// row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
-bool prefetch_enabled(const moe::Plan& p) {
-    const char* v = std::getenv("Q4X_PREFETCH");
-    return p.prefetch && p.ssd_bytes > 0 && v && std::strcmp(v, "1") == 0;
-}
+// Next-layer prefetch (Q10): the plan has an SSD tier and prefetches (moe/planner.h: on by default for experts of
+// at most 3 MB without MTP, y7; Q4X_PREFETCH=0/1 decides otherwise).
+bool prefetch_enabled(const moe::Plan& p) { return p.prefetch && p.ssd_bytes > 0; }
 
 // Appends a reason to a plan (the planner's fixed array; dropped when full).
 void plan_reason(moe::Plan* p, const std::string& s) {
@@ -675,11 +672,9 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     else if (opt->profile_out.empty()) opt->profile_out = default_profile_path(ld);
     plan_reason(&p, opt->profile_out.empty() ? std::string("learned profile not written (Q4X_PROFILE_OUT=none)")
                                              : "learned profile written on exit to " + opt->profile_out);
-    // Q10 measured prefetch below its 5 % bar: the planner's SSD-tier default stays, the engine runs
-    // it only with Q4X_PREFETCH=1 (prefetch_enabled).
     if (p.ssd_bytes > 0)
-        plan_reason(&p, prefetch_enabled(p) ? "next-layer prefetch on (Q4X_PREFETCH=1)"
-                                            : "next-layer prefetch off (Q4X_PREFETCH=1 turns it on; Q10 measured it below 5 %)");
+        plan_reason(&p, prefetch_enabled(p) ? "next-layer prefetch on (experts <= 3 MB, no MTP, or Q4X_PREFETCH=1; 0 turns it off)"
+                                            : "next-layer prefetch off (experts > 3 MB or MTP; Q4X_PREFETCH=1 turns it on)");
     const std::string approx = approximate_modes(*opt);
     plan_reason(&p, approx.empty() ? std::string("exact: no approximate mode")
                                    : "approximate: " + approx + " (the output differs from exact mode)");
@@ -2248,7 +2243,7 @@ struct Engine::Impl {
         }
         // Q10: score the prediction made during layer l - 1; layer l + 1's is the next launch.
         const bool predict = prefetch_on && l + 1 < cfg.n_layers;
-        if (prefetch_on) pf.score(l, h_ids);
+        if (prefetch_on) pf.score(l, h_ids, *streamer);
         if (predict) pf.expect(l + 1);
 
         // Q4X_ROUTE_TAIL_SKIP (approximate, Strata's rule for a one-token window): an expert at rank
@@ -2313,7 +2308,8 @@ struct Engine::Impl {
             const ExpertRef& r = streamer->ref(k);
             batch_io = batch_io || (r.cpu ? !r.host_ready : !r.uploaded);
         }
-        if (predict && !batch_io) pf.poll(*streamer);
+        static const bool pf_early = [] { const char* v = std::getenv("Q4X_PREFETCH_EARLY"); return v && *v == '1'; }();   // y7 A/B (temporary)
+        if (predict && (!batch_io || pf_early)) pf.poll(*streamer);
         double drain_s = 0;
         if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert usable before any compute
             const auto t0 = Clock::now();

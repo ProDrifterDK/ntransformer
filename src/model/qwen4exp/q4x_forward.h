@@ -52,8 +52,9 @@
 //   Q4X_PREFETCH     1: next-layer prefetch (Q10, q4x_prefetch.h): layer l+1's router on layer
 //                    l's FFN input picks the experts read into the RAM arena during layer l; the
 //                    prediction precision is in the stats line. Same bits either way (I7).
-//                    Default 0 (below Q10's 5 % bar, see the README above); with 1 it runs only
-//                    when the plan has an SSD tier. A demand batch that routes a predicted expert
+//                    Default (y7): on when the plan has an SSD tier, experts of at most 3 MB
+//                    (moe::kReadersLargeExpertBytes) and MTP off; 0 / 1 force it off / on (on still needs
+//                    an SSD tier). Q10 measured Q8_0 9-22 % slower with it. A demand batch that routes a predicted expert
 //                    moves its prefetch reads still queued to demand priority (moe/expert_store.h)
 //   Q4X_PREFETCH_INFLIGHT  0-64: prefetch reads in flight at once during a decode step (default 2;
 //                    0 = no cap); the drive shares its bandwidth with the reads it holds, so fewer
