@@ -33,7 +33,7 @@
 //   Q4X_PROFILE_OUT  where the CLI writes the learned STRP profile on exit (Strata's #477 ranking:
 //                    VRAM experts, then the session's routing counts, then the loaded profile);
 //                    default the Q4X_PROFILE default path above; none = not written
-//   Q4X_READERS      reader threads (default: the plan's, moe::kReadersDefault = 16, when it has an SSD
+//   Q4X_READERS      reader threads (default: the plan's, moe::kReadersDefault = 32, when it has an SSD
 //                    tier; else 6)
 //   Q4X_READ_MERGE_KB  largest merged read in KiB (default 4096; 0 = off): the reads one expert batch or
 //                    prefetch issues are sorted by offset and touching parts (the same matrix of
