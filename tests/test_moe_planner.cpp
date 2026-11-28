@@ -451,6 +451,20 @@ void test_table(const platform::HwProbe& a, const platform::HwProbe& b) {
           "Q8_0 MTP off keeps the head's VRAM: %ld vs %ld slots", total(m8.vram_slots, 48), total(p8.vram_slots, 48));
     std::printf("MTP predicted gain on Box A2: IQ2_XS %.3f (depth %d), Q8_0 %.3f (depth %d)\n", mi.mtp_gain,
                 mi.mtp_depth, m8.mtp_gain, m8.mtp_depth);
+    // y7: next-layer prefetch is on by default only with an SSD tier, experts of at most kReadersLargeExpertBytes and
+    // MTP off (docs/benchmarks/9070xt-2026-11-28-y7); Q4X_PREFETCH (Overrides::prefetch) wins either way.
+    // Failure modes: Q8_0's large experts prefetching (measured -9..-22 %), an MTP plan prefetching, the override
+    // ignored.
+    const Plan pi = plan_moe(fixture_iq2_xs(), a, o10);
+    CHECK(pi.ssd_bytes > 0 && p8.ssd_bytes > 0 && mi.ssd_bytes > 0, "Box A2 R2 plans have an SSD tier");
+    CHECK(pi.prefetch && pi.mtp_depth == 0, "IQ2_XS R2 without MTP: prefetch on by default");
+    CHECK(!p8.prefetch, "Q8_0 R2 (experts > %llu B): prefetch off by default", (unsigned long long)kReadersLargeExpertBytes);
+    CHECK(!mi.prefetch, "IQ2_XS R2 with MTP depth %d: prefetch off by default", mi.mtp_depth);
+    Overrides on = o10, off = o10;
+    on.prefetch = 1;
+    off.prefetch = 0;
+    CHECK(plan_moe(fixture_q8_0(), a, on).prefetch && !plan_moe(fixture_iq2_xs(), a, off).prefetch,
+          "Q4X_PREFETCH=1 / 0 override the default");
 }
 
 // The three split modes and the share modes on Box A2 IQ2_XS (F5, F6).

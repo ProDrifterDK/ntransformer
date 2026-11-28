@@ -1,0 +1,288 @@
+{
+ "note": "untimed (ionice -c 3, no CLEAN_BOX), gate budgets, one warm-up + one measured pass per session",
+ "arms": {
+  "gated d46fb77 (g7 binary)": {
+   "S1": {
+    "n": 3,
+    "tok_s": 24.613,
+    "range": [
+     24.57,
+     24.65
+    ],
+    "work_ms": 23.8,
+    "ssd_wait_ms": 16.4,
+    "file_mb_per_token": 35.1,
+    "prompt_s": 0.273,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 3,
+    "tok_s": 18.953,
+    "range": [
+     18.95,
+     18.99
+    ],
+    "work_ms": 25.25,
+    "ssd_wait_ms": 27.03,
+    "file_mb_per_token": 60.7,
+    "prompt_s": 0.474,
+    "distinct_outputs": 1
+   },
+   "P512": {
+    "n": 3,
+    "tok_s": 19.079,
+    "range": [
+     19.07,
+     19.13
+    ],
+    "work_ms": 26.11,
+    "ssd_wait_ms": 25.79,
+    "file_mb_per_token": 57.0,
+    "prompt_s": 2.397,
+    "distinct_outputs": 1
+   }
+  },
+  "y7 final (bcf4cb0, v8)": {
+   "S1": {
+    "n": 7,
+    "tok_s": 26.97,
+    "range": [
+     26.88,
+     28.1
+    ],
+    "work_ms": 25.02,
+    "ssd_wait_ms": 11.59,
+    "file_mb_per_token": 56.2,
+    "prompt_s": 0.28,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 7,
+    "tok_s": 20.76,
+    "range": [
+     20.7,
+     21.34
+    ],
+    "work_ms": 26.47,
+    "ssd_wait_ms": 21.19,
+    "file_mb_per_token": 91.9,
+    "prompt_s": 0.457,
+    "distinct_outputs": 1
+   },
+   "P512": {
+    "n": 7,
+    "tok_s": 21.285,
+    "range": [
+     20.17,
+     21.47
+    ],
+    "work_ms": 27.63,
+    "ssd_wait_ms": 18.83,
+    "file_mb_per_token": 86.4,
+    "prompt_s": 2.277,
+    "distinct_outputs": 1
+   }
+  },
+  "y7 final, old read defaults (Q4X_PREFETCH=0 Q4X_READ_CHUNK_KB=-1)": {
+   "S1": {
+    "n": 3,
+    "tok_s": 24.629,
+    "range": [
+     24.57,
+     24.68
+    ],
+    "work_ms": 23.94,
+    "ssd_wait_ms": 16.38,
+    "file_mb_per_token": 35.1,
+    "prompt_s": 0.281,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 3,
+    "tok_s": 18.967,
+    "range": [
+     18.94,
+     19.02
+    ],
+    "work_ms": 25.16,
+    "ssd_wait_ms": 26.93,
+    "file_mb_per_token": 60.7,
+    "prompt_s": 0.468,
+    "distinct_outputs": 1
+   },
+   "P512": {
+    "n": 3,
+    "tok_s": 19.134,
+    "range": [
+     19.12,
+     19.2
+    ],
+    "work_ms": 25.94,
+    "ssd_wait_ms": 25.7,
+    "file_mb_per_token": 57.0,
+    "prompt_s": 2.313,
+    "distinct_outputs": 1
+   }
+  },
+  "MTP depth 3, y7 final": {
+   "S1": {
+    "n": 2,
+    "tok_s": 32.12,
+    "range": [
+     32.04,
+     32.2
+    ],
+    "work_ms": 12.9,
+    "ssd_wait_ms": 16.61,
+    "file_mb_per_token": 41.5,
+    "prompt_s": 0.296,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 2,
+    "tok_s": 25.198,
+    "range": [
+     25.18,
+     25.21
+    ],
+    "work_ms": 12.82,
+    "ssd_wait_ms": 25.14,
+    "file_mb_per_token": 68.7,
+    "prompt_s": 0.484,
+    "distinct_outputs": 1
+   },
+   "P512": {
+    "n": 2,
+    "tok_s": 25.263,
+    "range": [
+     25.25,
+     25.28
+    ],
+    "work_ms": 13.54,
+    "ssd_wait_ms": 24.25,
+    "file_mb_per_token": 63.3,
+    "prompt_s": 2.434,
+    "distinct_outputs": 1
+   }
+  },
+  "MTP depth 3, gated": {
+   "S1": {
+    "n": 2,
+    "tok_s": 32.162,
+    "range": [
+     32.05,
+     32.27
+    ],
+    "work_ms": 12.77,
+    "ssd_wait_ms": 16.7,
+    "file_mb_per_token": 41.5,
+    "prompt_s": 0.289,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 2,
+    "tok_s": 25.196,
+    "range": [
+     25.13,
+     25.26
+    ],
+    "work_ms": 12.71,
+    "ssd_wait_ms": 25.25,
+    "file_mb_per_token": 68.7,
+    "prompt_s": 0.495,
+    "distinct_outputs": 1
+   },
+   "P512": {
+    "n": 2,
+    "tok_s": 25.14,
+    "range": [
+     25.09,
+     25.19
+    ],
+    "work_ms": 13.65,
+    "ssd_wait_ms": 24.32,
+    "file_mb_per_token": 63.3,
+    "prompt_s": 2.545,
+    "distinct_outputs": 1
+   }
+  },
+  "Q8_0 S1/S2, y7 final": {
+   "S1": {
+    "n": 2,
+    "tok_s": 4.955,
+    "range": [
+     4.89,
+     5.02
+    ],
+    "work_ms": 60.24,
+    "ssd_wait_ms": 140.91,
+    "file_mb_per_token": 672.3,
+    "prompt_s": 1.355,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 2,
+    "tok_s": 3.628,
+    "range": [
+     3.48,
+     3.78
+    ],
+    "work_ms": 63.83,
+    "ssd_wait_ms": 211.82,
+    "file_mb_per_token": 1055.8,
+    "prompt_s": 2.188,
+    "distinct_outputs": 1
+   }
+  },
+  "Q8_0 S1/S2, gated": {
+   "S1": {
+    "n": 2,
+    "tok_s": 4.902,
+    "range": [
+     4.89,
+     4.91
+    ],
+    "work_ms": 61.31,
+    "ssd_wait_ms": 141.99,
+    "file_mb_per_token": 672.3,
+    "prompt_s": 1.361,
+    "distinct_outputs": 1
+   },
+   "S2": {
+    "n": 2,
+    "tok_s": 3.753,
+    "range": [
+     3.71,
+     3.79
+    ],
+    "work_ms": 54.06,
+    "ssd_wait_ms": 212.0,
+    "file_mb_per_token": 1055.8,
+    "prompt_s": 2.196,
+    "distinct_outputs": 1
+   }
+  }
+ },
+ "projection_onto_gate5": {
+  "S1": {
+   "y7/gated": 1.0958,
+   "projected_tok_s": 27.33,
+   "projected_vs_strata_b": 1.079
+  },
+  "S2": {
+   "y7/gated": 1.0953,
+   "projected_tok_s": 21.04,
+   "projected_vs_strata_b": 1.479
+  },
+  "P512": {
+   "y7/gated": 1.1156,
+   "projected_tok_s": 21.58,
+   "projected_vs_strata_b": 0.975
+  },
+  "geomean_vs_strata_b": 1.159,
+  "P512_prompt": {
+   "gated/y7 time": 1.0527,
+   "projected_vs_strata_b": 1.006
+  }
+ }
+}

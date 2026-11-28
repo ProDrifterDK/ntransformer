@@ -646,8 +646,9 @@ struct ExpertStore::Impl {
         cv.notify_all();
     }
 
-    // Caller holds mu; slot s of class ci is in READING state with key set.
-    void submit_reads(int ci, size_t s, ReadPriority prio) {
+    // Caller holds mu; slot s of class ci is in READING state with key set. chunk == false: no adaptive chunking
+    // (a stream batch's reads).
+    void submit_reads(int ci, size_t s, ReadPriority prio, bool chunk = true) {
         SlotClass& c = cls[(size_t)ci];
         RamSlot& r = c.ram[s];
         const uint64_t e = r.key % (uint64_t)cfg.n_experts;
@@ -657,7 +658,8 @@ struct ExpertStore::Impl {
         // Adaptive chunking: idle readers this expert's parts alone would not keep busy.
         const int np = (int)parts.size();
         const int idle = reader.threads() - inflight_reads;
-        const int pieces = !cfg.read_chunk && cfg.chunk_min && prio == ReadPriority::Demand && idle > np ? idle / np : 1;
+        const int pieces =
+            chunk && !cfg.read_chunk && cfg.chunk_min && prio == ReadPriority::Demand && idle > np ? idle / np : 1;
         int total = 0;
         for (size_t p = 0; p < parts.size(); ++p) {
             const auto& t = parts[p];
@@ -687,13 +689,26 @@ struct ExpertStore::Impl {
                 q.prio = prio;
                 q.tag = s;
                 const int pi = (int)p;
-                q.on_done = [this, ci, s, pi](const ReadRequest&, std::exception_ptr err) { part_done(ci, s, pi, err); };
+                if (prio == ReadPriority::Prefetch) {   // cancellable / promotable while queued, as submit_batch's
+                    q.tag = kPfTag | ++pf_seq;
+                    pf_reqs[q.tag].push_back(PfPart{ci, s, pi});
+                    q.on_done = [this, ci, s, pi, tag = q.tag](const ReadRequest&, std::exception_ptr err) {
+                        {
+                            std::lock_guard<std::mutex> lk(mu);
+                            pf_reqs.erase(tag);
+                        }
+                        part_done(ci, s, pi, err);
+                    };
+                } else {
+                    q.on_done = [this, ci, s, pi](const ReadRequest&, std::exception_ptr err) { part_done(ci, s, pi, err); };
+                }
                 ++inflight_reads;
                 ++st.read_requests;
                 st.read_bytes += q.len;
                 try {
                     reader.submit(q, nullptr);
                 } catch (...) {
+                    if (prio == ReadPriority::Prefetch) pf_reqs.erase(q.tag);
                     // Rejected synchronously (I5 check): account it as a failed request so the
                     // failure surfaces through the normal completion path.
                     const auto err = std::current_exception();
@@ -713,9 +728,11 @@ struct ExpertStore::Impl {
     // Submits the file reads of `slots` (each READING with its key set; caller holds mu). With merge_max
     // (and no read chunking) the parts are sorted by file offset and the ones whose aligned spans touch
     // are read in one request of at most merge_max bytes; otherwise one request per part (submit_reads).
-    void submit_batch(const std::vector<std::pair<int, size_t>>& slots, ReadPriority prio) {
-        if (!cfg.merge_max || cfg.read_chunk || cfg.chunk_min || slots.size() < 2) {
-            for (const auto& cs : slots) submit_reads(cs.first, cs.second, prio);
+    // chunk == false (a stream batch: the prompt reads hundreds of parts per layer, every reader is busy and merged
+    // requests read faster): adaptive chunking (chunk_min) is off and the parts merge as without it.
+    void submit_batch(const std::vector<std::pair<int, size_t>>& slots, ReadPriority prio, bool chunk = true) {
+        if (!cfg.merge_max || cfg.read_chunk || (chunk && cfg.chunk_min) || slots.size() < 2) {
+            for (const auto& cs : slots) submit_reads(cs.first, cs.second, prio, chunk);
             return;
         }
         struct Span { int file; uint64_t off; size_t len; int ci; size_t s; int p; };
@@ -792,6 +809,27 @@ struct ExpertStore::Impl {
                 }
             }
             i = j;
+        }
+    }
+
+    // A demand batch waits on prefetch reads of class ci's slots `slots` (caller holds mu): their requests still in
+    // the reader's PREFETCH queue (not started) are moved to DEMAND priority, so they are read before any other
+    // prefetch (Reader::set_prefetch_cap may hold them back otherwise). Same request, same completion, same bytes;
+    // a request in flight is left alone. Timing only (I7).
+    void promote_prefetches(int ci, const std::vector<size_t>& slots) {
+        if (slots.empty()) return;
+        std::vector<io::ReadRequest> up = reader.cancel_queued(ReadPriority::Prefetch, [&](const io::ReadRequest& q) {
+            if (!(q.tag & kPfTag)) return false;
+            auto it = pf_reqs.find(q.tag);
+            if (it == pf_reqs.end()) return false;
+            for (const PfPart& x : it->second)
+                if (x.ci == ci && std::find(slots.begin(), slots.end(), x.s) != slots.end()) return true;
+            return false;
+        });
+        for (io::ReadRequest& q : up) {
+            q.prio = ReadPriority::Demand;
+            reader.submit(q, nullptr);   // validated once already: cannot be rejected
+            ++st.prefetch_promoted;
         }
     }
 
@@ -962,6 +1000,7 @@ struct ExpertStore::Impl {
         items.assign((size_t)n, Item{});
         pending.clear();
         std::vector<std::pair<int, size_t>> reads;   // the batch's file reads, submitted together (merged)
+        std::vector<size_t> promote;                  // RAM slots of the batch still being read by a prefetch
         bool submitted = false;
         try {
             // VRAM hits first: they are reserved for this batch before any miss picks a victim,
@@ -1021,6 +1060,7 @@ struct ExpertStore::Impl {
                         }
                     } else {
                         ++st.demand_waits_on_prefetch;
+                        if (!stream_batch) promote.push_back(rs);
                         pending.push_back(k);
                     }
                     continue;
@@ -1034,7 +1074,8 @@ struct ExpertStore::Impl {
                 pending.push_back(k);
             }
             submitted = true;
-            submit_batch(reads, ReadPriority::Demand);
+            submit_batch(reads, ReadPriority::Demand, !stream_batch);
+            promote_prefetches(ci, promote);
         } catch (...) {
             if (!submitted)   // slots taken for reads never issued: nothing will complete them
                 for (const auto& cs : reads) free_ram(cls[(size_t)cs.first], cs.second);
@@ -1119,7 +1160,7 @@ struct ExpertStore::Impl {
         if (cfg.check_invariants) check_state(nullptr, 0, true);
     }
 
-    void prefetch(int layer, const int32_t* ids, int n, bool transient) {
+    void prefetch(int layer, const int32_t* ids, int n, bool transient, bool in_order) {
         std::lock_guard<std::mutex> lk(mu);
         const uint64_t digest = st.vram_digest;
         std::vector<std::pair<int, size_t>> reads;
@@ -1134,7 +1175,12 @@ struct ExpertStore::Impl {
             ++st.prefetch_issued;
             reads.emplace_back(ci, s);
         }
-        submit_batch(reads, ReadPriority::Prefetch);
+        // Chunking is for demand reads only: the parts merge as without it, unless in_order (a decode's next-layer
+        // prefetch: the experts are queued in the caller's order, the predictions' rank, best first, so under the
+        // reader's PREFETCH cap the likelier ones are read first; its experts seldom touch, merging gains little)
+        if (!in_order) submit_batch(reads, ReadPriority::Prefetch, false);
+        else
+            for (const auto& r : reads) submit_reads(r.first, r.second, ReadPriority::Prefetch, false);
         if (cfg.check_invariants) {
             NT_STORE_INVARIANT(st.vram_digest == digest, "I7", "prefetch changed VRAM membership");
             if (!active) check_state(nullptr, 0, true);
@@ -1148,18 +1194,47 @@ struct ExpertStore::Impl {
         const int ci = layer_cls[(size_t)layer];
         SlotClass& c = cls[(size_t)ci];
         // the layer's transient prefetches it does not route (admission part only, unclaimed)
-        std::vector<uint8_t> drop(c.ram.size(), 0);
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
-            const RamSlot& r = c.ram[s];
-            if (r.state == RamState::Free || r.state == RamState::Failed || r.claimed || !r.transient || r.cancelled ||
-                r.key == UINT64_MAX || layer_of(r.key) != layer || kept[(size_t)(r.key % (uint64_t)cfg.n_experts)])
-                continue;
-            drop[s] = 1;
+        std::vector<size_t> slots;
+        for (size_t s = c.ram_profile; s < c.ram.size(); ++s)
+            if (droppable(c.ram[s], layer, kept)) slots.push_back(s);
+        return drop_transient(ci, slots);
+    }
+
+    // The same for the experts pred[0, np) only (a decode's next-layer prediction): no scan of the arena.
+    size_t drop_predicted(int layer, const int32_t* pred, int np, const int32_t* keep, int n) {
+        std::lock_guard<std::mutex> lk(mu);
+        std::vector<uint8_t> kept((size_t)cfg.n_experts, 0);
+        for (int k = 0; k < n; ++k) kept[(size_t)(key_of(layer, keep[k]) % (uint64_t)cfg.n_experts)] = 1;
+        const int ci = layer_cls[(size_t)layer];
+        SlotClass& c = cls[(size_t)ci];
+        std::vector<size_t> slots;
+        for (int k = 0; k < np; ++k) {
+            const size_t s = ram_find(c, key_of(layer, pred[k]));
+            if (s != npos && s >= c.ram_profile && droppable(c.ram[s], layer, kept) &&
+                std::find(slots.begin(), slots.end(), s) == slots.end())
+                slots.push_back(s);
         }
+        return slots.empty() ? 0 : drop_transient(ci, slots);
+    }
+
+    // A transient prefetch of `layer` that its routing (kept[expert] != 0) does not use, unclaimed and not dropped yet.
+    bool droppable(const RamSlot& r, int layer, const std::vector<uint8_t>& kept) const {
+        return r.state != RamState::Free && r.state != RamState::Failed && !r.claimed && r.transient && !r.cancelled &&
+               r.key != UINT64_MAX && layer_of(r.key) == layer && !kept[(size_t)(r.key % (uint64_t)cfg.n_experts)];
+    }
+
+    // Drops the transient prefetches in class ci's admission slots `slots` (caller holds mu; each droppable):
+    // landed ones leave the arena now, queued requests that fill only dropped slots are taken out of the reader's
+    // queue (never read), an expert with a part still in flight leaves the index and its slot returns free when that
+    // read lands (I2). Returns the experts dropped.
+    size_t drop_transient(int ci, const std::vector<size_t>& slots) {
+        SlotClass& c = cls[(size_t)ci];
+        std::unordered_map<size_t, uint8_t> drop;   // slot -> still to drop
+        for (size_t s : slots) drop[s] = 1;
         size_t n_drop = 0;
         // landed ones leave the arena now (no consumer will come for them)
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s)
-            if (drop[s] && c.ram[s].state == RamState::Ready && event_done(c.ram[s].fence, c.ram[s].fence_set)) {
+        for (size_t s : slots)
+            if (c.ram[s].state == RamState::Ready && event_done(c.ram[s].fence, c.ram[s].fence_set)) {
                 free_ram(c, s);
                 drop[s] = 0;
                 ++n_drop;
@@ -1171,11 +1246,13 @@ struct ExpertStore::Impl {
                 if (!(q.tag & kPfTag)) return false;
                 auto it = pf_reqs.find(q.tag);
                 if (it == pf_reqs.end()) return false;
-                for (const PfPart& x : it->second)
-                    if (x.ci != ci || !drop[x.s]) return false;
+                for (const PfPart& x : it->second) {
+                    auto d = drop.find(x.s);
+                    if (x.ci != ci || d == drop.end() || !d->second) return false;
+                }
                 return true;
             });
-        std::vector<uint8_t> touched(c.ram.size(), 0);
+        std::unordered_map<size_t, uint8_t> touched;
         for (const io::ReadRequest& q : gone) {
             auto it = pf_reqs.find(q.tag);
             for (const PfPart& x : it->second) {
@@ -1191,8 +1268,8 @@ struct ExpertStore::Impl {
             pf_reqs.erase(it);
         }
         // every other dropped expert is still reading (some or all of its parts in flight): it leaves the index too
-        for (size_t s = c.ram_profile; s < c.ram.size(); ++s) {
-            if ((!touched[s] && !drop[s]) || c.ram[s].state != RamState::Reading) continue;
+        for (size_t s : slots) {
+            if ((!touched.count(s) && !drop[s]) || c.ram[s].state != RamState::Reading) continue;
             RamSlot& r = c.ram[s];
             c.ram_idx.erase(r.key);   // unindexed now; its slot is reusable once state is Free (I2)
             ++n_drop;
@@ -1523,6 +1600,10 @@ size_t ExpertStore::cancel_prefetch(int layer, const int32_t* keep, int n) {
     return impl_->cancel_prefetch(layer, keep, n);
 }
 
+size_t ExpertStore::drop_predicted(int layer, const int32_t* pred, int np, const int32_t* keep, int n) {
+    return impl_->drop_predicted(layer, pred, np, keep, n);
+}
+
 void ExpertStore::cancel_batch() {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->active) return;
@@ -1530,8 +1611,8 @@ void ExpertStore::cancel_batch() {
     if (impl_->cfg.check_invariants) impl_->check_state(nullptr, 0, true);
 }
 
-void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient) {
-    impl_->prefetch(layer, ids, n, transient);
+void ExpertStore::prefetch(int layer, const int32_t* ids, int n, bool transient, bool in_order) {
+    impl_->prefetch(layer, ids, n, transient, in_order);
 }
 
 void ExpertStore::drain_reads() {

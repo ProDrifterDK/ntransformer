@@ -319,7 +319,10 @@ Plan plan_moe(const MoeFootprint& fp, const platform::HwProbe& hw, const Overrid
         uint64_t eb = 0;
         for (int l = 0; l < fp.n_layers; ++l) eb = std::max(eb, fp.expert_bytes[l]);
         p.readers = ov.readers >= 0 ? ov.readers : eb > kReadersLargeExpertBytes ? kReadersLargeExperts : kReadersDefault;
-        p.prefetch = ov.prefetch >= 0 ? ov.prefetch != 0 : true;
+        // Next-layer prefetch (Q10; y7 made it the default for small experts without MTP: its reads hide part of
+        // the decode's SSD wait behind the layer's compute. Q8_0's large experts lost 9-22 % with it, and the MTP
+        // rows were not measured with it on: off there unless Q4X_PREFETCH=1.)
+        p.prefetch = ov.prefetch >= 0 ? ov.prefetch != 0 : eb <= kReadersLargeExpertBytes && p.mtp_depth == 0;
     }
     p.prefill_chunk = ov.prefill_chunk > 0 ? ov.prefill_chunk : 0;
     return p;

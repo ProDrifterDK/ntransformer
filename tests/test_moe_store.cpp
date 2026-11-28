@@ -766,6 +766,107 @@ void test_cancel(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// y7: a demand batch that routes an expert whose prefetch requests are still queued behind the reader's PREFETCH cap
+// moves them to DEMAND priority. Failure modes: the batch waits for the capped prefetch queue (here: until the
+// watchdog opens the held prefetch, then FAIL); promoted requests read twice or into the wrong slot (bytes checked);
+// requests of experts nobody routes promoted too (they stay queued: exact count); the promotion losing a completion
+// (drain_reads hangs or a slot never lands).
+void test_promote(Env& env, std::string& js) {
+    std::printf("[promote] a routed expert's queued prefetch requests jump the PREFETCH cap\n");
+    const int before = g_fail;
+    std::atomic<bool> hold{true};
+    std::atomic<int> pf_started{0};
+    Reader rd(ReaderConfig{2, false, [&](const ReadRequest& q) {
+                               if (q.prio != ReadPriority::Prefetch) return;
+                               if (pf_started++ == 0)
+                                   while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           }});
+    rd.set_prefetch_cap(1);
+    const int f = rd.open_file(env.sy.path);
+    ExpertStore s(env.config(f, 4, 6), rd);   // class 0 (layers 0, 3): 3 parts per expert, one request each
+    const int32_t pf[3] = {10, 12, 14};
+    s.prefetch(0, pf, 3);   // 9 requests: the first runs (held), 8 wait for the cap
+    for (int i = 0; i < 5000 && pf_started.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(pf_started.load() == 1 && rd.queued() == 8, "setup: one prefetch held, 8 queued behind the cap");
+    bool timed_out = false;
+    std::thread watchdog([&] {
+        for (int i = 0; i < 10000 && hold.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (hold.exchange(false)) timed_out = true;
+    });
+    // 12's parts are all queued (10's first part is the held one)
+    std::string src;
+    run_batch(env, s, 0, {12}, {}, "promote", &src);   // a normal batch; bytes checked
+    const bool held_during = hold.load();
+    const StoreStats a = s.stats();
+    check(held_during && !timed_out, "the batch finished while the capped prefetch was still held");
+    check(a.prefetch_promoted == 3, "12's 3 queued requests promoted (got " + std::to_string(a.prefetch_promoted) + ")");
+    check(rd.queued() == 5, "10's and 14's requests still queued (got " + std::to_string(rd.queued()) + ")");
+    check(!src.empty() && src.back() == 'R', "12 served as the RAM hit its prefetch made (" + src + ")");
+    hold = false;
+    watchdog.join();
+    s.drain_reads();
+    check(s.in_ram(0, 10) && s.in_ram(0, 14) && s.stats().read_errors == 0, "the other prefetches land");
+    check(exclusive(s), "exclusive after the promotion");
+    run_batch(env, s, 0, {10, 14}, {}, "promote-after", &src);
+    check(src.substr(src.size() - 2) == "RR", "the other prefetches are RAM hits (" + src + ")");
+    js += ",\"promote\":{\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
+// y7: a decode's next-layer prefetch (transient, in rank order) and drop_predicted at the layer's readback.
+// Failure modes: in_order requests merged or queued by offset instead of rank; a routed prediction dropped; an
+// unrouted one left in the arena (it keeps an admission slot) or still read when it was queued; an unrouted one in
+// flight freed before its read lands (I2) or never freed; a dropped expert served stale bytes later.
+void test_drop_predicted(Env& env, std::string& js) {
+    std::printf("[drop_predicted] transient rank-ordered prediction: unrouted ones dropped, queued ones never read\n");
+    const int before = g_fail;
+    std::atomic<bool> hold{true};
+    std::mutex m;
+    std::vector<uint64_t> order;   // offsets in the order the reader started them
+    Reader rd(ReaderConfig{1, false, [&](const ReadRequest& q) {
+                               {
+                                   std::lock_guard<std::mutex> lk(m);
+                                   order.push_back(q.offset);
+                               }
+                               if (order.size() == 1)
+                                   while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           }});
+    const int f = rd.open_file(env.sy.path);
+    const ExpertStoreConfig sc = env.config(f, 4, 6);
+    ExpertStore s(sc, rd);   // class 0 (layers 0, 3): 3 parts per expert, one request each
+    const int32_t pred[3] = {14, 10, 12};   // rank order, not offset order
+    s.prefetch(0, pred, 3, true, true);
+    for (int i = 0; i < 5000 && order.empty(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto off = [&](int e, int p) { return dio_span(sc.layers[0][(size_t)p].base + (uint64_t)e * sc.layers[0][(size_t)p].stride,
+                                                         sc.layers[0][(size_t)p].len, sc.io_align).offset; };
+    {
+        std::lock_guard<std::mutex> lk(m);
+        check(order.size() == 1 && order[0] == off(14, 0), "the best-ranked prediction (14) is read first");
+    }
+    check(rd.queued() == 8, "9 unmerged requests: one in flight, 8 queued (got " + std::to_string(rd.queued()) + ")");
+    const StoreStats a = s.stats();
+    const int32_t routed[2] = {10, 40};   // 10 routed; 14 (in flight) and 12 (queued) not
+    const size_t dropped = s.drop_predicted(0, pred, 3, routed, 2);
+    const StoreStats b = s.stats();
+    check(dropped == 2, "14 and 12 dropped (got " + std::to_string(dropped) + ")");
+    check(!s.in_ram(0, 14) && !s.in_ram(0, 12) && s.in_ram(0, 10), "dropped ones left the index, the routed one kept");
+    check(b.read_requests == a.read_requests - 5, "12's 3 and 14's 2 queued requests never read");
+    hold = false;
+    s.drain_reads();
+    {
+        std::lock_guard<std::mutex> lk(m);
+        bool no12 = true;
+        for (uint64_t o : order) no12 = no12 && o != off(12, 0) && o != off(12, 1) && o != off(12, 2);
+        check(order.size() == 4 && no12, "the reader ran 14's held part and 10's 3 only (" + std::to_string(order.size()) + ")");
+    }
+    check(s.stats().read_errors == 0 && exclusive(s), "no read error, exclusive");
+    std::string src;
+    run_batch(env, s, 0, {10, 14, 12}, {}, "drop-after", &src);   // bytes checked
+    check(src.substr(src.size() - 3) == "RNN", "10 a RAM hit, the dropped ones read again (" + src + ")");
+    js += ",\"drop_predicted\":{\"dropped\":" + std::to_string(dropped) + ",\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -817,6 +918,8 @@ int main(int argc, char** argv) {
         test_merge(env, js);
         test_rank(env, js);
         test_cancel(env, js);
+        test_promote(env, js);
+        test_drop_predicted(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

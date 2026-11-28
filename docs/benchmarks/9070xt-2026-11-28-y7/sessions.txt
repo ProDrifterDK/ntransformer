@@ -1,0 +1,92 @@
+08:57:26 p-def rc=0 bonsai=inactive/inactive vram_used_now=832503808 env=
+08:58:17 p-pf rc=0 bonsai=inactive/inactive vram_used_now=832495616 env=Q4X_PREFETCH=1
+08:59:10 p-ch rc=0 bonsai=inactive/inactive vram_used_now=832512000 env=Q4X_READ_CHUNK_KB=0
+09:00:01 p-pfch rc=0 bonsai=inactive/inactive vram_used_now=832507904 env=Q4X_PREFETCH=1 Q4X_READ_CHUNK_KB=0
+09:12:24 q2a-c0 rc=0 bonsai=inactive/inactive vram_used_now=992440320 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=0
+09:13:18 q2a-c1 rc=0 bonsai=inactive/inactive vram_used_now=993550336 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1
+09:14:08 q2a-c2 rc=0 bonsai=inactive/inactive vram_used_now=993558528 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2
+09:16:01 q2a-c3 rc=0 bonsai=inactive/inactive vram_used_now=993554432 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=3
+09:17:41 q2a-c2ch rc=0 bonsai=inactive/inactive vram_used_now=993558528 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2 Q4X_READ_CHUNK_KB=0
+09:19:23 q2a-def rc=0 bonsai=inactive/inactive vram_used_now=993558528 env=
+09:21:04 q2b-c0 rc=0 bonsai=inactive/inactive vram_used_now=991473664 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=0
+09:22:50 q2b-c1 rc=0 bonsai=inactive/inactive vram_used_now=1418981376 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1
+09:24:50 q2b-c2 rc=0 bonsai=inactive/inactive vram_used_now=991506432 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2
+09:26:47 q2b-c3 rc=0 bonsai=inactive/inactive vram_used_now=993611776 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=3
+09:28:38 q2b-c2ch rc=0 bonsai=inactive/inactive vram_used_now=993607680 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2 Q4X_READ_CHUNK_KB=0
+09:29:33 q2b-def rc=0 bonsai=inactive/inactive vram_used_now=993251328 env=
+09:31:37 q3a-c1 rc=0 bonsai=inactive/inactive vram_used_now=993607680 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1
+09:33:19 q3a-def rc=0 bonsai=inactive/inactive vram_used_now=993599488 env=
+09:34:58 q3a-c2 rc=0 bonsai=inactive/inactive vram_used_now=993611776 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2
+09:35:48 q3a-c0 rc=0 bonsai=inactive/inactive vram_used_now=993603584 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=0
+09:36:37 q3a-c1ch rc=0 bonsai=inactive/inactive vram_used_now=993599488 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1 Q4X_READ_CHUNK_KB=0
+09:37:27 q3b-c1 rc=0 bonsai=inactive/inactive vram_used_now=993607680 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1
+09:38:18 q3b-def rc=0 bonsai=inactive/inactive vram_used_now=993615872 env=
+09:40:01 q3b-c2 rc=0 bonsai=inactive/inactive vram_used_now=1423507456 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=2
+09:41:47 q3b-c0 rc=0 bonsai=inactive/inactive vram_used_now=993619968 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=0
+09:43:32 q3b-c1ch rc=0 bonsai=inactive/inactive vram_used_now=1406640128 env=Q4X_PREFETCH=1 Q4X_PREFETCH_INFLIGHT=1 Q4X_READ_CHUNK_KB=0
+09:49:36 q4a-k10 rc=0 bonsai=inactive/inactive vram_used_now=993579008 env=Q4X_PREFETCH=1
+09:50:34 q4a-k5 rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=5
+09:51:33 q4a-def rc=0 bonsai=inactive/inactive vram_used_now=993226752 env=
+09:52:37 q4a-k3 rc=0 bonsai=inactive/inactive vram_used_now=993579008 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=3
+09:54:23 q4a-k5c0 rc=0 bonsai=inactive/inactive vram_used_now=992477184 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=5 Q4X_PREFETCH_INFLIGHT=0
+09:55:26 q4b-k10 rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=Q4X_PREFETCH=1
+09:58:11 q4b-k5 rc=0 bonsai=inactive/inactive vram_used_now=997777408 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=5
+10:01:00 q4b-def rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=
+10:02:42 q4b-k3 rc=0 bonsai=inactive/inactive vram_used_now=993599488 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=3
+10:04:31 q4b-k5c0 rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_PREFETCH=1 Q4X_PREFETCH_K=5 Q4X_PREFETCH_INFLIGHT=0
+10:11:49 q7a-def rc=0 bonsai=inactive/inactive vram_used_now=995594240 env=
+10:13:50 q7a-off rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_PREFETCH=0
+10:14:46 q7a-early rc=0 bonsai=inactive/inactive vram_used_now=993599488 env=Q4X_PREFETCH_EARLY=1
+10:15:43 q7a-c3 rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_PREFETCH_INFLIGHT=3
+10:16:36 q7a-ch rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=Q4X_READ_CHUNK_KB=0
+10:17:36 q7b-def rc=0 bonsai=inactive/inactive vram_used_now=993234944 env=
+10:18:30 q7b-off rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=Q4X_PREFETCH=0
+10:19:20 q7b-early rc=0 bonsai=inactive/inactive vram_used_now=993599488 env=Q4X_PREFETCH_EARLY=1
+10:20:09 q7b-c3 rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=Q4X_PREFETCH_INFLIGHT=3
+10:20:59 q7b-ch rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=Q4X_READ_CHUNK_KB=0
+10:21:48 q7c-def rc=0 bonsai=inactive/inactive vram_used_now=993603584 env=
+10:22:40 q7c-off rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=Q4X_PREFETCH=0
+10:23:30 q7c-early rc=0 bonsai=inactive/inactive vram_used_now=997425152 env=Q4X_PREFETCH_EARLY=1
+10:24:20 q7c-c3 rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=Q4X_PREFETCH_INFLIGHT=3
+10:25:56 q7c-ch rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_READ_CHUNK_KB=0
+10:26:55 q8a-y rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=
+10:27:53 q8a-g rc=0 bonsai=inactive/inactive vram_used_now=992116736 env=
+10:28:52 q8a-yold rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_PREFETCH=0 Q4X_READ_CHUNK_KB=-1
+10:29:45 q8b-y rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=
+10:30:45 q8b-g rc=0 bonsai=inactive/inactive vram_used_now=997781504 env=
+10:31:42 q8b-yold rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=Q4X_PREFETCH=0 Q4X_READ_CHUNK_KB=-1
+10:32:36 q8c-y rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=
+10:33:34 q8c-g rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=
+10:34:37 q8c-yold rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_PREFETCH=0 Q4X_READ_CHUNK_KB=-1
+10:35:20 q8a-ymtp rc=0 bonsai=inactive/inactive vram_used_now=995336192 env=Q4X_MTP_HEAD=/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf Q4X_MTP_DEPTH=3
+10:36:03 q8a-gmtp rc=0 bonsai=inactive/inactive vram_used_now=995332096 env=Q4X_MTP_HEAD=/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf Q4X_MTP_DEPTH=3
+10:36:46 q8b-ymtp rc=0 bonsai=inactive/inactive vram_used_now=995332096 env=Q4X_MTP_HEAD=/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf Q4X_MTP_DEPTH=3
+10:37:29 q8b-gmtp rc=0 bonsai=inactive/inactive vram_used_now=995205120 env=Q4X_MTP_HEAD=/home/prodrifterdk/.hermes/workspaces/strata-data/mtp/mtp-q2_0.gguf Q4X_MTP_DEPTH=3
+10:39:36 q8a-yq8 rc=0 bonsai=inactive/inactive vram_used_now=993546240 env=
+10:41:44 q8a-gq8 rc=0 bonsai=inactive/inactive vram_used_now=993554432 env=
+10:43:55 q8b-yq8 rc=0 bonsai=inactive/inactive vram_used_now=993542144 env=
+10:46:08 q8b-gq8 rc=0 bonsai=inactive/inactive vram_used_now=993550336 env=
+10:46:57 q9a-y rc=0 bonsai=inactive/inactive vram_used_now=993329152 env=
+10:47:46 q9a-sw8 rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_SWAP_EVERY=8
+10:48:34 q9a-swm192 rc=0 bonsai=inactive/inactive vram_used_now=993579008 env=Q4X_SWAP_MAX=192
+10:49:23 q9a-vp50 rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=Q4X_VRAM_PROT=50
+10:50:12 q9a-vp90 rc=0 bonsai=inactive/inactive vram_used_now=992485376 env=Q4X_VRAM_PROT=90
+10:51:00 q9a-rp25 rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=Q4X_RAM_PROT=25
+10:51:52 q9a-rp75 rc=0 bonsai=inactive/inactive vram_used_now=995942400 env=Q4X_RAM_PROT=75
+10:52:42 q9b-y rc=0 bonsai=inactive/inactive vram_used_now=995590144 env=
+10:53:31 q9b-sw8 rc=0 bonsai=inactive/inactive vram_used_now=995950592 env=Q4X_SWAP_EVERY=8
+10:54:20 q9b-swm192 rc=0 bonsai=inactive/inactive vram_used_now=995950592 env=Q4X_SWAP_MAX=192
+10:55:09 q9b-vp50 rc=0 bonsai=inactive/inactive vram_used_now=995942400 env=Q4X_VRAM_PROT=50
+10:55:58 q9b-vp90 rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=Q4X_VRAM_PROT=90
+10:56:50 q9b-rp25 rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=Q4X_RAM_PROT=25
+10:57:39 q9b-rp75 rc=0 bonsai=inactive/inactive vram_used_now=993226752 env=Q4X_RAM_PROT=75
+10:58:31 q10a-v9 rc=0 bonsai=inactive/inactive vram_used_now=993587200 env=
+10:59:19 q10a-v8 rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=
+11:00:09 q10b-v9 rc=0 bonsai=inactive/inactive vram_used_now=993595392 env=
+11:00:58 q10b-v8 rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=
+11:01:49 q10c-v9 rc=0 bonsai=inactive/inactive vram_used_now=993226752 env=
+11:02:38 q10c-v8 rc=0 bonsai=inactive/inactive vram_used_now=993312768 env=
+11:04:33 q11a-c64 rc=0 bonsai=inactive/inactive vram_used_now=993226752 env=
+11:05:22 q11a-v8 rc=0 bonsai=inactive/inactive vram_used_now=993579008 env=
+11:06:13 q11b-c64 rc=0 bonsai=inactive/inactive vram_used_now=993583104 env=
+11:07:01 q11b-v8 rc=0 bonsai=inactive/inactive vram_used_now=993591296 env=

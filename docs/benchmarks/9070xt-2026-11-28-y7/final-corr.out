@@ -1,0 +1,15 @@
+ctest rc=0
+
+100% tests passed, 0 tests failed out of 20
+
+Total Test time (real) =  48.47 sec
+CHECK C1 par-q8 = 12429824f2e34af5 (12429824f2e34af5): pass
+CHECK C1 par-iq2 = 6016aeec93501ea8 (6016aeec93501ea8): pass
+CHECK C2 def-S1 = 6a48508206a61cdc (6a48508206a61cdc): pass
+CHECK C2 def-P512 = f76e267c85963417 (f76e267c85963417): pass
+CHECK C4 q8def = 04c6fe8e573c34db (04c6fe8e573c34db): pass
+CHECK C5 par-iq2-pf0 = par-iq2 (6016aeec93501ea8): pass
+CHECK C5 pf0-S1 = def-S1 (6a48508206a61cdc): pass
+CHECK C5 cap0-S1 = def-S1 (6a48508206a61cdc): pass
+CHECK C5 ch-S1 = def-S1 (6a48508206a61cdc): pass
+FINAL_CORR_DONE

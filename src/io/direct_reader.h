@@ -7,7 +7,8 @@
 // A fixed pool of reader threads serves positional reads (pread) from files
 // opened with O_DIRECT|O_RDONLY. Requests carry a priority: every queued
 // DEMAND request is served before any PLE request, and every PLE request before
-// any PREFETCH request. A request in flight is never preempted.
+// any PREFETCH request. A request in flight is never preempted. set_prefetch_cap
+// bounds the PREFETCH requests in flight.
 //
 // O_DIRECT needs the buffer address, the file offset and the length to be
 // multiples of the file's DIO alignment (invariant I5). Callers read the
@@ -150,6 +151,11 @@ public:
     ReaderStats stats() const;
     // Requests queued but not yet picked up by a reader thread.
     size_t queued() const;
+    // At most n PREFETCH requests in flight at once (0 = no cap, the default); the rest wait in the queue while
+    // DEMAND and PLE requests still go to any idle reader. A request in flight is never preempted, so on a drive
+    // that shares its bandwidth between the requests it holds, this bounds how much a prefetch slows the demand
+    // reads submitted after it (y7: a decode's next-layer prefetch). Takes effect at the next pick.
+    void set_prefetch_cap(int n);
     // Removes the queued (not started) requests of priority prio that pred accepts and returns them; their
     // on_done is NOT called and no group is finished (the caller owns their completion; use it only for
     // group-less requests). A request in flight is never affected.

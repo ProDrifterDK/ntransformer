@@ -1,0 +1,21 @@
+synthetic file reused: /var/tmp/q4x_streamer_synth_v1.bin (3.008 GB)
+file /var/tmp/q4x_streamer_synth_v1.bin: 3.008 GB, O_DIRECT yes, dio_align 512
+[reader] dio_span / EINVAL / I5 / priority / errors
+  FAIL: cap 1: one PREFETCH request in flight at a time
+  FAIL: the second PREFETCH waits for the cap
+  FAIL
+[streamer_basic] hits/misses per tier, duplicates, in_off on every residue
+  sources NNNNNNNNNNNNNNNNNNVVNNVNNNNNNNNNNNNNNNNNNNNNNNNNVNNNNR
+  PASS
+[streamer_fence] I1: skip fenced victims; wait when every victim is fenced
+  PASS
+[streamer_prefetch] I2: prefetch never steals demand slots; demand joins in-flight prefetch
+  PASS
+[streamer_union_errors] oversize unions rejected; read failures surface and are dropped
+  PASS
+[streamer_stress] random layer/expert sequences, injected read delays, every expert verified
+  run A: 4.7 s, vram 485 ram 346 nvme 1933, read 12.13 GB
+  run B: 4.1 s, vram 485 ram 346 nvme 1933, read 12.13 GB
+  PASS
+log: /var/tmp/q4x_streamer_log.json
+FAIL: 2 failure(s) in 14.0 s

@@ -1,0 +1,34 @@
+[mixed] three slot sizes, per-class capacity, 32 B-misaligned offsets, CPU-lane capacity
+  PASS
+[exclusive_cpu] demotion bytes, moves out of the arena, CPU lane host pointers and admission
+  PASS
+[profile] profile part filled, protected from admission traffic, restored after VRAM trips
+  PASS
+[i7_fence] Ordered victims do not depend on consumer fences
+  PASS
+[i7_stress] same sequence, different reader timing and chunking: identical VRAM decisions (I7), I4 hashes
+  requests: run A (chunking) 4261 for 1268 misses, run B 3553 for 1267
+  run A 1.4 s, run B 1.2 s; {"batches":200,"vram_hits":167,"ram_hits":138,"nvme_misses":1268,"cpu_refs":458,"h2d_bytes":1274470016,"read_bytes":2087231488,"ram_moves":925,"demotions":693,"demotions_dropped":54,"vram_fence_waits":57,"vram_fence_skips":0,"profile_loaded":9,"admission_seeded":27,"vram_digest":"9ca7dba1a1cded9b"}
+  PASS
+[poll] next_ready(false): -2 while reads are outstanding, every landed expert, then -1
+  PASS
+[stream] stream batches stage their misses: tier membership unchanged once free slots exist
+  PASS
+[merge] touching parts of consecutive experts read in one request, gaps and merge_max respected
+  PASS
+[rank] arena victim = worst profile rank among the window's oldest evictable entries
+  PASS
+[cancel] a routed layer's unrouted transient prefetches: queued reads dropped, landed ones freed
+  PASS
+[promote] a routed expert's queued prefetch requests jump the PREFETCH cap
+  FAIL: setup: one prefetch held, 8 queued behind the cap
+  FAIL: 12's 3 queued requests promoted (got 2)
+  FAIL: 10's and 14's requests still queued (got 3)
+  FAIL
+[drop_predicted] transient rank-ordered prediction: unrouted ones dropped, queued ones never read
+  FAIL: the best-ranked prediction (14) is read first
+  FAIL: 12's 3 and 14's 2 queued requests never read
+  FAIL: the reader ran 14's held part and 10's 3 only (3)
+  FAIL
+log: /var/tmp/moe_store_log.json
+FAIL: 6 failure(s) in 7.1 s

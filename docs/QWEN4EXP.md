@@ -703,3 +703,28 @@ drive-bound chunk:
   on the same binary, with decode unchanged (untimed sessions). It is
   timing only: VRAM membership and every expert's lane are untouched.
 - The MTP arm also spends about 0.1 s of its 3.2 s chunk on the per-token MTP catch-up after the layers.
+
+## Decode reads: prefetch by default for small experts (wave 7, lane y7)
+
+Gate 5 (fast drive): IQ2_XS no-MTP decode S1 0.985x and P512 0.874x Strata (b). Strata (b) reads only on demand.
+It uses Linux AIO O_DIRECT, one `io_submit` per layer, a static VRAM profile cache and a static RAM copy, and the
+CPU computes the misses. A fit of its gate-5 tokens gives 20.9 ms + 0.446 ms per file MB. Ours pays the same per MB
+(0.45-0.47 ms), but has a larger fixed part, and on P512 more MB. The drive was idle half of our decode, waiting
+on GPU work. The changes (docs/benchmarks/9070xt-2026-11-28-y7):
+- Next-layer prefetch (Q10) is on by default when the plan has an SSD tier, experts of at most 3 MB
+  (`moe::kReadersLargeExpertBytes`) and MTP off. `Q4X_PREFETCH=0/1` overrides this. Q8_0 and every MTP plan
+  keep it off.
+- A prefetch read never preempts a demand read: a 1.5 MB demand batch took 773 us with no prefetch read in flight
+  and 1.4-1.7 ms with 5-6 or more. `Q4X_PREFETCH_INFLIGHT` (default 2) therefore caps the prefetch reads in flight
+  during a decode step (`io::Reader::set_prefetch_cap`; 0 outside steps, so the prompt keeps every reader). A demand
+  batch that routes an expert whose prefetch reads are still queued moves them to demand priority.
+- The prediction is read transient and queued in rank order (precision outside VRAM by rank 0.72 down to 0.21).
+  `ExpertStore::drop_predicted` drops the predicted experts the layer does not route at its readback. Without it, a
+  prefetching decode raised the next P512 prompt's reads from 9.58 to 9.84 GB.
+- `Q4X_READ_CHUNK_KB` unset now gives adaptive demand chunks in the same regime (else one request per matrix, -1
+  explicitly). Chunks apply to normal batches only: stream batches and prefetches merge. Before this change,
+  chunking had made the P512 prompt 2.40 -> 3.03 s.
+
+Untimed at the gate budgets, against d46fb77: S1 +9.6 %, S2 +9.5 %, P512 +11.6 %. The MTP and Q8_0 rows are
+unchanged. Projected onto gate 5, S1 is 1.079x, S2 1.479x and P512 0.975x (geomean 1.159). Every exact sha is
+unchanged: all of it is timing only (I7).
