@@ -1,0 +1,518 @@
+{
+ "lane": "g7 (Phase 3B wave 3 gate 5: gate 4 missed rows on rewritten model files)",
+ "date": "2026-11-27/28",
+ "tree": "feature/qwen4exp d46fb77",
+ "box": "Box A2: Ryzen 9 9950X, RX 9070 XT PCIe 5.0 x16, 2x16 GB DDR5-4800, models on SK hynix PC801 (nvme2n1)",
+ "binary_sha256": "2e21ae50c1e9497384a9e715aaf7561662b10e08a1814a2bc7de35847309099f",
+ "model_files": {
+  "Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf": {
+   "size": 10946624,
+   "ctime": 1795780433,
+   "inode": 22413689
+  },
+  "Qwen3.8-Flash-Next-Q8_0-00002-of-00006.gguf": {
+   "size": 682434912,
+   "ctime": 1795780434,
+   "inode": 22413674
+  },
+  "Qwen3.8-Flash-Next-Q8_0-00003-of-00006.gguf": {
+   "size": 54400261312,
+   "ctime": 1795780545,
+   "inode": 22413675
+  },
+  "Qwen3.8-Flash-Next-Q8_0-00004-of-00006.gguf": {
+   "size": 49446841216,
+   "ctime": 1795780639,
+   "inode": 22413676
+  },
+  "Qwen3.8-Flash-Next-Q8_0-00005-of-00006.gguf": {
+   "size": 49668930400,
+   "ctime": 1795780731,
+   "inode": 22413677
+  },
+  "Qwen3.8-Flash-Next-Q8_0-00006-of-00006.gguf": {
+   "size": 34015618784,
+   "ctime": 1795780789,
+   "inode": 22413678
+  },
+  "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00001-of-00002.gguf": {
+   "size": 39225954592,
+   "ctime": 1795780181,
+   "inode": 22413695
+  },
+  "Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS-00002-of-00002.gguf": {
+   "size": 28800138432,
+   "ctime": 1795780433,
+   "inode": 22413688
+  }
+ },
+ "exact_logits": {
+  "checks": [
+   "A1 par-q8 rc=0 sha=12429824f2e34af5 want=12429824f2e34af5: pass",
+   "A1 par-iq2 rc=0 sha=6016aeec93501ea8 want=6016aeec93501ea8: pass"
+  ],
+  "all_pass": true
+ },
+ "ctest": "test_q4x|test_moe|test_quant on HIP: 100% tests passed, 0 tests failed out of 20",
+ "drive_probes": {
+  "gate4_g6_0540": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/g6/drive.out",
+   "first_line": "part 528384 k 1 threads 8 req 520 KiB: 2.20 GB/s",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 2.2,
+    "k1 t16 520 KiB": 3.23,
+    "k1 t32 520 KiB": 2.26,
+    "k1 t64 520 KiB": 2.24,
+    "k2 t16 1036 KiB": 2.45,
+    "k2 t32 1036 KiB": 2.5,
+    "k3 t16 1552 KiB": 2.33,
+    "k3 t32 1552 KiB": 3.21,
+    "k4 t16 2068 KiB": 3.72,
+    "k8 t16 4132 KiB": 3.36,
+    "k1 t128 520 KiB": 2.24
+   },
+   "k1_520KiB_min_max": [
+    2.2,
+    3.23
+   ],
+   "k4_t16_2068KiB": 3.72
+  },
+  "after-move-1127-0832": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-after-move-1127-0832.out",
+   "first_line": "08:32:42 start load=1.65",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 2.21,
+    "k1 t16 520 KiB": 2.38,
+    "k1 t32 520 KiB": 2.27,
+    "k1 t64 520 KiB": 2.24,
+    "k2 t16 1036 KiB": 3.6,
+    "k2 t32 1036 KiB": 2.55,
+    "k3 t16 1552 KiB": 2.33,
+    "k3 t32 1552 KiB": 3.24,
+    "k4 t16 2068 KiB": 3.73,
+    "k8 t16 4132 KiB": 3.36,
+    "k1 t128 520 KiB": 2.23
+   },
+   "k1_520KiB_min_max": [
+    2.21,
+    2.38
+   ],
+   "k4_t16_2068KiB": 3.73
+  },
+  "after-rewrite-1127-0848": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-after-rewrite-1127-0848.out",
+   "first_line": "08:48:41 copy start",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 3.14,
+    "k1 t16 520 KiB": 3.36,
+    "k1 t32 520 KiB": 4.38,
+    "k1 t64 520 KiB": 3.18,
+    "k2 t16 1036 KiB": 5.3,
+    "k2 t32 1036 KiB": 3.42,
+    "k3 t16 1552 KiB": 5.51,
+    "k3 t32 1552 KiB": 3.34,
+    "k4 t16 2068 KiB": 5.83,
+    "k8 t16 4132 KiB": 4.66,
+    "k1 t128 520 KiB": 3.01
+   },
+   "k1_520KiB_min_max": [
+    3.01,
+    4.38
+   ],
+   "k4_t16_2068KiB": 5.83
+  },
+  "aged-1500-1127-1500": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-aged-1500-1127-1500.out",
+   "first_line": "2026-11-27 15:00:00 aged-1500 load=3.19",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 3.27,
+    "k1 t16 520 KiB": 3.43,
+    "k1 t32 520 KiB": 3.3,
+    "k1 t64 520 KiB": 3.67,
+    "k2 t16 1036 KiB": 5.43,
+    "k2 t32 1036 KiB": 3.36,
+    "k3 t16 1552 KiB": 3.76,
+    "k3 t32 1552 KiB": 3.46,
+    "k4 t16 2068 KiB": 5.92,
+    "k8 t16 4132 KiB": 4.79,
+    "k1 t128 520 KiB": 3.07
+   },
+   "k1_520KiB_min_max": [
+    3.07,
+    3.67
+   ],
+   "k4_t16_2068KiB": 5.92
+  },
+  "aged-2340-1127-2340": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-aged-2340-1127-2340.out",
+   "first_line": "2026-11-27 23:40:00 aged-2340 load=5.35",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 3.25,
+    "k1 t16 520 KiB": 3.44,
+    "k1 t32 520 KiB": 4.02,
+    "k1 t64 520 KiB": 3.66,
+    "k2 t16 1036 KiB": 3.74,
+    "k2 t32 1036 KiB": 3.35,
+    "k3 t16 1552 KiB": 3.78,
+    "k3 t32 1552 KiB": 4.48,
+    "k4 t16 2068 KiB": 5.91,
+    "k8 t16 4132 KiB": 4.79,
+    "k1 t128 520 KiB": 3.08
+   },
+   "k1_520KiB_min_max": [
+    3.08,
+    4.02
+   ],
+   "k4_t16_2068KiB": 5.91
+  },
+  "gate5-end-1128-0326": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-gate5-end-1128-0326.out",
+   "first_line": "2026-11-28 03:26:27 gate5-end load=6.22",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 3.26,
+    "k1 t16 520 KiB": 3.43,
+    "k1 t32 520 KiB": 3.3,
+    "k1 t64 520 KiB": 3.1,
+    "k2 t16 1036 KiB": 3.72,
+    "k2 t32 1036 KiB": 4.55,
+    "k3 t16 1552 KiB": 4.4,
+    "k3 t32 1552 KiB": 3.44,
+    "k4 t16 2068 KiB": 5.9,
+    "k8 t16 4132 KiB": 4.78,
+    "k1 t128 520 KiB": 3.07
+   },
+   "k1_520KiB_min_max": [
+    3.07,
+    3.43
+   ],
+   "k4_t16_2068KiB": 5.9
+  },
+  "gate5-start-1128-0138": {
+   "file": "/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/drive-gate5-start-1128-0138.out",
+   "first_line": "2026-11-28 01:38:17 gate5-start load=2.75",
+   "done": true,
+   "rows": {
+    "k1 t8 520 KiB": 3.26,
+    "k1 t16 520 KiB": 3.44,
+    "k1 t32 520 KiB": 3.31,
+    "k1 t64 520 KiB": 3.11,
+    "k2 t16 1036 KiB": 5.21,
+    "k2 t32 1036 KiB": 3.36,
+    "k3 t16 1552 KiB": 3.78,
+    "k3 t32 1552 KiB": 3.45,
+    "k4 t16 2068 KiB": 5.93,
+    "k8 t16 4132 KiB": 4.79,
+    "k1 t128 520 KiB": 3.07
+   },
+   "k1_520KiB_min_max": [
+    3.07,
+    3.44
+   ],
+   "k4_t16_2068KiB": 5.93
+  }
+ },
+ "equal_ram": {
+  "rule": "ours Q4X_RAM_GB = min(9.87, Strata copy - 0.13) per session, Strata copy from its engine log \"RAM copy built (X GiB)\" of the same cycle; holds when ours pinned <= copy and >= min(copy, 9.94) - 0.2",
+  "all_measured_hold": true,
+  "strata_copies": {
+   "sb": {
+    "0": 10.0,
+    "1": 10.0,
+    "2": 10.0,
+    "3": 10.0,
+    "4": 10.0,
+    "5": 10.0,
+    "6": 10.0
+   },
+   "sa": {
+    "0": 10.0,
+    "1": 10.0,
+    "2": 10.0,
+    "3": 10.0,
+    "4": 10.0,
+    "5": 10.0,
+    "6": 10.0
+   },
+   "sc": {
+    "0": 8.93,
+    "1": 8.94,
+    "2": 8.94,
+    "3": 8.93,
+    "4": 8.94,
+    "5": 8.94,
+    "6": 8.94
+   }
+  },
+  "sessions": [
+   {
+    "cycle": 0,
+    "arm": "ob",
+    "partner": "c0-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 0,
+    "arm": "oa",
+    "partner": "c0-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 0,
+    "arm": "oc",
+    "partner": "c0-sc",
+    "strata_copy_gib": 8.93,
+    "ours_Q4X_RAM_GB": 8.8,
+    "ours_pinned_gib": 8.869,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 1,
+    "arm": "oc",
+    "partner": "c1-sc",
+    "strata_copy_gib": 8.94,
+    "ours_Q4X_RAM_GB": 8.81,
+    "ours_pinned_gib": 8.878,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 1,
+    "arm": "oa",
+    "partner": "c1-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 1,
+    "arm": "ob",
+    "partner": "c1-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 2,
+    "arm": "ob",
+    "partner": "c2-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 2,
+    "arm": "oa",
+    "partner": "c2-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 2,
+    "arm": "oc",
+    "partner": "c2-sc",
+    "strata_copy_gib": 8.94,
+    "ours_Q4X_RAM_GB": 8.81,
+    "ours_pinned_gib": 8.878,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 3,
+    "arm": "oc",
+    "partner": "c3-sc",
+    "strata_copy_gib": 8.93,
+    "ours_Q4X_RAM_GB": 8.8,
+    "ours_pinned_gib": 8.869,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 3,
+    "arm": "oa",
+    "partner": "c3-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 3,
+    "arm": "ob",
+    "partner": "c3-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 4,
+    "arm": "ob",
+    "partner": "c4-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 4,
+    "arm": "oa",
+    "partner": "c4-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 4,
+    "arm": "oc",
+    "partner": "c4-sc",
+    "strata_copy_gib": 8.94,
+    "ours_Q4X_RAM_GB": 8.81,
+    "ours_pinned_gib": 8.878,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 5,
+    "arm": "oc",
+    "partner": "c5-sc",
+    "strata_copy_gib": 8.94,
+    "ours_Q4X_RAM_GB": 8.81,
+    "ours_pinned_gib": 8.878,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 5,
+    "arm": "oa",
+    "partner": "c5-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 5,
+    "arm": "ob",
+    "partner": "c5-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 6,
+    "arm": "ob",
+    "partner": "c6-sb",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 6,
+    "arm": "oa",
+    "partner": "c6-sa",
+    "strata_copy_gib": 10.0,
+    "ours_Q4X_RAM_GB": 9.87,
+    "ours_pinned_gib": 9.939,
+    "rc": 0,
+    "rule_holds": true
+   },
+   {
+    "cycle": 6,
+    "arm": "oc",
+    "partner": "c6-sc",
+    "strata_copy_gib": 8.94,
+    "ours_Q4X_RAM_GB": 8.81,
+    "ours_pinned_gib": 8.878,
+    "rc": 0,
+    "rule_holds": true
+   }
+  ]
+ },
+ "gate2": {
+  "decode_iq2xs_nomtp": {
+   "gate2": ">= 1.3x geomean",
+   "geomean": 1.051,
+   "pass": false
+  },
+  "decode_iq2xs_mtp_depth3": {
+   "gate2": ">= 1.3x geomean",
+   "geomean": 1.364,
+   "pass": true
+  },
+  "decode_q8_0": {
+   "gate2": ">= 1.5x each",
+   "min": 1.335,
+   "pass": false
+  },
+  "prefill_iq2xs_p512": {
+   "gate2": ">= 1.3x",
+   "vs_b": 0.955,
+   "vs_a": 0.852,
+   "pass": false
+  },
+  "prefill_q8_0_p1": {
+   "gate2": "<= 0.8x",
+   "ratio": 0.684,
+   "pass": true
+  }
+ },
+ "timed_window": {
+  "first_session_start": 1795840752.6219742,
+  "last_session_end": 1795847187.2332754,
+  "sessions": 42,
+  "rc_nonzero": [],
+  "bonsai_not_inactive": [],
+  "pre_vram_used_gb": [
+   0.821,
+   0.825
+  ],
+  "pre_mem_available_gib": [
+   18.91,
+   20.32
+  ],
+  "nvme2_temp_c_max": 54.85,
+  "cycles": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6
+  ]
+ }
+}
