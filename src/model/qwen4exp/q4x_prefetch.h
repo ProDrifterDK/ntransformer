@@ -23,12 +23,15 @@ struct PrefetchStats {
     uint64_t hits = 0;        // ... routed at the predicted layer
     uint64_t miss_ids = 0;    // predicted ids in no tier or only in RAM when taken (prefetch candidates)
     uint64_t miss_hits = 0;   // ... routed at the predicted layer
+    // miss_ids / miss_hits by the prediction's rank (0 = the best score; y7)
+    uint64_t rank_miss_ids[16] = {}, rank_miss_hits[16] = {};
 };
 
 class NextLayerPrefetch {
 public:
-    // mail: host address of the prediction mailbox (n_used words, k_router_topk's format).
-    void init(const volatile int32_t* mail, int n_used, int n_expert);
+    // mail: host address of the prediction mailbox (n_used words, k_router_topk's format, best score first).
+    // k (1..n_used, 0 = n_used): only the k best-ranked predictions go to the store (Q4X_PREFETCH_K); all are scored.
+    void init(const volatile int32_t* mail, int n_used, int n_expert, int k = 0);
     // Layer `layer`'s prediction launch (one per launch, in launch order) is now expected.
     void expect(int layer);
     // Non-blocking: when every word of the expected launch is in, calls store.prefetch on the
@@ -46,7 +49,7 @@ public:
 
 private:
     const volatile int32_t* mail_ = nullptr;
-    int n_used_ = 0, n_expert_ = 0;
+    int n_used_ = 0, n_expert_ = 0, k_ = 0;
     uint64_t seq_ = 0;        // launches expected so far (the device counter's value after the last)
     int want_layer_ = -1;     // expected, not taken yet
     int have_layer_ = -1;     // taken, not scored yet

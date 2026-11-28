@@ -53,7 +53,13 @@
 //                    l's FFN input picks the experts read into the RAM arena during layer l; the
 //                    prediction precision is in the stats line. Same bits either way (I7).
 //                    Default 0 (below Q10's 5 % bar, see the README above); with 1 it runs only
-//                    when the plan has an SSD tier
+//                    when the plan has an SSD tier. A demand batch that routes a predicted expert
+//                    moves its prefetch reads still queued to demand priority (moe/expert_store.h)
+//   Q4X_PREFETCH_INFLIGHT  0-64: prefetch reads in flight at once during a decode step (default 2;
+//                    0 = no cap); the drive shares its bandwidth with the reads it holds, so fewer
+//                    of them slow the next layer's demand reads less (y7). Timing only
+//   Q4X_PREFETCH_K   1-n_used: only the K best-ranked predictions are read (default n_used = 10).
+//                    Timing only
 //   Q4X_STEP_LOG=<file>  per-step timing and tier counters, one line per forward step (T2.3);
 //                    work part = step_s - ssd_wait_s, host_gap_s = C1's per-layer host gap summed,
 //                    dense_issue_s = host time issuing the dense segments, graphs = graphs launched,
@@ -265,6 +271,7 @@ struct EngineStats {
     // (already in a tier), dropped (no free slot); demand batches that found a prefetch in flight.
     uint64_t pf_layers = 0, pf_taken = 0, pf_ids = 0, pf_hits = 0, pf_miss_ids = 0, pf_miss_hits = 0;
     uint64_t pf_issued = 0, pf_skipped = 0, pf_dropped = 0, pf_demand_waits = 0;
+    uint64_t pf_promoted = 0;   // queued prefetch requests a demand batch moved to DEMAND priority (y7)
     uint64_t vram_hits = 0, ram_hits = 0, nvme_misses = 0;
     uint64_t read_bytes = 0, h2d_bytes = 0;
     double   reader_busy_seconds = 0;

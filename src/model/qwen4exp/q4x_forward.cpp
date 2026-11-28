@@ -514,6 +514,9 @@ struct OwnVram {
     }
 };
 
+// Q4X_PREFETCH_INFLIGHT default (y7, docs/benchmarks/9070xt-2026-11-28-y7).
+constexpr int kPrefetchInflightDefault = 2;
+
 // Next-layer prefetch (Q10): the plan has an SSD tier and Q4X_PREFETCH=1 (default off: below the
 // row's 5 % bar on this box, docs/benchmarks/9070xt-2026-11-24-q10).
 bool prefetch_enabled(const moe::Plan& p) {
@@ -818,6 +821,7 @@ struct Engine::Impl {
     RouterMailbox pmail;
     volatile int32_t* pmail_h = nullptr;
     NextLayerPrefetch pf;
+    int pf_cap = 0;   // Q4X_PREFETCH_INFLIGHT: PREFETCH reads in flight during a decode step (0 = no cap)
     PrefetchStats pf_base;
     // Approximate modes (A1): the tail-skip rank in force (0 off), and Q4X_ROUTE_PRIOR's residency
     // table [n_layers][n_expert] (1 = in VRAM at the step's start), host copy and device copy.
@@ -1512,7 +1516,8 @@ struct Engine::Impl {
             pmail_h = halloc_mapped<int32_t>(kMaxExpertUsed, &dev);
             pmail.host = dev;
             pmail.counter = dalloc<int32_t>(1);
-            pf.init(pmail_h, n_used, cfg.n_expert);
+            pf.init(pmail_h, n_used, cfg.n_expert, env_int("Q4X_PREFETCH_K", n_used, 1, n_used));
+            pf_cap = env_int("Q4X_PREFETCH_INFLIGHT", kPrefetchInflightDefault, 0, 64);
         }
 
         // ---- MTP head (Q7c): loaded only when the plan keeps MTP ----
@@ -1698,13 +1703,13 @@ struct Engine::Impl {
                         "(this process %.2f, others %.2f; after the tier this process %.2f); "
                         "engine allocated %.2f GB before the tier (planned dense + KV/state/scratch %.2f GB); "
                         "%d readers, read chunk %zu KiB (0 = whole matrix), adaptive chunks >= %zu KiB (0 = off), "
-                        "merged reads <= %zu KiB (0 = off), next-layer prefetch %s\n",
+                        "merged reads <= %zu KiB (0 = off), next-layer prefetch %s (decode reads in flight <= %d, 0 = no cap)\n",
                         moe::regime_name(pl.regime), vram_total, streamer->vram_bytes() / 1e9,
                         sc.vram_protected_percent, ram_total, streamer->pinned_bytes() / 1073741824.0,
                         pl.ram_profile_pct, sc.ram_protected_percent, used_now / 1e9, own_before / 1e9,
                         st.others_at_tier / 1e9, st.engine_own_at_tier / 1e9, engine_before / 1e9,
                         (fp.dense_gpu + fp.kv_state_scratch) / 1e9, reader->threads(), sc.read_chunk / 1024,
-                        sc.chunk_min / 1024, sc.merge_max / 1024, prefetch_on ? "on" : "off");
+                        sc.chunk_min / 1024, sc.merge_max / 1024, prefetch_on ? "on" : "off", pf_cap);
             }
             // Q4X_PROFILE: the profile part and the seeded admission part, read before the first token.
             if (!opt.profile.empty()) {
@@ -2595,6 +2600,14 @@ struct Engine::Impl {
         cpu_bytes = 0;
         dense_issue_s = 0;
         graph_launches = 0;
+        // Q4X_PREFETCH_INFLIGHT: while this step runs, its next-layer prefetch keeps at most pf_cap reads in flight,
+        // so the next layer's demand reads share the drive with few of them (no cap outside decode steps: the
+        // batched prefill's predicted stream needs every reader).
+        struct PfCap {
+            Reader* r;
+            explicit PfCap(Reader* rd, int n) : r(n > 0 ? rd : nullptr) { if (r) r->set_prefetch_cap(n); }
+            ~PfCap() { if (r) r->set_prefetch_cap(0); }
+        } pf_cap_scope(reader.get(), prefetch_on ? pf_cap : 0);
 
         // PLE rows of this token (needed at the first PLE layer)
         {
@@ -3603,6 +3616,7 @@ EngineStats Engine::stats() const {
     e.pf_skipped = ss.prefetch_skipped - I.st_base.prefetch_skipped;
     e.pf_dropped = ss.prefetch_dropped - I.st_base.prefetch_dropped;
     e.pf_demand_waits = ss.demand_waits_on_prefetch - I.st_base.demand_waits_on_prefetch;
+    e.pf_promoted = ss.prefetch_promoted - I.st_base.prefetch_promoted;
     e.read_bytes = rs.bytes - I.rd_base.bytes;
     e.reader_busy_seconds = rs.busy_seconds - I.rd_base.busy_seconds;
     e.pinned_bytes = std::max(I.st.pinned_bytes, I.pinned_bytes);
@@ -3670,16 +3684,30 @@ std::string Engine::stats_line() const {
              (double)e.graph_launches / nt, (unsigned long long)e.swaps, (unsigned long long)e.swap_rounds,
              (unsigned long long)e.swap_reads, e.swap_seconds / nt * 1e3);
     // Q10's precision: share of the predicted ids routed at the predicted layer (all / outside VRAM).
-    char pfs[512] = "";
+    char pfs[1024] = "";
     if (impl_->prefetch_on)
         snprintf(pfs, sizeof pfs,
                  "prefetch: %llu of %llu predictions in time, precision %.3f (outside VRAM %.3f of %llu ids), "
-                 "reads issued %llu, skipped %llu, dropped %llu, demand waits on a prefetch %llu | ",
+                 "reads issued %llu, skipped %llu, dropped %llu, demand waits on a prefetch %llu (requests promoted %llu) | ",
                  (unsigned long long)e.pf_taken, (unsigned long long)e.pf_layers,
                  e.pf_ids ? (double)e.pf_hits / (double)e.pf_ids : 0.0,
                  e.pf_miss_ids ? (double)e.pf_miss_hits / (double)e.pf_miss_ids : 0.0,
                  (unsigned long long)e.pf_miss_ids, (unsigned long long)e.pf_issued, (unsigned long long)e.pf_skipped,
-                 (unsigned long long)e.pf_dropped, (unsigned long long)e.pf_demand_waits);
+                 (unsigned long long)e.pf_dropped, (unsigned long long)e.pf_demand_waits,
+                 (unsigned long long)e.pf_promoted);
+    if (impl_->prefetch_on) {   // y7: precision outside VRAM by prediction rank, this phase
+        const PrefetchStats& ps = impl_->pf.stats();
+        std::string r = "precision outside VRAM by rank";
+        for (int k = 0; k < 16; ++k) {
+            const uint64_t n = ps.rank_miss_ids[k] - impl_->pf_base.rank_miss_ids[k];
+            if (!n) continue;
+            char b[24];
+            snprintf(b, sizeof b, " %.2f", (double)(ps.rank_miss_hits[k] - impl_->pf_base.rank_miss_hits[k]) / (double)n);
+            r += b;
+        }
+        r += " | ";
+        strncat(pfs, r.c_str(), sizeof pfs - strlen(pfs) - 1);
+    }
     // A1: the approximate modes in force (none: exact).
     std::string apx = approximate_modes(impl_->opt);
     if (!apx.empty()) {

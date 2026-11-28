@@ -4,13 +4,15 @@
 
 #include "q4x_moe.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace nt::q4x {
 
-void NextLayerPrefetch::init(const volatile int32_t* mail, int n_used, int n_expert) {
-    if (!mail || n_used < 1 || n_used > 16 || n_expert < n_used)
-        throw std::invalid_argument("prefetch: bad mailbox or n_used");
+void NextLayerPrefetch::init(const volatile int32_t* mail, int n_used, int n_expert, int k) {
+    if (!mail || n_used < 1 || n_used > 16 || n_expert < n_used || k < 0 || k > n_used)
+        throw std::invalid_argument("prefetch: bad mailbox, n_used or k");
+    k_ = k ? k : n_used;
     mail_ = mail;
     n_used_ = n_used;
     n_expert_ = n_expert;
@@ -39,7 +41,7 @@ bool NextLayerPrefetch::poll(moe::ExpertStore& store) {
         miss_[k] = k < n && !store.in_vram(have_layer_, ids[k]);
     }
     ++st_.taken;
-    if (n) store.prefetch(have_layer_, ids, n);
+    if (n) store.prefetch(have_layer_, ids, std::min(n, k_));
     return true;
 }
 
@@ -55,6 +57,8 @@ void NextLayerPrefetch::score(int layer, const int32_t* ids) {
         if (miss_[k]) {
             ++st_.miss_ids;
             st_.miss_hits += routed;
+            ++st_.rank_miss_ids[k];
+            st_.rank_miss_hits[k] += routed;
         }
     }
 }
