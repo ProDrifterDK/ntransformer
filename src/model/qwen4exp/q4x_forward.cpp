@@ -424,7 +424,7 @@ void EngineOptions::from_env() {
     vram_protected_percent = env_int("Q4X_VRAM_PROT", vram_protected_percent, 0, 100);
     ram_protected_percent = env_int("Q4X_RAM_PROT", ram_protected_percent, 0, 100);
     readers = reader_threads_from_env(readers);
-    read_chunk_kb = env_int("Q4X_READ_CHUNK_KB", read_chunk_kb, 0, 1 << 20);
+    read_chunk_kb = env_int("Q4X_READ_CHUNK_KB", read_chunk_kb, -1, 1 << 20);
     if (read_chunk_kb > 0 && read_chunk_kb % 4) {
         fprintf(stderr, "qwen4exp: ignoring Q4X_READ_CHUNK_KB=%d (not a multiple of 4)\n", read_chunk_kb);
         read_chunk_kb = -1;
@@ -682,6 +682,17 @@ bool plan_engine(const GGUFLoader& ld, const Config& cfg, const Inventory& inv, 
     // The plan's SSD readers (Q4X_READERS, else moe::kReadersDefault) run the store; without an SSD tier
     // the load keeps EngineOptions::readers.
     if (p.readers > 0) opt->readers = p.readers;
+    // Q4X_READ_CHUNK_KB unset (y7): adaptive chunks for a normal decode batch's demand misses where the plan
+    // prefetches by default (an SSD tier, experts <= 3 MB, MTP off); Q10 measured Q8_0 14 % slower with them.
+    if (opt->read_chunk_kb == -2) {
+        uint64_t eb = 0;
+        for (int l = 0; l < fp.n_layers; ++l) eb = std::max(eb, fp.expert_bytes[l]);
+        const bool small = p.ssd_bytes > 0 && eb <= moe::kReadersLargeExpertBytes && p.mtp_depth == 0;
+        opt->read_chunk_kb = small ? 0 : -1;
+        if (p.ssd_bytes > 0)
+            plan_reason(&p, small ? "adaptive demand read chunks (decode, experts <= 3 MB, no MTP; Q4X_READ_CHUNK_KB=-1: off)"
+                                  : "one demand read per expert matrix (Q4X_READ_CHUNK_KB=0: adaptive chunks)");
+    }
     opt->plan = p;
     opt->hw = hp;
     if (text) *text = moe::format_plan(p, fp, hp);
@@ -2308,8 +2319,7 @@ struct Engine::Impl {
             const ExpertRef& r = streamer->ref(k);
             batch_io = batch_io || (r.cpu ? !r.host_ready : !r.uploaded);
         }
-        static const bool pf_early = [] { const char* v = std::getenv("Q4X_PREFETCH_EARLY"); return v && *v == '1'; }();   // y7 A/B (temporary)
-        if (predict && (!batch_io || pf_early)) pf.poll(*streamer);
+        if (predict && !batch_io) pf.poll(*streamer);
         double drain_s = 0;
         if (!opt.pipeline) {   // Q4X_PIPELINE=0: the T2.1 order, every expert usable before any compute
             const auto t0 = Clock::now();

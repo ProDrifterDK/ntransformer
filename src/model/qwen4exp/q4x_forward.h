@@ -47,8 +47,10 @@
 //   Q4X_READ_CHUNK_KB  largest expert read request in KiB, a multiple of 4; smaller requests raise
 //                    the NVMe queue depth. 0 = adaptive (Q10): a demand miss submitted while
 //                    fewer reads than readers are in flight is split over the idle readers
-//                    (pieces >= 128 KiB). Unset: one request per expert matrix (Q10 measured
-//                    adaptive below its 5 % bar, docs/benchmarks/9070xt-2026-11-24-q10)
+//                    (pieces >= 128 KiB; normal decode batches only, a prompt's stream batches and every
+//                    prefetch merge instead). -1: one request per expert matrix. Unset (y7): adaptive where
+//                    the plan prefetches by default (SSD tier, experts <= 3 MB, MTP off), else -1 (Q10
+//                    measured Q8_0 14 % slower with chunks, docs/benchmarks/9070xt-2026-11-24-q10)
 //   Q4X_PREFETCH     1: next-layer prefetch (Q10, q4x_prefetch.h): layer l+1's router on layer
 //                    l's FFN input picks the experts read into the RAM arena during layer l; the
 //                    prediction precision is in the stats line. Same bits either way (I7).
@@ -205,7 +207,7 @@ struct EngineOptions {
     int    read_merge_kb = 4096;       // Q4X_READ_MERGE_KB (largest merged expert read; 0 = one request per part)
     int    ram_rank_window = 0;        // Q4X_RAM_RANK_WINDOW (rank-aware arena victims; 0/1 = SLRU tail)
     int    vram_rank_window = 0;       // Q4X_VRAM_RANK_WINDOW (rank-aware VRAM victims; 0/1 = SLRU tail)
-    int    read_chunk_kb = -1;         // Q4X_READ_CHUNK_KB (-1 unset: one request per matrix; 0 adaptive)
+    int    read_chunk_kb = -2;         // Q4X_READ_CHUNK_KB (-1: one request per matrix; 0 adaptive; -2 unset: plan_engine's rule)
     std::string step_log;              // Q4X_STEP_LOG
     bool   pipeline = true;            // Q4X_PIPELINE (0: wait for every expert, then compute)
     bool   part_h2d = true;            // Q4X_PART_H2D (0: copy a miss to VRAM only once all parts are in)
