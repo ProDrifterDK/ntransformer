@@ -766,6 +766,53 @@ void test_cancel(Env& env, std::string& js) {
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
 
+// y7: a demand batch that routes an expert whose prefetch requests are still queued behind the reader's PREFETCH cap
+// moves them to DEMAND priority. Failure modes: the batch waits for the capped prefetch queue (here: until the
+// watchdog opens the held prefetch, then FAIL); promoted requests read twice or into the wrong slot (bytes checked);
+// requests of experts nobody routes promoted too (they stay queued: exact count); the promotion losing a completion
+// (drain_reads hangs or a slot never lands).
+void test_promote(Env& env, std::string& js) {
+    std::printf("[promote] a routed expert's queued prefetch requests jump the PREFETCH cap\n");
+    const int before = g_fail;
+    std::atomic<bool> hold{true};
+    std::atomic<int> pf_started{0};
+    Reader rd(ReaderConfig{2, false, [&](const ReadRequest& q) {
+                               if (q.prio != ReadPriority::Prefetch) return;
+                               if (pf_started++ == 0)
+                                   while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                           }});
+    rd.set_prefetch_cap(1);
+    const int f = rd.open_file(env.sy.path);
+    ExpertStore s(env.config(f, 4, 6), rd);   // class 0 (layers 0, 3): 3 parts per expert, one request each
+    const int32_t pf[3] = {10, 12, 14};
+    s.prefetch(0, pf, 3);   // 9 requests: the first runs (held), 8 wait for the cap
+    for (int i = 0; i < 5000 && pf_started.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(pf_started.load() == 1 && rd.queued() == 8, "setup: one prefetch held, 8 queued behind the cap");
+    bool timed_out = false;
+    std::thread watchdog([&] {
+        for (int i = 0; i < 10000 && hold.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (hold.exchange(false)) timed_out = true;
+    });
+    // 12's parts are all queued (10's first part is the held one)
+    std::string src;
+    run_batch(env, s, 0, {12}, {}, "promote", &src);   // a normal batch; bytes checked
+    const bool held_during = hold.load();
+    const StoreStats a = s.stats();
+    check(held_during && !timed_out, "the batch finished while the capped prefetch was still held");
+    check(a.prefetch_promoted == 3, "12's 3 queued requests promoted (got " + std::to_string(a.prefetch_promoted) + ")");
+    check(rd.queued() == 5, "10's and 14's requests still queued (got " + std::to_string(rd.queued()) + ")");
+    check(!src.empty() && src.back() == 'R', "12 served as the RAM hit its prefetch made (" + src + ")");
+    hold = false;
+    watchdog.join();
+    s.drain_reads();
+    check(s.in_ram(0, 10) && s.in_ram(0, 14) && s.stats().read_errors == 0, "the other prefetches land");
+    check(exclusive(s), "exclusive after the promotion");
+    run_batch(env, s, 0, {10, 14}, {}, "promote-after", &src);
+    check(src.substr(src.size() - 2) == "RR", "the other prefetches are RAM hits (" + src + ")");
+    js += ",\"promote\":{\"stats\":" + stats_json(s.stats()) + "}";
+    std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -817,6 +864,7 @@ int main(int argc, char** argv) {
         test_merge(env, js);
         test_rank(env, js);
         test_cancel(env, js);
+        test_promote(env, js);
     } catch (const std::exception& e) {
         check(false, std::string("unexpected exception: ") + e.what());
     }

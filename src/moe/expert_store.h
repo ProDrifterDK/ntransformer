@@ -149,9 +149,10 @@ struct ExpertStoreConfig {
     size_t read_chunk = 0;
     // Adaptive chunking (row Q10), only with read_chunk == 0: when a demand expert is submitted
     // while the store has fewer reads in flight than reader threads, each part is split into
-    // about idle / parts requests of at least chunk_min bytes. 0 = off.
+    // about idle / parts requests of at least chunk_min bytes. 0 = off. Not for a stream batch's reads nor
+    // prefetches: those merge as below whatever chunk_min is.
     size_t chunk_min = 0;
-    // Merged reads (only with read_chunk == 0 and chunk_min == 0): the file reads one begin_layer or
+    // Merged reads (only with read_chunk == 0, and chunk_min == 0 for a normal batch): the file reads one begin_layer or
     // prefetch call submits are sorted by offset, and parts whose aligned spans touch (the same part of
     // consecutive experts) are read in one request of at most merge_max bytes, copied out of the reader's
     // bounce buffer (Strata's merge rule). 0 = one request per part.
@@ -201,6 +202,7 @@ struct StoreStats {
     uint64_t read_requests = 0, read_bytes = 0, read_errors = 0;
     uint64_t prefetch_issued = 0, prefetch_skipped = 0, prefetch_dropped = 0;
     uint64_t demand_waits_on_prefetch = 0;
+    uint64_t prefetch_promoted = 0;   // queued prefetch requests moved to DEMAND priority by a batch waiting on them
     uint64_t prefetch_cancelled = 0, cancelled_bytes = 0;   // cancel_prefetch: experts dropped, request bytes never read
     uint64_t vram_fence_skips = 0;    // fenced VRAM slots passed over as victims (SkipFenced)
     uint64_t vram_fence_waits = 0;    // waits on a fenced victim (I1)
@@ -274,7 +276,8 @@ public:
     // releases the claims. Records no fence: every stream that read the batch must be idle.
     void cancel_batch();
 
-    // Prefetch into the admission part at PREFETCH priority. Never blocks, never evicts a busy
+    // Prefetch into the admission part at PREFETCH priority (a normal batch that then routes the expert moves its
+    // requests still queued to DEMAND priority). Never blocks, never evicts a busy
     // or claimed slot (I2); experts already in either tier are skipped, and requests that find
     // no evictable slot are dropped. transient: the entry leaves the arena once a stream batch used it.
     void prefetch(int layer, const int32_t* ids, int n, bool transient = false);

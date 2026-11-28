@@ -146,6 +146,8 @@ struct Reader::Impl {
     std::condition_variable cv;
     std::deque<Pending> queues[kReadPriorityCount];
     bool stop = false;
+    int pf_cap = 0;       // set_prefetch_cap (0 = none)
+    int pf_running = 0;   // PREFETCH requests picked and not finished
 
     std::atomic<uint64_t> requests{0}, bytes{0}, errors{0};
     std::atomic<uint64_t> by_prio[kReadPriorityCount] = {};
@@ -175,28 +177,42 @@ struct Reader::Impl {
             throw std::invalid_argument("direct reader: read past EOF of " + f.path);
     }
 
+    // The queue a reader may take from now (caller holds mu): the first non-empty one in priority order, PREFETCH
+    // only below the cap; -1 when none.
+    int pickable() const {
+        for (int p = 0; p < kReadPriorityCount; ++p)
+            if (!queues[p].empty() &&
+                (p != (int)ReadPriority::Prefetch || pf_cap <= 0 || pf_running < pf_cap))
+                return p;
+        return -1;
+    }
+
     void worker() {
         for (;;) {
             Pending job;
             {
                 std::unique_lock<std::mutex> lk(mu);
+                // On stop the queues are still drained: a capped request waits for a running one to finish.
                 cv.wait(lk, [&] {
-                    if (stop) return true;
-                    for (auto& q : queues) if (!q.empty()) return true;
-                    return false;
+                    if (pickable() >= 0) return true;
+                    if (!stop) return false;
+                    for (auto& q : queues) if (!q.empty()) return false;
+                    return true;
                 });
-                bool got = false;
-                for (auto& q : queues) {
-                    if (!q.empty()) {
-                        job = std::move(q.front());
-                        q.pop_front();
-                        got = true;
-                        break;
-                    }
-                }
-                if (!got) return;   // stop requested and every queue drained
+                const int p = pickable();
+                if (p < 0) return;   // stop requested and every queue drained
+                job = std::move(queues[p].front());
+                queues[p].pop_front();
+                if (p == (int)ReadPriority::Prefetch) ++pf_running;
             }
             run(job);
+            if (job.req.prio == ReadPriority::Prefetch) {
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    --pf_running;
+                }
+                cv.notify_all();   // a capped request (or a stopping reader waiting for it) may go on now
+            }
         }
     }
 
@@ -352,6 +368,14 @@ std::vector<ReadRequest> Reader::cancel_queued(ReadPriority prio,
         }
     }
     return out;
+}
+
+void Reader::set_prefetch_cap(int n) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->pf_cap = std::max(0, n);
+    }
+    impl_->cv.notify_all();
 }
 
 size_t Reader::queued() const {

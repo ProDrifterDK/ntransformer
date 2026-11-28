@@ -472,6 +472,76 @@ void test_reader(Env& env) {
         const std::vector<uint64_t> want{0, 11, 12, 21, 31, 32};
         check(order == want, "priority order DEMAND > PLE > PREFETCH (FIFO within a class)");
     }
+    // PREFETCH cap (y7, Reader::set_prefetch_cap). Failure modes: more than cap PREFETCH requests run at once;
+    // a DEMAND request waits behind capped PREFETCH work while a reader is idle; a capped request is never picked
+    // up again (lost wakeup: hang); cap 0 no longer runs PREFETCH requests side by side; the destructor returns
+    // with capped requests still queued (their callbacks never run).
+    {
+        std::mutex m;
+        std::condition_variable cv;
+        int running = 0, peak = 0;
+        bool gate = false;   // false: PREFETCH requests with tag 7 block in the hook
+        auto hook = [&](const ReadRequest& q) {
+            if (q.prio != ReadPriority::Prefetch) return;
+            std::unique_lock<std::mutex> lk(m);
+            peak = std::max(peak, ++running);
+            if (q.tag == 7) cv.wait_for(lk, std::chrono::seconds(10), [&] { return gate; });
+            else cv.wait_for(lk, std::chrono::milliseconds(3), [] { return false; });
+            --running;
+        };
+        auto until = [&](const std::function<bool()>& pred) {
+            const auto t0 = std::chrono::steady_clock::now();
+            while (!pred()) {
+                if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(10)) return false;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return true;
+        };
+        std::atomic<int> done{0};
+        auto cb = [&](const ReadRequest&, std::exception_ptr) { ++done; };
+        {
+            Reader capped(ReaderConfig{4, false, hook});
+            capped.set_prefetch_cap(1);
+            const int cf = capped.open_file(env.sy.path);
+            for (int i = 0; i < 6; ++i)
+                capped.submit(ReadRequest{cf, (uint64_t)i * 4096, 4096, buf + i * 4096, ReadPriority::Prefetch, 1, cb},
+                              nullptr);
+            check(until([&] { return done == 6; }), "capped PREFETCH requests all complete (no lost wakeup)");
+            { std::lock_guard<std::mutex> lk(m); check(peak == 1, "cap 1: one PREFETCH request in flight at a time"); }
+            // One PREFETCH blocked in the hook, one more queued behind the cap: a DEMAND still starts at once.
+            done = 0;
+            capped.submit(ReadRequest{cf, 0, 4096, buf, ReadPriority::Prefetch, 7, cb}, nullptr);
+            check(until([&] { std::lock_guard<std::mutex> lk(m); return running == 1; }), "blocking PREFETCH started");
+            capped.submit(ReadRequest{cf, 4096, 4096, buf + 4096, ReadPriority::Prefetch, 1, cb}, nullptr);
+            ReadGroup g;
+            capped.submit(ReadRequest{cf, 8192, 4096, buf + 8192, ReadPriority::Demand, 2, {}}, &g);
+            check(until([&] { return g.done(); }), "DEMAND is not held behind the PREFETCH cap");
+            check(capped.queued() == 1, "the second PREFETCH waits for the cap");
+            { std::lock_guard<std::mutex> lk(m); gate = true; }
+            cv.notify_all();
+            // the destructor drains the capped queue: both PREFETCH callbacks have run when it returns
+        }
+        check(done == 2, "destructor drains capped PREFETCH requests");
+        // cap 0 (default): PREFETCH requests run side by side
+        {
+            std::lock_guard<std::mutex> lk(m);
+            peak = 0;
+            gate = false;
+        }
+        done = 0;
+        {
+            Reader open(ReaderConfig{4, false, hook});
+            const int of = open.open_file(env.sy.path);
+            for (int i = 0; i < 3; ++i)
+                open.submit(ReadRequest{of, (uint64_t)i * 4096, 4096, buf + i * 4096, ReadPriority::Prefetch, 7, cb},
+                            nullptr);
+            check(until([&] { std::lock_guard<std::mutex> lk(m); return running == 3; }),
+                  "cap 0: three PREFETCH requests in flight together");
+            { std::lock_guard<std::mutex> lk(m); gate = true; }
+            cv.notify_all();
+        }
+        check(done == 3, "cap 0: every PREFETCH completes");
+    }
     free(buf);
     std::printf("  %s\n", g_fail == before ? "PASS" : "FAIL");
 }
