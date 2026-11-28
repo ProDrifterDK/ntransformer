@@ -1,0 +1,18 @@
+par-q8 rc=0 sha=12429824f2e34af5 next-layer prefetch off (decode reads in flight <= 0 
+par-iq2 rc=0 sha=6016aeec93501ea8 next-layer prefetch on (decode reads in flight <= 2 requests promoted 2181
+par-iq2-pf0 rc=0 sha=6016aeec93501ea8 next-layer prefetch off (decode reads in flight <= 0 
+def-S1 rc=0 sha=6a48508206a61cdc next-layer prefetch on (decode reads in flight <= 2 requests promoted 2546
+def-P512 rc=0 sha=f76e267c85963417 next-layer prefetch on (decode reads in flight <= 2 requests promoted 0
+pf0-S1 rc=0 sha=6a48508206a61cdc next-layer prefetch off (decode reads in flight <= 0 
+cap0-S1 rc=0 sha=6a48508206a61cdc next-layer prefetch on (decode reads in flight <= 0 requests promoted 11
+ch-S1 rc=0 sha=6a48508206a61cdc next-layer prefetch on (decode reads in flight <= 2 requests promoted 2544
+q8def rc=0 sha=04c6fe8e573c34db next-layer prefetch off (decode reads in flight <= 0 
+CHECK C1 par-q8 = 12429824f2e34af5 (12429824f2e34af5): pass
+CHECK C1 par-iq2 = 6016aeec93501ea8 (6016aeec93501ea8): pass
+CHECK C2 def-S1 = 6a48508206a61cdc (6a48508206a61cdc): pass
+CHECK C2 def-P512 = f76e267c85963417 (f76e267c85963417): pass
+CHECK C4 q8def = 04c6fe8e573c34db (04c6fe8e573c34db): pass
+CHECK C5 par-iq2-pf0 = par-iq2 (6016aeec93501ea8): pass
+CHECK C5 pf0-S1 = def-S1 (6a48508206a61cdc): pass
+CHECK C5 cap0-S1 = def-S1 (6a48508206a61cdc): pass
+CHECK C5 ch-S1 = def-S1 (6a48508206a61cdc): pass
