@@ -1,0 +1,135 @@
+# g8 hang repro: x7 binary 19f8b7be (e47be0d), MTP depth 3, gate budgets, ionice idle; session g8-hang-19f8b7be-7
+# engine log tail (stage .err):
+qwen4exp: bench S2 pass 1: prompt 0.48 s, decode 25.14 tok/s (work 12.3 ms, SSD wait 25.8 ms)
+qwen4exp: prefill chunk 512 tokens at 0: 2.422 s (211.4 tok/s), union 261.2 experts/layer in 65 batches, router sync 0.744 s, SSD wait 1.410 s, next-layer prefetch 6048 experts, CPU share 0 experts 0.000 s | experts VRAM 1765 RAM 9196 SSD 1578, read 10.78 GB, prefetch issued 6048 dropped 0, demand w
+# watcher:
+2026-11-29 08:10:35 g8-hang-19f8b7be-7: log silent 120 s, engine 2223937 running: SIGINT
+# gdb (dumps/g8/hang/g8-hang-19f8b7be-7.out):
+Thread 1 "ntransformer-x7" received signal SIGINT, Interrupt.
+0x00007ffff710e90b in sched_yield () from /lib/x86_64-linux-gnu/libc.so.6
+  Id   Target Id                                             Frame 
+  Id   Target Id                                             Frame 
+* 1    Thread 0x7ffff6fd79c0 (LWP 2223937) "ntransformer-x7" 0x00007ffff710e90b in sched_yield () from /lib/x86_64-linux-gnu/libc.so.6
+  2    Thread 0x7ff0065ff6c0 (LWP 2223951) "ntransformer-x7" 0x00007ffff71250bd in ioctl () from /lib/x86_64-linux-gnu/libc.so.6
+  3    Thread 0x7ff005dfe6c0 (LWP 2223952) "ntransformer-x7" 0x00007ffff71250bd in ioctl () from /lib/x86_64-linux-gnu/libc.so.6
+  5    Thread 0x7fedb6fff6c0 (LWP 2223958) "ntransformer-x7" 0x00007ffff7098e51 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  6    Thread 0x7fedb67fe6c0 (LWP 2223959) "ntransformer-x7" 0x00007ffff7098e51 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+  ... threads 5-36: nt::io::Reader::Impl::worker() in pthread_cond_wait (32 readers)
+Thread 1 (Thread 0x7ffff6fd79c0 (LWP 2223937) "ntransformer-x7"):
+#0  0x00007ffff710e90b in sched_yield () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007fffe70b70c5 in rocr::AMD::BlitSdma<true, false>::AcquireWriteAddress(unsigned int, unsigned long&) () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#2  0x00007fffe70bbf86 in rocr::AMD::BlitSdma<true, false>::SubmitCommand(void const*, unsigned long, unsigned long, std::vector<rocr::core::Signal*, std::allocator<rocr::core::Signal*> > const&, rocr::core::Signal&, std::vector<rocr::core:
+#3  0x00007fffe70b5386 in rocr::AMD::BlitSdma<true, false>::SubmitLinearCopyCommand(void*, void const*, unsigned long, std::vector<rocr::core::Signal*, std::allocator<rocr::core::Signal*> >&, rocr::core::Signal&, std::vector<rocr::core::Sig
+#4  0x00007fffe70ce3ad in rocr::AMD::GpuAgent::DmaCopyOnEngine(void*, rocr::core::Agent&, void const*, rocr::core::Agent&, unsigned long, std::vector<rocr::core::Signal*, std::allocator<rocr::core::Signal*> >&, rocr::core::Signal&, int, boo
+#5  0x00007fffe711c580 in rocr::core::Runtime::CopyMemoryOnEngine(void*, rocr::core::Agent*, void const*, rocr::core::Agent*, unsigned long, std::vector<rocr::core::Signal*, std::allocator<rocr::core::Signal*> >&, rocr::core::Signal&, hsa_a
+#6  0x00007fffe70f4e61 in rocr::AMD::hsa_amd_memory_async_copy_on_engine(void*, hsa_agent_s, void const*, hsa_agent_s, unsigned long, unsigned int, hsa_signal_s const*, hsa_signal_s, hsa_amd_sdma_engine_id, bool) () from /home/prodrifterdk/
+#7  0x00007ffff7e3431f in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#8  0x00007ffff7e1f4b1 in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#9  0x00007ffff7e30e05 in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#10 0x00007ffff7e0eace in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#11 0x00007ffff7e0eda5 in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#12 0x00007ffff7dd103f in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#13 0x00007ffff7abc07e in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#14 0x00007ffff7ad8d64 in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#15 0x00007ffff7ae4746 in ?? () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#16 0x00007ffff7cccac3 in hipMemcpyAsync () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libamdhip64.so.7
+#17 0x00005555559dda64 in nt::moe::ExpertStore::Impl::enqueue_h2d(nt::moe::(anonymous namespace)::Item&) ()
+#18 0x00005555559e2d3b in nt::moe::ExpertStore::Impl::begin_layer(int, int const*, int, unsigned char const*, bool, unsigned char const*) ()
+#19 0x0000555555955702 in nt::q4x::Engine::Impl::window_batched(int const*, int, int*) ()
+#20 0x00005555558c83f9 in nt::q4x::(anonymous namespace)::window_decode(nt::q4x::Engine&, int, int, std::vector<int, std::allocator<int> > const&, bool, int, bool, std::vector<int, std::allocator<int> >&, std::function<void (int)> const&, s
+#21 0x00005555558beac3 in nt::q4x::(anonymous namespace)::run_bench(nt::q4x::Engine&, nt::Tokenizer const&, nt::q4x::GenOptions const&, nt::q4x::EngineOptions const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<c
+#22 0x00005555558ba155 in nt::q4x::run_cli(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, nt::q4x::GenOptions const&) ()
+#23 0x00005555558447ac in main ()
+Thread 2 (Thread 0x7ff0065ff6c0 (LWP 2223951) "ntransformer-x7"):
+#0  0x00007ffff71250bd in ioctl () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007fffe71e7d7d in hsakmt_ioctl () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#2  0x00007fffe71dd203 in hsaKmtWaitOnMultipleEvents_ExtCtx () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#3  0x00007fffe7121bcd in rocr::core::Runtime::AsyncEventsLoop(void*) () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#4  0x00007fffe719103a in rocr::os::ThreadTrampoline(void*) () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#5  0x00007ffff709cb84 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#6  0x00007ffff7129ecc in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+Thread 3 (Thread 0x7ff005dfe6c0 (LWP 2223952) "ntransformer-x7"):
+#0  0x00007ffff71250bd in ioctl () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007fffe71e7d7d in hsakmt_ioctl () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#2  0x00007fffe71dd203 in hsaKmtWaitOnMultipleEvents_ExtCtx () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#3  0x00007fffe7151c47 in rocr::core::Signal::WaitAnyExceptions(unsigned int, hsa_signal_s const*, hsa_signal_condition_t const*, long const*, long*) () from /home/prodrifterdk/.hermes/vendor/rocm-10.
+#4  0x00007fffe7120bf9 in rocr::core::Runtime::AsyncEventsLoop(void*) () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#5  0x00007fffe719103a in rocr::os::ThreadTrampoline(void*) () from /home/prodrifterdk/.hermes/vendor/rocm-10.2/install/lib/libhsa-runtime64.so.1
+#6  0x00007ffff709cb84 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#7  0x00007ffff7129ecc in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+Thread 5 (Thread 0x7fedb6fff6c0 (LWP 2223958) "ntransformer-x7"):
+#0  0x00007ffff7098e51 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#1  0x00007ffff709b8cd in pthread_cond_wait () from /lib/x86_64-linux-gnu/libc.so.6
+#2  0x00005555559d3b47 in nt::io::Reader::Impl::worker() ()
+#3  0x00007ffff74ecdb4 in ?? () from /lib/x86_64-linux-gnu/libstdc++.so.6
+#4  0x00007ffff709cb84 in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+#5  0x00007ffff7129ecc in ?? () from /lib/x86_64-linux-gnu/libc.so.6
+# runs:
+2026-11-29 07:46:14 g8-hang-9da8305d-1 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.65 tok/s (work 13.7 ms, SSD wait 24.9 ms)
+2026-11-29 07:46:57 g8-hang-9da8305d-2 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.49 tok/s (work 13.8 ms, SSD wait 25.1 ms)
+2026-11-29 07:47:40 g8-hang-9da8305d-3 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.58 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 07:48:22 g8-hang-9da8305d-4 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.59 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 07:49:05 g8-hang-9da8305d-5 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.52 tok/s (work 14.0 ms, SSD wait 24.9 ms)
+2026-11-29 07:49:47 g8-hang-9da8305d-6 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.66 tok/s (work 13.7 ms, SSD wait 24.9 ms)
+2026-11-29 07:50:31 g8-hang-9da8305d-7 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.61 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 07:51:13 g8-hang-9da8305d-8 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.71 tok/s (work 13.7 ms, SSD wait 24.9 ms)
+2026-11-29 07:51:55 g8-hang-9da8305d-9 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.60 tok/s (work 14.0 ms, SSD wait 24.8 ms)
+2026-11-29 07:52:38 g8-hang-9da8305d-10 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.70 tok/s (work 13.8 ms, SSD wait 24.8 ms)
+2026-11-29 07:53:21 g8-hang-9da8305d-11 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.71 tok/s (work 13.7 ms, SSD wait 24.8 ms)
+2026-11-29 07:54:03 g8-hang-9da8305d-12 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.59 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 07:54:46 g8-hang-9da8305d-13 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.62 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 07:55:28 g8-hang-9da8305d-14 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.57 tok/s (work 13.9 ms, SSD wait 25.0 ms)
+2026-11-29 07:56:11 g8-hang-9da8305d-15 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.61 tok/s (work 13.7 ms, SSD wait 25.0 ms)
+2026-11-29 07:56:53 g8-hang-9da8305d-16 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.63 tok/s (work 13.9 ms, SSD wait 24.8 ms)
+2026-11-29 07:57:36 g8-hang-9da8305d-17 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.56 tok/s (work 14.1 ms, SSD wait 24.8 ms)
+2026-11-29 07:58:18 g8-hang-9da8305d-18 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.65 tok/s (work 14.0 ms, SSD wait 24.7 ms)
+2026-11-29 07:59:01 g8-hang-9da8305d-19 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.57 tok/s (work 14.0 ms, SSD wait 24.8 ms)
+2026-11-29 07:59:44 g8-hang-9da8305d-20 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.67 tok/s (work 13.9 ms, SSD wait 24.8 ms)
+2026-11-29 08:02:13 g8-hang-15f52a4a-1 rc=0 hang=1 
+2026-11-29 08:04:23 g8-hang-19f8b7be-1 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.71 tok/s (work 13.7 ms, SSD wait 24.8 ms)
+2026-11-29 08:05:05 g8-hang-19f8b7be-2 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.67 tok/s (work 13.9 ms, SSD wait 24.7 ms)
+2026-11-29 08:05:48 g8-hang-19f8b7be-3 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.62 tok/s (work 13.9 ms, SSD wait 24.8 ms)
+2026-11-29 08:06:30 g8-hang-19f8b7be-4 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.75 tok/s (work 13.7 ms, SSD wait 24.8 ms)
+2026-11-29 08:07:13 g8-hang-19f8b7be-5 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.59 tok/s (work 14.0 ms, SSD wait 24.8 ms)
+2026-11-29 08:07:55 g8-hang-19f8b7be-6 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.67 tok/s (work 13.8 ms, SSD wait 24.9 ms)
+2026-11-29 08:10:36 g8-hang-19f8b7be-7 rc=0 hang=1 
+2026-11-29 08:12:58 g8-hang-19f8b7be-r16-1 rc=0 hang=0 bench P512 pass 1: prompt 2.54 s, decode 24.66 tok/s (work 13.8 ms, SSD wait 24.9 ms)
+2026-11-29 08:13:42 g8-hang-19f8b7be-r16-2 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.54 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 08:14:25 g8-hang-19f8b7be-r16-3 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.59 tok/s (work 13.7 ms, SSD wait 25.1 ms)
+2026-11-29 08:15:09 g8-hang-19f8b7be-r16-4 rc=0 hang=0 bench P512 pass 1: prompt 2.54 s, decode 24.59 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 08:15:52 g8-hang-19f8b7be-r16-5 rc=0 hang=0 bench P512 pass 1: prompt 2.53 s, decode 24.57 tok/s (work 13.8 ms, SSD wait 25.0 ms)
+2026-11-29 08:16:36 g8-hang-19f8b7be-r16-6 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.58 tok/s (work 13.7 ms, SSD wait 25.1 ms)
+2026-11-29 08:17:19 g8-hang-19f8b7be-r16-7 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.43 tok/s (work 13.8 ms, SSD wait 25.3 ms)
+2026-11-29 08:18:03 g8-hang-19f8b7be-r16-8 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.57 tok/s (work 13.7 ms, SSD wait 25.1 ms)
+2026-11-29 08:18:46 g8-hang-19f8b7be-r16-9 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.61 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 08:19:30 g8-hang-19f8b7be-r16-10 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.53 tok/s (work 13.7 ms, SSD wait 25.2 ms)
+2026-11-29 08:20:14 g8-hang-19f8b7be-r16-11 rc=0 hang=0 bench P512 pass 1: prompt 2.58 s, decode 24.49 tok/s (work 13.9 ms, SSD wait 25.0 ms)
+2026-11-29 08:20:57 g8-hang-19f8b7be-r16-12 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.51 tok/s (work 13.8 ms, SSD wait 25.2 ms)
+2026-11-29 08:21:41 g8-hang-19f8b7be-r16-13 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.52 tok/s (work 14.0 ms, SSD wait 24.9 ms)
+2026-11-29 08:22:24 g8-hang-19f8b7be-r16-14 rc=0 hang=0 bench P512 pass 1: prompt 2.55 s, decode 24.57 tok/s (work 13.7 ms, SSD wait 25.1 ms)
+2026-11-29 08:23:08 g8-hang-19f8b7be-r16-15 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.58 tok/s (work 13.9 ms, SSD wait 25.0 ms)
+2026-11-29 08:23:51 g8-hang-19f8b7be-r16-16 rc=0 hang=0 bench P512 pass 1: prompt 2.53 s, decode 24.49 tok/s (work 13.8 ms, SSD wait 25.1 ms)
+2026-11-29 08:24:35 g8-hang-19f8b7be-r16-17 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.38 tok/s (work 14.2 ms, SSD wait 25.0 ms)
+2026-11-29 08:25:18 g8-hang-19f8b7be-r16-18 rc=0 hang=0 bench P512 pass 1: prompt 2.57 s, decode 24.55 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 08:26:02 g8-hang-19f8b7be-r16-19 rc=0 hang=0 bench P512 pass 1: prompt 2.54 s, decode 24.44 tok/s (work 13.9 ms, SSD wait 25.1 ms)
+2026-11-29 08:26:45 g8-hang-19f8b7be-r16-20 rc=0 hang=0 bench P512 pass 1: prompt 2.56 s, decode 24.65 tok/s (work 13.7 ms, SSD wait 25.0 ms)
+2026-11-29 08:27:28 g8-hang-9da8305d-b-1 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.78 tok/s (work 13.6 ms, SSD wait 24.8 ms)
+2026-11-29 08:28:11 g8-hang-9da8305d-b-2 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.79 tok/s (work 13.6 ms, SSD wait 24.8 ms)
+2026-11-29 08:28:53 g8-hang-9da8305d-b-3 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.65 tok/s (work 13.9 ms, SSD wait 24.8 ms)
+2026-11-29 08:29:36 g8-hang-9da8305d-b-4 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.56 tok/s (work 13.9 ms, SSD wait 24.9 ms)
+2026-11-29 08:30:18 g8-hang-9da8305d-b-5 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.56 tok/s (work 13.8 ms, SSD wait 25.0 ms)
+2026-11-29 08:31:01 g8-hang-9da8305d-b-6 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.78 tok/s (work 13.6 ms, SSD wait 24.9 ms)
+2026-11-29 08:31:43 g8-hang-9da8305d-b-7 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.73 tok/s (work 13.6 ms, SSD wait 24.9 ms)
+2026-11-29 08:32:26 g8-hang-9da8305d-b-8 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.68 tok/s (work 13.8 ms, SSD wait 24.8 ms)
+2026-11-29 08:33:09 g8-hang-9da8305d-b-9 rc=0 hang=0 bench P512 pass 1: prompt 2.47 s, decode 24.85 tok/s (work 13.5 ms, SSD wait 24.8 ms)
+2026-11-29 08:33:52 g8-hang-9da8305d-b-10 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.50 tok/s (work 14.1 ms, SSD wait 24.9 ms)
+2026-11-29 08:34:35 g8-hang-9da8305d-b-11 rc=0 hang=0 bench P512 pass 1: prompt 2.45 s, decode 24.59 tok/s (work 14.0 ms, SSD wait 24.8 ms)
+2026-11-29 08:35:19 g8-hang-9da8305d-b-12 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.64 tok/s (work 13.8 ms, SSD wait 24.9 ms)
+2026-11-29 08:36:02 g8-hang-9da8305d-b-13 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.65 tok/s (work 13.8 ms, SSD wait 24.9 ms)
+2026-11-29 08:36:44 g8-hang-9da8305d-b-14 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.43 tok/s (work 14.0 ms, SSD wait 25.0 ms)
+2026-11-29 08:37:27 g8-hang-9da8305d-b-15 rc=0 hang=0 bench P512 pass 1: prompt 2.47 s, decode 24.69 tok/s (work 13.9 ms, SSD wait 24.7 ms)
+2026-11-29 08:38:09 g8-hang-9da8305d-b-16 rc=0 hang=0 bench P512 pass 1: prompt 2.47 s, decode 24.56 tok/s (work 13.8 ms, SSD wait 25.1 ms)
+2026-11-29 08:38:52 g8-hang-9da8305d-b-17 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.64 tok/s (work 13.7 ms, SSD wait 25.0 ms)
+2026-11-29 08:39:34 g8-hang-9da8305d-b-18 rc=0 hang=0 bench P512 pass 1: prompt 2.47 s, decode 24.54 tok/s (work 14.1 ms, SSD wait 24.8 ms)
+2026-11-29 08:40:17 g8-hang-9da8305d-b-19 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.56 tok/s (work 14.0 ms, SSD wait 24.8 ms)
+2026-11-29 08:40:59 g8-hang-9da8305d-b-20 rc=0 hang=0 bench P512 pass 1: prompt 2.46 s, decode 24.61 tok/s (work 14.0 ms, SSD wait 24.7 ms)

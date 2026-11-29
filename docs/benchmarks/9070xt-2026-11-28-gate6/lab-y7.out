@@ -1,0 +1,233 @@
+{
+ "rows": {
+  "oa S1": {
+   "tok_s": 30.827,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oa S2": {
+   "tok_s": 24.441,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oa P512": {
+   "tok_s": 24.444,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "ob S1": {
+   "tok_s": 23.956,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "ob S2": {
+   "tok_s": 18.596,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "ob P512": {
+   "tok_s": 18.628,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oc P1chat76": {
+   "tok_s": 4.931,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oc S1": {
+   "tok_s": 4.687,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oc S2": {
+   "tok_s": 3.62,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "oc P512": {
+   "tok_s": 3.923,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "sa S1": {
+   "tok_s": 25.647,
+   "n": 6,
+   "distinct_outputs": 5
+  },
+  "sa S2": {
+   "tok_s": 12.354,
+   "n": 6,
+   "distinct_outputs": 2
+  },
+  "sa P512": {
+   "tok_s": 19.895,
+   "n": 6,
+   "distinct_outputs": 5
+  },
+  "sb S1": {
+   "tok_s": 25.871,
+   "n": 6,
+   "distinct_outputs": 2
+  },
+  "sb S2": {
+   "tok_s": 16.123,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "sb P512": {
+   "tok_s": 18.999,
+   "n": 6,
+   "distinct_outputs": 2
+  },
+  "sc P1chat76": {
+   "tok_s": 3.569,
+   "n": 6,
+   "distinct_outputs": 3
+  },
+  "sc S1": {
+   "tok_s": 3.154,
+   "n": 6,
+   "distinct_outputs": 3
+  },
+  "sc S2": {
+   "tok_s": 2.749,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "sc P512": {
+   "tok_s": 2.852,
+   "n": 6,
+   "distinct_outputs": 5
+  },
+  "ya S1": {
+   "tok_s": 31.037,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "ya S2": {
+   "tok_s": 24.68,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "ya P512": {
+   "tok_s": 24.585,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yb S1": {
+   "tok_s": 26.539,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yb S2": {
+   "tok_s": 20.386,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yb P512": {
+   "tok_s": 20.895,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yc P1chat76": {
+   "tok_s": 4.998,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yc S1": {
+   "tok_s": 4.733,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yc S2": {
+   "tok_s": 3.662,
+   "n": 6,
+   "distinct_outputs": 1
+  },
+  "yc P512": {
+   "tok_s": 3.965,
+   "n": 6,
+   "distinct_outputs": 1
+  }
+ },
+ "ratios": {
+  "yb/sb": {
+   "S1": 1.0258,
+   "S2": 1.2645,
+   "P512": 1.0998,
+   "geomean_S1_S2_P512": 1.1257
+  },
+  "ob/sb": {
+   "S1": 0.926,
+   "S2": 1.1534,
+   "P512": 0.9805,
+   "geomean_S1_S2_P512": 1.0155
+  },
+  "ya/sa": {
+   "S1": 1.2101,
+   "S2": 1.9976,
+   "P512": 1.2357,
+   "geomean_S1_S2_P512": 1.4402
+  },
+  "oa/sa": {
+   "S1": 1.202,
+   "S2": 1.9784,
+   "P512": 1.2286,
+   "geomean_S1_S2_P512": 1.4296
+  },
+  "yc/sc": {
+   "P1chat76": 1.4003,
+   "S1": 1.5009,
+   "S2": 1.332,
+   "P512": 1.3902,
+   "geomean_S1_S2_P512": 1.406
+  },
+  "oc/sc": {
+   "P1chat76": 1.3816,
+   "S1": 1.4861,
+   "S2": 1.3165,
+   "P512": 1.3755,
+   "geomean_S1_S2_P512": 1.3909
+  },
+  "yb/ob": {
+   "S1": 1.1078,
+   "S2": 1.0963,
+   "P512": 1.1217,
+   "geomean_S1_S2_P512": 1.1086
+  },
+  "ya/oa": {
+   "S1": 1.0068,
+   "S2": 1.0097,
+   "P512": 1.0058,
+   "geomean_S1_S2_P512": 1.0074
+  },
+  "yc/oc": {
+   "P1chat76": 1.0136,
+   "S1": 1.0099,
+   "S2": 1.0117,
+   "P512": 1.0107,
+   "geomean_S1_S2_P512": 1.0108
+  },
+  "P512 prompt yb/sb": 1.0207,
+  "P512 prompt ob/sb": 0.9751
+ },
+ "acceptance": {
+  "no-MTP S1 >= 1.0 (yb/sb)": 1.0258,
+  "no-MTP P512 >= 1.0 (yb/sb)": 1.0998,
+  "geomean vs the 1.3x row": 1.1257,
+  "MTP rows ya/oa (not lower beyond noise)": {
+   "S1": 1.0068,
+   "S2": 1.0097,
+   "P512": 1.0058,
+   "geomean_S1_S2_P512": 1.0074
+  },
+  "Q8_0 rows yc/oc (not lower beyond noise)": {
+   "P1chat76": 1.0136,
+   "S1": 1.0099,
+   "S2": 1.0117,
+   "P512": 1.0107,
+   "geomean_S1_S2_P512": 1.0108
+  }
+ }
+}

@@ -1,0 +1,337 @@
+equal-RAM rule holds in every measured session: True
+  c0 ob  <- c0-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 oa  <- c0-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 op  <- c0-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c0 oc  <- c0-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c0 oh  <- c0-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oc  <- c1-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c1 op  <- c1-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oa  <- c1-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 ob  <- c1-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c1 oh  <- c1-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 ob  <- c2-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 oa  <- c2-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 op  <- c2-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c2 oc  <- c2-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c2 oh  <- c2-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oc  <- c3-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c3 op  <- c3-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oa  <- c3-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 ob  <- c3-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c3 oh  <- c3-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 ob  <- c4-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 oa  <- c4-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 op  <- c4-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c4 oc  <- c4-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c4 oh  <- c4-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oc  <- c5-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c5 op  <- c5-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oa  <- c5-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 ob  <- c5-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c5 oh  <- c5-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 ob  <- c6-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 oa  <- c6-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 op  <- c6-sa: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+  c6 oc  <- c6-sc: strata 8.94 GiB, ours Q4X_RAM_GB 8.81, pinned 8.878, rc 0, holds True
+  c6 oh  <- c6-sb: strata 10.0 GiB, ours Q4X_RAM_GB 9.87, pinned 9.939, rc 0, holds True
+lab equal-RAM rule holds in every measured session: True 84 sessions
+gate2 decode_iq2xs_nomtp {'gate2': '>= 1.3x geomean', 'geomean': 1.113, 'pass': False}
+gate2 decode_iq2xs_mtp_planner {'gate2': '>= 1.3x geomean', 'geomean': 1.295, 'pass': False}
+gate2 decode_iq2xs_mtp_depth3 {'gate2': '>= 1.3x geomean', 'geomean': 1.29, 'pass': False}
+gate2 decode_q8_0 {'gate2': '>= 1.5x each', 'min': 1.333, 'pass': False}
+gate2 prefill_iq2xs_p512 {'gate2': '>= 1.3x', 'vs_b': 0.991, 'vs_a': 0.888, 'pass': False}
+gate2 prefill_q8_0_p1 {'gate2': '<= 0.8x', 'ratio': 0.677, 'pass': True}
+{
+ "x7": {
+  "acceptance": "P512 prompt tok/s >= Strata (b) and (a), interleaved, >= 6 cycles, medians, drive probe before and after; no regression of the other prefill and decode rows beyond noise",
+  "p512_prefill_vs_strata_b_a_lab": {
+   "b": 0.961,
+   "a": 0.944,
+   "met": false
+  },
+  "p512_prefill_vs_strata_b_a_gate_merged": {
+   "b": 0.991,
+   "a": 0.888,
+   "met": false
+  },
+  "new_vs_base_lab": {
+   "P512 prompt tok/s obn/obb": [
+    1.032,
+    "beyond noise"
+   ],
+   "decode S1 obn/obb": [
+    1.001,
+    "noise"
+   ],
+   "decode S2 obn/obb": [
+    1.001,
+    "noise"
+   ],
+   "decode P512 obn/obb": [
+    1.001,
+    "noise"
+   ],
+   "P512 prompt tok/s oan/oab": [
+    1.041,
+    "beyond noise"
+   ],
+   "decode S1 oan/oab": [
+    1.001,
+    "noise"
+   ],
+   "decode S2 oan/oab": [
+    1.0,
+    "noise"
+   ],
+   "decode P512 oan/oab": [
+    1.0,
+    "noise"
+   ],
+   "Q8_0 P1chat76 prompt s ocn/ocb": [
+    1.002,
+    "noise"
+   ],
+   "Q8_0 decode P1chat76 ocn/ocb": [
+    0.996,
+    "noise"
+   ],
+   "Q8_0 decode S1 ocn/ocb": [
+    0.998,
+    "noise"
+   ]
+  },
+  "other_rows_no_regression": {
+   "plain decode obn/obb": {
+    "rows": {
+     "S1": [
+      1.001,
+      "noise"
+     ],
+     "S2": [
+      1.001,
+      "noise"
+     ],
+     "P512": [
+      1.001,
+      "noise"
+     ]
+    },
+    "met": true
+   },
+   "MTP decode oan/oab": {
+    "rows": {
+     "S1": [
+      1.001,
+      "noise"
+     ],
+     "S2": [
+      1.0,
+      "noise"
+     ],
+     "P512": [
+      1.0,
+      "noise"
+     ]
+    },
+    "met": true
+   },
+   "Q8_0 decode ocn/ocb": {
+    "rows": {
+     "P1chat76": [
+      0.996,
+      "noise"
+     ],
+     "S1": [
+      0.998,
+      "noise"
+     ]
+    },
+    "met": true
+   },
+   "Q8_0 P1 prompt s ocn/ocb": {
+    "rows": {
+     "P1chat76": [
+      1.002,
+      "noise"
+     ]
+    },
+    "met": true
+   },
+   "MTP P512 prompt s oan/oab": {
+    "rows": {
+     "P512": [
+      0.96,
+      "beyond noise"
+     ]
+    },
+    "met": true
+   }
+  },
+  "dropped_bonsai": [],
+  "cycles": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6
+  ]
+ },
+ "y7": {
+  "acceptance": "no-MTP S1 and P512 >= 1.0x Strata (b), geomean of S1/S2/P512 reported against the 1.3x row; MTP rows and Q8_0 rows not lower beyond noise",
+  "nomtp_lab_yb_sb": {
+   "S1": 1.0258,
+   "P512": 1.0998,
+   "geomean": 1.1257,
+   "met": true
+  },
+  "nomtp_gate_merged_ob_sb": {
+   "S1": 1.028,
+   "S2": 1.336,
+   "P512": 1.005,
+   "geomean": 1.1134102408615298,
+   "met": true
+  },
+  "mtp_rows_ya_oa": {
+   "rows": {
+    "S1": [
+     1.007,
+     "noise"
+    ],
+    "S2": [
+     1.01,
+     "noise"
+    ],
+    "P512": [
+     1.006,
+     "noise"
+    ]
+   },
+   "met": true
+  },
+  "q8_0_rows_yc_oc": {
+   "rows": {
+    "P1chat76": [
+     1.014,
+     "noise"
+    ],
+    "S1": [
+     1.01,
+     "noise"
+    ],
+    "S2": [
+     1.012,
+     "noise"
+    ],
+    "P512": [
+     1.011,
+     "noise"
+    ]
+   },
+   "met": true
+  },
+  "plain_yb_ob": {
+   "rows": {
+    "S1": [
+     1.108,
+     "beyond noise"
+    ],
+    "S2": [
+     1.096,
+     "beyond noise"
+    ],
+    "P512": [
+     1.122,
+     "beyond noise"
+    ]
+   },
+   "met": true
+  },
+  "ratios": {
+   "yb/sb": {
+    "S1": 1.0258,
+    "S2": 1.2645,
+    "P512": 1.0998,
+    "geomean_S1_S2_P512": 1.1257
+   },
+   "ob/sb": {
+    "S1": 0.926,
+    "S2": 1.1534,
+    "P512": 0.9805,
+    "geomean_S1_S2_P512": 1.0155
+   },
+   "ya/sa": {
+    "S1": 1.2101,
+    "S2": 1.9976,
+    "P512": 1.2357,
+    "geomean_S1_S2_P512": 1.4402
+   },
+   "oa/sa": {
+    "S1": 1.202,
+    "S2": 1.9784,
+    "P512": 1.2286,
+    "geomean_S1_S2_P512": 1.4296
+   },
+   "yc/sc": {
+    "P1chat76": 1.4003,
+    "S1": 1.5009,
+    "S2": 1.332,
+    "P512": 1.3902,
+    "geomean_S1_S2_P512": 1.406
+   },
+   "oc/sc": {
+    "P1chat76": 1.3816,
+    "S1": 1.4861,
+    "S2": 1.3165,
+    "P512": 1.3755,
+    "geomean_S1_S2_P512": 1.3909
+   },
+   "yb/ob": {
+    "S1": 1.1078,
+    "S2": 1.0963,
+    "P512": 1.1217,
+    "geomean_S1_S2_P512": 1.1086
+   },
+   "ya/oa": {
+    "S1": 1.0068,
+    "S2": 1.0097,
+    "P512": 1.0058,
+    "geomean_S1_S2_P512": 1.0074
+   },
+   "yc/oc": {
+    "P1chat76": 1.0136,
+    "S1": 1.0099,
+    "S2": 1.0117,
+    "P512": 1.0107,
+    "geomean_S1_S2_P512": 1.0108
+   },
+   "P512 prompt yb/sb": 1.0207,
+   "P512 prompt ob/sb": 0.9751
+  }
+ },
+ "determinism_hog_6_of_6": {
+  "groups": {
+   "g8acc-iq-off-": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "g8acc-iq-on-": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "g8acc-q8-off-": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   },
+   "g8acc-q8-on-": {
+    "S1": 1,
+    "S2": 1,
+    "P512": 1
+   }
+  },
+  "met": true
+ }
+}
