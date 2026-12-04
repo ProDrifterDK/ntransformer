@@ -33,6 +33,7 @@
 #include "model/qwen4exp/q4x_ple.h"
 #include "model/qwen4exp/q4x_qsa.h"
 #include "model/qwen4exp/q4x_verify.h"
+#include "q4x_gdn_fixture.h"
 
 #include <cuda_fp16.h>
 
@@ -47,6 +48,7 @@
 #include <vector>
 
 using namespace nt::q4x;
+using namespace nt::q4x::fixture;
 
 namespace {
 
@@ -131,16 +133,24 @@ std::vector<float> rand_vec(size_t n, Rng& r, float scale, float bias = 0.0f) {
 
 // ------------------------------------------------------------------------------------- GDN
 
-// Qwen3.8-Flash-Next geometry, handed to every launch through GdnConvArgs::dims.
-constexpr GdnDims kD{10240, 2048, 6144, 16, 48};
-constexpr int C = kD.conv_dim, V = kD.value_dim, H = kD.v_heads;
+// Every GDN check runs for the Flash-Next regression geometry, the Qwen4 split and a synthetic
+// contrast; the offsets/head maps come from tests/q4x_gdn_fixture.h (also CPU-checked by
+// test_q4x_gdn_geom.cpp). The packed form matches this fixture: rows are exactly as wide as the
+// kernels need, beta and alpha in separate buffers.
+const GdnCase kGdnCases[] = {
+    gdn_packed_case("flash-next", kFlashNextDims),
+    gdn_packed_case("qwen4", kQwen4Dims),
+    gdn_packed_case("synthetic", kSyntheticDims),
+};
 
 struct GdnIn {
     DevBuf qkv, beta, alpha, z, conv_w, dt, A, nw, state0, conv0;
-    explicit GdnIn(int Tmax)
-        : qkv((size_t)Tmax * C * 4), beta((size_t)Tmax * H * 4), alpha((size_t)Tmax * H * 4), z((size_t)Tmax * V * 4),
-          conv_w((size_t)C * 4 * 4), dt(H * 4), A(H * 4), nw(kGdnHeadDim * 4), state0(gdn_state_floats(kD) * 4),
-          conv0(gdn_conv_state_floats(kD) * 4) {}
+    GdnIn(const GdnLayout& L, int Tmax)
+        : qkv((size_t)Tmax * L.qkv_stride * 4), beta((size_t)Tmax * L.ba_stride * 4),
+          alpha((size_t)Tmax * L.ba_stride * 4), z((size_t)Tmax * L.z_stride * 4),
+          conv_w((size_t)L.dims.conv_dim * 4 * 4), dt(L.dims.v_heads * 4), A(L.dims.v_heads * 4),
+          nw(kGdnHeadDim * 4), state0(gdn_state_floats(L.dims) * 4),
+          conv0(gdn_conv_state_floats(L.dims) * 4) {}
 };
 
 struct GdnOut {
@@ -148,11 +158,14 @@ struct GdnOut {
 };
 
 struct GdnBufs {
+    const GdnLayout& L;
     DevBuf conv, silu, out, o, beta, g;
-    explicit GdnBufs(int T)
-        : conv((size_t)T * C * 4), silu((size_t)T * C * 4), out((size_t)T * V * 4), o((size_t)T * V * 4),
-          beta((size_t)T * H * 4), g((size_t)T * H * 4) {}
+    GdnBufs(const GdnLayout& layout, int T)
+        : L(layout), conv((size_t)T * L.dims.conv_dim * 4), silu((size_t)T * L.dims.conv_dim * 4),
+          out((size_t)T * L.dims.value_dim * 4), o((size_t)T * L.dims.value_dim * 4),
+          beta((size_t)T * L.dims.v_heads * 4), g((size_t)T * L.dims.v_heads * 4) {}
     GdnOut get(int T) const {
+        const int C = L.dims.conv_dim, V = L.dims.value_dim, H = L.dims.v_heads;
         return {download<float>(conv.p, (size_t)T * C), download<float>(silu.p, (size_t)T * C),
                 download<float>(out.p, (size_t)T * V),  download<float>(o.p, (size_t)T * V),
                 download<float>(beta.p, (size_t)T * H), download<float>(g.p, (size_t)T * H)};
@@ -161,12 +174,13 @@ struct GdnBufs {
 
 // Rows [t0, t0 + T) of the inputs through conv + delta; outputs to rows [0, T) of b (or row
 // offset ob), state/conv_state in place.
-void gdn_run(const GdnIn& in, int t0, int T, bool write, float* state, float* conv_state, const GdnBufs& b,
-             int ob, const float* conv_in = nullptr) {
+void gdn_run(const GdnLayout& L, const GdnIn& in, int t0, int T, bool write, float* state,
+             float* conv_state, const GdnBufs& b, int ob, const float* conv_in = nullptr) {
+    const int C = L.dims.conv_dim, H = L.dims.v_heads;
     GdnConvArgs ca;
-    ca.dims = kD;
-    ca.qkv = in.qkv.f() + (size_t)t0 * C;
-    ca.qkv_stride = C;
+    ca.dims = L.dims;
+    ca.qkv = in.qkv.f() + (size_t)t0 * L.qkv_stride;
+    ca.qkv_stride = L.qkv_stride;
     ca.conv_w = in.conv_w.f();
     ca.conv_state = conv_state;
     ca.out = b.conv.f() + (size_t)ob * C;
@@ -175,19 +189,19 @@ void gdn_run(const GdnIn& in, int t0, int T, bool write, float* state, float* co
     ca.write_state = write;
     check(launch_gdn_conv(ca, nullptr), "launch_gdn_conv");
     GdnDeltaArgs da;
-    da.dims = kD;
-    da.ba_stride = H;
-    da.z_stride = V;
+    da.dims = L.dims;
+    da.ba_stride = L.ba_stride;
+    da.z_stride = L.z_stride;
     da.qkv_conv = conv_in ? conv_in : b.conv.f() + (size_t)ob * C;
-    da.beta_raw = in.beta.f() + (size_t)t0 * H;
-    da.alpha_raw = in.alpha.f() + (size_t)t0 * H;
+    da.beta_raw = in.beta.f() + (size_t)t0 * L.ba_stride;
+    da.alpha_raw = in.alpha.f() + (size_t)t0 * L.ba_stride;
     da.dt_bias = in.dt.f();
     da.ssm_a = in.A.f();
-    da.z = in.z.f() + (size_t)t0 * V;
+    da.z = in.z.f() + (size_t)t0 * L.z_stride;
     da.norm_w = in.nw.f();
     da.state = state;
-    da.out = b.out.f() + (size_t)ob * V;
-    da.o_raw = b.o.f() + (size_t)ob * V;
+    da.out = b.out.f() + (size_t)ob * L.dims.value_dim;
+    da.o_raw = b.o.f() + (size_t)ob * L.dims.value_dim;
     da.beta_out = b.beta.f() + (size_t)ob * H;
     da.g_out = b.g.f() + (size_t)ob * H;
     da.T = T;
@@ -195,77 +209,83 @@ void gdn_run(const GdnIn& in, int t0, int T, bool write, float* state, float* co
     check(launch_gdn_delta(da, nullptr), "launch_gdn_delta");
 }
 
-void test_gdn() {
+void test_gdn(const GdnCase& c) {
+    const GdnLayout L = gdn_layout(c);
+    const int C = L.dims.conv_dim, V = L.dims.value_dim, H = L.dims.v_heads;
     const int Ts[] = {1, 2, 3, 4, 5, 8, 17};
     const int Tmax = 17;
     Rng rng(0x5EED0001);
-    GdnIn in(Tmax);
-    upload(in.qkv.p, rand_vec((size_t)Tmax * C, rng, 1.0f));
-    upload(in.beta.p, rand_vec((size_t)Tmax * H, rng, 2.0f));
-    upload(in.alpha.p, rand_vec((size_t)Tmax * H, rng, 3.0f));
-    upload(in.z.p, rand_vec((size_t)Tmax * V, rng, 2.0f));
+    GdnIn in(L, Tmax);
+    upload(in.qkv.p, rand_vec((size_t)Tmax * L.qkv_stride, rng, 1.0f));
+    upload(in.beta.p, rand_vec((size_t)Tmax * L.ba_stride, rng, 2.0f));
+    upload(in.alpha.p, rand_vec((size_t)Tmax * L.ba_stride, rng, 3.0f));
+    upload(in.z.p, rand_vec((size_t)Tmax * L.z_stride, rng, 2.0f));
     upload(in.conv_w.p, rand_vec((size_t)C * 4, rng, 0.6f));
     upload(in.dt.p, rand_vec(H, rng, 1.0f));
     upload(in.A.p, rand_vec(H, rng, 0.5f, -1.0f));   // ssm_a = -exp(A_log) < 0
     upload(in.nw.p, rand_vec(kGdnHeadDim, rng, 0.3f, 1.0f));
     // mid-sequence state: nonzero conv history and recurrent state
-    const std::vector<float> state0 = rand_vec(gdn_state_floats(kD), rng, 0.2f);
-    const std::vector<float> conv0 = rand_vec(gdn_conv_state_floats(kD), rng, 1.0f);
+    const std::vector<float> state0 = rand_vec(gdn_state_floats(L.dims), rng, 0.2f);
+    const std::vector<float> conv0 = rand_vec(gdn_conv_state_floats(L.dims), rng, 1.0f);
     upload(in.state0.p, state0);
     upload(in.conv0.p, conv0);
 
     // Single steps: Tmax one-token launches, state snapshots after each.
-    DevBuf st(gdn_state_floats(kD) * 4), cs(gdn_conv_state_floats(kD) * 4);
+    DevBuf st(gdn_state_floats(L.dims) * 4), cs(gdn_conv_state_floats(L.dims) * 4);
     d2d(st.p, in.state0.p, st.bytes);
     d2d(cs.p, in.conv0.p, cs.bytes);
-    GdnBufs single(Tmax);
+    GdnBufs single(L, Tmax);
     std::vector<std::vector<float>> snap_s{state0}, snap_c{conv0};
     for (int t = 0; t < Tmax; ++t) {
-        gdn_run(in, t, 1, true, st.f(), cs.f(), single, t);
-        snap_s.push_back(download<float>(st.p, gdn_state_floats(kD)));
-        snap_c.push_back(download<float>(cs.p, gdn_conv_state_floats(kD)));
+        gdn_run(L, in, t, 1, true, st.f(), cs.f(), single, t);
+        snap_s.push_back(download<float>(st.p, gdn_state_floats(L.dims)));
+        snap_c.push_back(download<float>(cs.p, gdn_conv_state_floats(L.dims)));
     }
     check(cudaDeviceSynchronize(), "single steps");
     const GdnOut ref = single.get(Tmax);
-    EXPECT(any_nonzero(ref.out) && !same(snap_s[1], state0), "GDN single steps produced no signal");
+    EXPECT(any_nonzero(ref.out) && !same(snap_s[1], state0),
+           "GDN[%s] single steps produced no signal", c.name);
 
     for (int T : Ts) {
         // Window from the persistent state, write_state = false.
         d2d(st.p, in.state0.p, st.bytes);
         d2d(cs.p, in.conv0.p, cs.bytes);
-        GdnBufs win(T);
-        gdn_run(in, 0, T, false, st.f(), cs.f(), win, 0);
+        GdnBufs win(L, T);
+        gdn_run(L, in, 0, T, false, st.f(), cs.f(), win, 0);
         check(cudaDeviceSynchronize(), "window");
         const GdnOut w = win.get(T);
-        EXPECT(same_rows(w.conv, 0, ref.conv, 0, (size_t)T * C), "GDN T=%d conv out != single steps", T);
-        EXPECT(same_rows(w.silu, 0, ref.silu, 0, (size_t)T * C), "GDN T=%d silu != single steps", T);
-        EXPECT(same_rows(w.out, 0, ref.out, 0, (size_t)T * V), "GDN T=%d final out != single steps", T);
-        EXPECT(same_rows(w.o, 0, ref.o, 0, (size_t)T * V), "GDN T=%d o != single steps", T);
-        EXPECT(same_rows(w.beta, 0, ref.beta, 0, (size_t)T * H), "GDN T=%d beta != single steps", T);
-        EXPECT(same_rows(w.g, 0, ref.g, 0, (size_t)T * H), "GDN T=%d g != single steps", T);
-        EXPECT(same(download<float>(st.p, gdn_state_floats(kD)), state0), "GDN T=%d window wrote the state", T);
-        EXPECT(same(download<float>(cs.p, gdn_conv_state_floats(kD)), conv0), "GDN T=%d window wrote the conv history", T);
+        EXPECT(same_rows(w.conv, 0, ref.conv, 0, (size_t)T * C), "GDN[%s] T=%d conv out != single steps", c.name, T);
+        EXPECT(same_rows(w.silu, 0, ref.silu, 0, (size_t)T * C), "GDN[%s] T=%d silu != single steps", c.name, T);
+        EXPECT(same_rows(w.out, 0, ref.out, 0, (size_t)T * V), "GDN[%s] T=%d final out != single steps", c.name, T);
+        EXPECT(same_rows(w.o, 0, ref.o, 0, (size_t)T * V), "GDN[%s] T=%d o != single steps", c.name, T);
+        EXPECT(same_rows(w.beta, 0, ref.beta, 0, (size_t)T * H), "GDN[%s] T=%d beta != single steps", c.name, T);
+        EXPECT(same_rows(w.g, 0, ref.g, 0, (size_t)T * H), "GDN[%s] T=%d g != single steps", c.name, T);
+        EXPECT(same(download<float>(st.p, gdn_state_floats(L.dims)), state0),
+               "GDN[%s] T=%d window wrote the state", c.name, T);
+        EXPECT(same(download<float>(cs.p, gdn_conv_state_floats(L.dims)), conv0),
+               "GDN[%s] T=%d window wrote the conv history", c.name, T);
 
         // commit(n_keep): replay the window's first n_keep rows with write_state = true. The
         // delta replays from the conv output the window stored.
         int bad = 0;
-        GdnBufs scratch(T);
+        GdnBufs scratch(L, T);
         DevBuf stored((size_t)T * C * 4);
         d2d(stored.p, win.conv.p, stored.bytes);
         for (int keep = 0; keep <= T; ++keep) {
             d2d(st.p, in.state0.p, st.bytes);
             d2d(cs.p, in.conv0.p, cs.bytes);
-            if (keep > 0) gdn_run(in, 0, keep, true, st.f(), cs.f(), scratch, 0, stored.f());
+            if (keep > 0) gdn_run(L, in, 0, keep, true, st.f(), cs.f(), scratch, 0, stored.f());
             check(cudaDeviceSynchronize(), "commit");
-            const bool ok = same(download<float>(st.p, gdn_state_floats(kD)), snap_s[keep]) &&
-                            same(download<float>(cs.p, gdn_conv_state_floats(kD)), snap_c[keep]);
+            const bool ok = same(download<float>(st.p, gdn_state_floats(L.dims)), snap_s[keep]) &&
+                            same(download<float>(cs.p, gdn_conv_state_floats(L.dims)), snap_c[keep]);
             if (!ok) {
                 ++bad;
-                std::printf("  GDN T=%d commit n_keep=%d: state differs from %d single steps\n", T, keep, keep);
+                std::printf("  GDN[%s] T=%d commit n_keep=%d: state differs from %d single steps\n", c.name, T,
+                            keep, keep);
             }
         }
-        EXPECT(bad == 0, "GDN T=%d: %d of %d commits differ from single steps", T, bad, T + 1);
-        std::printf("[gdn] T=%2d window == single steps, state untouched, commits 0..%d checked\n", T, T);
+        EXPECT(bad == 0, "GDN[%s] T=%d: %d of %d commits differ from single steps", c.name, T, bad, T + 1);
+        std::printf("[gdn %s] T=%2d window == single steps, state untouched, commits 0..%d checked\n", c.name, T, T);
     }
 }
 
@@ -590,16 +610,16 @@ struct TokIn {
 };
 
 // Inputs of the token at pos: variant 0 is the true token, any other a forced-wrong draft.
-TokIn make_tok(int pos, uint32_t variant, const PleDims& d) {
+TokIn make_tok(int pos, uint32_t variant, const GdnLayout& L, const PleDims& d) {
     Rng r(0xC0FFEE00ull ^ ((uint64_t)pos << 20) ^ ((uint64_t)variant << 44));
     const AttnShape as;
     const QsaShape qs;
     const int D = kAttnHeadDim;
     TokIn t;
-    t.qkv = rand_vec(C, r, 1.0f);
-    t.beta = rand_vec(H, r, 2.0f);
-    t.alpha = rand_vec(H, r, 3.0f);
-    t.z = rand_vec(V, r, 2.0f);
+    t.qkv = rand_vec(L.dims.conv_dim, r, 1.0f);
+    t.beta = rand_vec(L.dims.v_heads, r, 2.0f);
+    t.alpha = rand_vec(L.dims.v_heads, r, 3.0f);
+    t.z = rand_vec(L.dims.value_dim, r, 2.0f);
     t.qf = rand_vec((size_t)as.n_head * 2 * D, r, 2.0f);
     t.kr = rand_vec((size_t)as.n_head_kv * D, r, 2.0f);
     t.vr = rand_vec((size_t)as.n_head_kv * D, r, 1.0f);
@@ -611,6 +631,7 @@ TokIn make_tok(int pos, uint32_t variant, const PleDims& d) {
 }
 
 struct StackW {
+    GdnLayout gdn;
     // GDN
     DevBuf conv_w, dt, A, nw;
     // attention + indexer
@@ -619,14 +640,15 @@ struct StackW {
     std::vector<uint8_t> qk_h, qv_h;
     DevBuf qk, qv, nk, nq, nc, cw;
     PleWeights pw;
-    StackW(const PleDims& d, Rng& r)
-        : conv_w((size_t)C * 4 * 4), dt(H * 4), A(H * 4), nw(kGdnHeadDim * 4), qn(kAttnHeadDim * 4),
+    StackW(const GdnLayout& L, const PleDims& d, Rng& r)
+        : gdn(L), conv_w((size_t)L.dims.conv_dim * 4 * 4), dt(L.dims.v_heads * 4), A(L.dims.v_heads * 4),
+          nw(kGdnHeadDim * 4), qn(kAttnHeadDim * 4),
           kn(kAttnHeadDim * 4), ikn(128 * 4), iqn(128 * 4), qk_h(make_q8(d.hc_dim(), d.emb_dim(), r, 4.0f)),
           qv_h(make_q8(d.n_embd, d.emb_dim(), r, 4.0f)), qk(qk_h.size()), qv(qv_h.size()), nk(d.hc_dim() * 4),
           nq(d.hc_dim() * 4), nc(d.hc_dim() * 4), cw((size_t)d.hc_dim() * d.kernel * 4) {
-        upload(conv_w.p, rand_vec((size_t)C * 4, r, 0.6f));
-        upload(dt.p, rand_vec(H, r, 1.0f));
-        upload(A.p, rand_vec(H, r, 0.5f, -1.0f));
+        upload(conv_w.p, rand_vec((size_t)L.dims.conv_dim * 4, r, 0.6f));
+        upload(dt.p, rand_vec(L.dims.v_heads, r, 1.0f));
+        upload(A.p, rand_vec(L.dims.v_heads, r, 0.5f, -1.0f));
         upload(nw.p, rand_vec(kGdnHeadDim, r, 0.3f, 1.0f));
         upload(qn.p, rand_vec(kAttnHeadDim, r, 0.3f, 1.0f));
         upload(kn.p, rand_vec(kAttnHeadDim, r, 0.3f, 1.0f));
@@ -649,10 +671,12 @@ struct StackW {
 
 // One copy of the stack's persistent state.
 struct StackState {
+    GdnLayout gdn;
     DevBuf st, cs, ple;
     AttnSide attn;
-    StackState(const AttnShape& as, const PleDims& d)
-        : st(gdn_state_floats(kD) * 4), cs(gdn_conv_state_floats(kD) * 4), ple(ple_conv_state_floats(d) * 4), attn(as) {}
+    StackState(const AttnShape& as, const GdnLayout& L, const PleDims& d)
+        : gdn(L), st(gdn_state_floats(L.dims) * 4), cs(gdn_conv_state_floats(L.dims) * 4),
+          ple(ple_conv_state_floats(d) * 4), attn(as) {}
 };
 
 // Window-sized device rows (inputs and outputs) for up to Tm tokens.
@@ -660,15 +684,18 @@ struct StackRows {
     int Tm;
     DevBuf qkv, beta, alpha, z, qf, kr, vr, ik, iq, X, rows;
     DevBuf conv, gout, q, g, k, ao, sc, cl, ns, pos4, ple_scr, c_conv, c_out, ple_saved, save;
-    StackRows(int T, const AttnShape& as, const QsaShape& qs, const PleDims& d)
-        : Tm(T), qkv((size_t)T * C * 4), beta((size_t)T * H * 4), alpha((size_t)T * H * 4), z((size_t)T * V * 4),
+    StackRows(int T, const AttnShape& as, const QsaShape& qs, const GdnLayout& L, const PleDims& d)
+        : Tm(T), qkv((size_t)T * L.dims.conv_dim * 4), beta((size_t)T * L.dims.v_heads * 4),
+          alpha((size_t)T * L.dims.v_heads * 4), z((size_t)T * L.dims.value_dim * 4),
           qf((size_t)T * as.n_head * 2 * kAttnHeadDim * 4), kr((size_t)T * as.n_head_kv * kAttnHeadDim * 4),
           vr(kr.bytes), ik((size_t)T * qs.head_dim * 4), iq((size_t)T * qs.n_head * qs.head_dim * 4),
-          X((size_t)T * d.hc_dim() * 4), rows((size_t)T * d.n_heads * d.row_bytes()), conv((size_t)T * C * 4),
-          gout((size_t)T * V * 4), q((size_t)T * as.n_head * kAttnHeadDim * 4), g(q.bytes),
+          X((size_t)T * d.hc_dim() * 4), rows((size_t)T * d.n_heads * d.row_bytes()),
+          conv((size_t)T * L.dims.conv_dim * 4),
+          gout((size_t)T * L.dims.value_dim * 4), q((size_t)T * as.n_head * kAttnHeadDim * 4), g(q.bytes),
           k((size_t)T * as.n_head_kv * kAttnHeadDim * 4), ao(q.bytes), sc((size_t)T * (kCap / qs.kpool) * 4),
           cl((size_t)T * qsa_max_sel(qs) * 4), ns((size_t)T * 4), pos4((size_t)4 * T * 4),
-          ple_scr(ple_scratch_floats(d, T) * 4), c_conv((size_t)T * C * 4), c_out((size_t)T * V * 4),
+          ple_scr(ple_scratch_floats(d, T) * 4), c_conv((size_t)T * L.dims.conv_dim * 4),
+          c_out((size_t)T * L.dims.value_dim * 4),
           ple_saved(ple_conv_state_floats(d) * 4), save(verify_attn_save_bytes(as, qs, T)) {}
     void put(const std::vector<TokIn>& toks) {
         auto cat = [&](DevBuf& b, auto field) {
@@ -692,14 +719,14 @@ struct StackRows {
 };
 
 struct StackOut {
-    std::vector<float> gdn, attn, ple;   // [T][6144], [T][n_head * D], [T][hc_dim]
+    std::vector<float> gdn, attn, ple;   // [T][value_dim], [T][n_head * D], [T][hc_dim]
 };
 
 GdnConvArgs stack_conv(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
     GdnConvArgs ca;
-    ca.dims = kD;
+    ca.dims = w.gdn.dims;
     ca.qkv = b.qkv.f();
-    ca.qkv_stride = C;
+    ca.qkv_stride = w.gdn.qkv_stride;
     ca.conv_w = w.conv_w.f();
     ca.conv_state = s.cs.f();
     ca.out = b.conv.f();
@@ -709,9 +736,9 @@ GdnConvArgs stack_conv(const StackW& w, StackState& s, StackRows& b, int T, bool
 }
 GdnDeltaArgs stack_delta(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
     GdnDeltaArgs da;
-    da.dims = kD;
-    da.ba_stride = H;
-    da.z_stride = V;
+    da.dims = w.gdn.dims;
+    da.ba_stride = w.gdn.ba_stride;
+    da.z_stride = w.gdn.z_stride;
     da.qkv_conv = b.conv.f();
     da.beta_raw = b.beta.f();
     da.alpha_raw = b.alpha.f();
@@ -755,7 +782,7 @@ StackOut stack_single(const StackW& w, StackState& s, StackRows& b, int pos, con
     if (!launch_ple_block(b.X.f(), b.rows.u8(), w.pw, d, 1, s.ple.f(), ple_scratch_from(b.ple_scr.f(), d, 1), nullptr))
         throw std::runtime_error("PLE refused");
     check(cudaDeviceSynchronize(), "single step");
-    return {download<float>(b.gout.p, V), download<float>(b.ao.p, (size_t)as.n_head * D),
+    return {download<float>(b.gout.p, w.gdn.dims.value_dim), download<float>(b.ao.p, (size_t)as.n_head * D),
             download<float>(b.X.p, d.hc_dim())};
 }
 
@@ -812,14 +839,15 @@ StackOut stack_window(const StackW& w, StackState& s, StackRows& b, int p0, int 
     if (!launch_ple_block(b.X.f(), b.rows.u8(), w.pw, d, T, s.ple.f(), ps, nullptr))
         throw std::runtime_error("PLE refused");
     check(cudaDeviceSynchronize(), "window");
-    StackOut o{download<float>(b.gout.p, (size_t)T * V), download<float>(b.ao.p, (size_t)T * as.n_head * D),
+    StackOut o{download<float>(b.gout.p, (size_t)T * w.gdn.dims.value_dim),
+               download<float>(b.ao.p, (size_t)T * as.n_head * D),
                download<float>(b.X.p, (size_t)T * d.hc_dim())};
     // commit(n_keep)
     verify_gdn_commit(ca, da, n_keep, b.c_conv.f(), b.c_out.f(), nullptr);
     verify_attn_commit(as, qs, s.attn.cache(), s.attn.qsa, sv, b.ik.f(), w.ikn.f(), n_keep, nullptr);
     verify_ple_commit(d, s.ple.f(), b.ple_saved.f(), ps.normed, n_keep, nullptr);
     check(cudaDeviceSynchronize(), "commit");
-    if (replay) *replay = download<float>(b.c_out.p, (size_t)n_keep * V);
+    if (replay) *replay = download<float>(b.c_out.p, (size_t)n_keep * w.gdn.dims.value_dim);
     return o;
 }
 
@@ -832,8 +860,8 @@ std::string state_diff(const StackState& a, const StackState& b, const PleDims& 
     auto cmp = [&](const char* name, bool eq) {
         if (!eq) bad += std::string(bad.empty() ? "" : ", ") + name;
     };
-    cmp("gdn state", same(download<float>(a.st.p, gdn_state_floats(kD)), download<float>(b.st.p, gdn_state_floats(kD))));
-    cmp("gdn conv", same(download<float>(a.cs.p, gdn_conv_state_floats(kD)), download<float>(b.cs.p, gdn_conv_state_floats(kD))));
+    cmp("gdn state", same(download<float>(a.st.p, gdn_state_floats(a.gdn.dims)), download<float>(b.st.p, gdn_state_floats(b.gdn.dims))));
+    cmp("gdn conv", same(download<float>(a.cs.p, gdn_conv_state_floats(a.gdn.dims)), download<float>(b.cs.p, gdn_conv_state_floats(b.gdn.dims))));
     cmp("K cache", same(download<__half>(a.attn.k.p, kvn), download<__half>(b.attn.k.p, kvn)));
     cmp("V cache", same(download<__half>(a.attn.v.p, kvn), download<__half>(b.attn.v.p, kvn)));
     cmp("qsa n_tokens", a.attn.qsa.n_tokens == b.attn.qsa.n_tokens);
@@ -845,18 +873,20 @@ std::string state_diff(const StackState& a, const StackState& b, const PleDims& 
     return bad;
 }
 
-void test_forced_reject(int p_start, uint64_t seed) {
+void test_forced_reject(int p_start, uint64_t seed, const GdnCase& c) {
     const AttnShape as;
     const QsaShape qs;
     const PleDims d;
+    const GdnLayout L = gdn_layout(c);
     const int D = kAttnHeadDim, Tm = 5;
     Rng rng(seed);
-    const StackW w(d, rng);
-    StackState ref(as, d), spec(as, d);
+    const StackW w(L, d, rng);
+    StackState ref(as, L, d), spec(as, L, d);
     // The same mid-sequence state in both: random GDN state and history, caches full of junk
     // (cells >= p_start included), p_start indexer keys, a random PLE history.
     {
-        const auto st0 = rand_vec(gdn_state_floats(kD), rng, 0.2f), cs0 = rand_vec(gdn_conv_state_floats(kD), rng, 1.0f);
+        const auto st0 = rand_vec(gdn_state_floats(L.dims), rng, 0.2f);
+        const auto cs0 = rand_vec(gdn_conv_state_floats(L.dims), rng, 1.0f);
         const auto pl0 = rand_vec(ple_conv_state_floats(d), rng, 1.0f);
         const size_t kvn = (size_t)as.n_head_kv * kCap * D;
         const auto kj = rand_half(kvn, rng, 1.5f), vj = rand_half(kvn, rng, 1.0f);
@@ -873,7 +903,7 @@ void test_forced_reject(int p_start, uint64_t seed) {
         }
         check(cudaDeviceSynchronize(), "prefix");
     }
-    StackRows b(Tm, as, qs, d);
+    StackRows b(Tm, as, qs, L, d);
     // (T, n_keep): rows < n_keep are the true tokens, rows >= n_keep forced-wrong drafts.
     const int sched[][2] = {{1, 1}, {4, 1}, {3, 3}, {2, 0}, {5, 2}, {4, 4}, {3, 1}, {5, 5}, {4, 2}, {2, 1},
                             {5, 1}, {1, 0}, {3, 2}, {4, 3}, {5, 4}};
@@ -883,7 +913,7 @@ void test_forced_reject(int p_start, uint64_t seed) {
         // reference: the n_keep true tokens, one single step each
         StackOut ref_o;
         for (int t = 0; t < keep; ++t) {
-            b.put({make_tok(p + t, 0, d)});
+            b.put({make_tok(p + t, 0, L, d)});
             const StackOut o = stack_single(w, ref, b, p + t, d);
             ref_o.gdn.insert(ref_o.gdn.end(), o.gdn.begin(), o.gdn.end());
             ref_o.attn.insert(ref_o.attn.end(), o.attn.begin(), o.attn.end());
@@ -892,44 +922,46 @@ void test_forced_reject(int p_start, uint64_t seed) {
         }
         // the window: true rows, then forced-wrong drafts
         std::vector<TokIn> rows;
-        for (int t = 0; t < T; ++t) rows.push_back(make_tok(p + t, t < keep ? 0u : (uint32_t)++junk, d));
+        for (int t = 0; t < T; ++t) rows.push_back(make_tok(p + t, t < keep ? 0u : (uint32_t)++junk, L, d));
         b.put(rows);
         std::vector<float> replay;
         const StackOut win = stack_window(w, spec, b, p, T, keep, d, &replay);
-        const bool out_ok = same_rows(win.gdn, 0, ref_o.gdn, 0, (size_t)keep * V) &&
+        const bool out_ok = same_rows(win.gdn, 0, ref_o.gdn, 0, (size_t)keep * L.dims.value_dim) &&
                             same_rows(win.attn, 0, ref_o.attn, 0, (size_t)keep * as.n_head * D) &&
                             same_rows(win.ple, 0, ref_o.ple, 0, (size_t)keep * d.hc_dim());
-        const bool rep_ok = same_rows(replay, 0, ref_o.gdn, 0, (size_t)keep * V);
+        const bool rep_ok = same_rows(replay, 0, ref_o.gdn, 0, (size_t)keep * L.dims.value_dim);
         const std::string diff = state_diff(ref, spec, d);
-        if (!out_ok) std::printf("  reject p=%d T=%d n_keep=%d: accepted rows != single steps\n", p, T, keep);
-        if (!rep_ok) std::printf("  reject p=%d T=%d n_keep=%d: GDN replay outputs != single steps\n", p, T, keep);
-        if (!diff.empty()) std::printf("  reject p=%d T=%d n_keep=%d: state differs: %s\n", p, T, keep, diff.c_str());
+        if (!out_ok) std::printf("  reject[%s] p=%d T=%d n_keep=%d: accepted rows != single steps\n", c.name, p, T, keep);
+        if (!rep_ok) std::printf("  reject[%s] p=%d T=%d n_keep=%d: GDN replay outputs != single steps\n", c.name, p, T, keep);
+        if (!diff.empty()) std::printf("  reject[%s] p=%d T=%d n_keep=%d: state differs: %s\n", c.name, p, T, keep, diff.c_str());
         bad_out += !out_ok;
         bad_replay += !rep_ok;
         bad_state += !diff.empty();
         ++windows;
         p += keep;
     }
-    EXPECT(bad_out == 0, "reject p0=%d: %d of %d windows' accepted rows != single steps", p_start, bad_out, windows);
-    EXPECT(bad_replay == 0, "reject p0=%d: %d of %d GDN replays != single steps", p_start, bad_replay, windows);
-    EXPECT(bad_state == 0, "reject p0=%d: %d of %d commits left a state != never seeing the rejected tokens", p_start,
-           bad_state, windows);
+    EXPECT(bad_out == 0, "reject[%s] p0=%d: %d of %d windows' accepted rows != single steps", c.name, p_start, bad_out, windows);
+    EXPECT(bad_replay == 0, "reject[%s] p0=%d: %d of %d GDN replays != single steps", c.name, p_start, bad_replay, windows);
+    EXPECT(bad_state == 0, "reject[%s] p0=%d: %d of %d commits left a state != never seeing the rejected tokens", c.name,
+           p_start, bad_state, windows);
     // Not vacuous: rejected rows existed and changed the window state before commit.
-    EXPECT(junk > 0, "reject p0=%d: no forced-wrong draft", p_start);
-    if (p_start >= 2040) EXPECT(sparse_rows > 0, "reject p0=%d: no sparse QSA row reached", p_start);
-    std::printf("[reject] p0=%d..%d: %d windows, %d forced-wrong drafts, %d sparse rows; state == never seen\n",
-                p_start, p, windows, junk, sparse_rows);
+    EXPECT(junk > 0, "reject[%s] p0=%d: no forced-wrong draft", c.name, p_start);
+    if (p_start >= 2040)
+        EXPECT(sparse_rows > 0, "reject[%s] p0=%d: no sparse QSA row reached", c.name, p_start);
+    std::printf("[reject %s] p0=%d..%d: %d windows, %d forced-wrong drafts, %d sparse rows; state == never seen\n",
+                c.name, p_start, p, windows, junk, sparse_rows);
 }
 
 // The window must change the state it saves (or the commit test proves nothing): after a window
 // of junk with no commit, the attention, QSA and PLE states differ from before.
-void test_reject_not_vacuous() {
+void test_reject_not_vacuous(const GdnCase& c) {
     const AttnShape as;
     const QsaShape qs;
     const PleDims d;
+    const GdnLayout L = gdn_layout(c);
     Rng rng(0x7E57);
-    const StackW w(d, rng);
-    StackState a(as, d), s(as, d);
+    const StackW w(L, d, rng);
+    StackState a(as, L, d), s(as, L, d);
     for (StackState* x : {&a, &s}) {
         check(cudaMemset(x->st.p, 0, x->st.bytes), "memset");
         check(cudaMemset(x->cs.p, 0, x->cs.bytes), "memset");
@@ -938,9 +970,9 @@ void test_reject_not_vacuous() {
         check(cudaMemset(x->attn.v.p, 0, x->attn.v.bytes), "memset");
         qsa_state_alloc(x->attn.qsa, qs, kCap);
     }
-    StackRows b(4, as, qs, d);
+    StackRows b(4, as, qs, L, d);
     std::vector<TokIn> rows;
-    for (int t = 0; t < 4; ++t) rows.push_back(make_tok(t, 1000u + t, d));
+    for (int t = 0; t < 4; ++t) rows.push_back(make_tok(t, 1000u + t, L, d));
     b.put(rows);
     // the window's launches without the commit
     check(launch_gdn_conv(stack_conv(w, s, b, 4, false), nullptr), "conv");
@@ -981,7 +1013,7 @@ void test_reject_not_vacuous() {
     for (const char* part : {"K cache", "V cache", "qsa n_tokens", "qsa ring", "qsa pooled", "ple history"})
         EXPECT(diff.find(part) != std::string::npos, "a junk window did not change the %s", part);
     EXPECT(diff.find("gdn") == std::string::npos, "the GDN window wrote its state: %s", diff.c_str());
-    std::printf("[reject] an uncommitted junk window changes: %s\n", diff.c_str());
+    std::printf("[reject %s] an uncommitted junk window changes: %s\n", c.name, diff.c_str());
 }
 
 bool have_gpu() {
@@ -997,7 +1029,8 @@ int main() {
         return 77;
     }
     try {
-        test_gdn();
+        // GDN geometry: Flash-Next regression, the Qwen4 split, a synthetic contrast.
+        for (const GdnCase& g : kGdnCases) test_gdn(g);
         test_attn_guard();
         // dense; crossing the QSA threshold (rows r = 2048..2052, sparse from r = 2051); sparse
         const int p0s[] = {37, 2048, 3001};
@@ -1006,10 +1039,13 @@ int main() {
             for (int T = 1; T <= 5; ++T) test_attn_window(p0, T, ++seed);
         test_attn_window(3001, 8, ++seed);
         test_ple();
-        // Q7b: commit / forced reject; dense, then across pool 512 and the 2052 threshold
-        test_reject_not_vacuous();
-        test_forced_reject(37, 0x5EC0001);
-        test_forced_reject(2041, 0x5EC0002);
+        // Q7b: commit / forced reject; dense, then across pool 512 and the 2052 threshold.
+        // The GDN-touching paths run every geometry; the 2052-threshold run stays on Flash-Next
+        // (the threshold is a QSA property, not a GDN one).
+        for (const GdnCase& g : kGdnCases) test_reject_not_vacuous(g);
+        for (size_t i = 0; i < sizeof(kGdnCases) / sizeof(kGdnCases[0]); ++i)
+            test_forced_reject(37, 0x5EC0001ull + i, kGdnCases[i]);
+        test_forced_reject(2041, 0x5EC0002, kGdnCases[0]);
     } catch (const std::exception& e) {
         std::printf("FAIL: exception: %s\n", e.what());
         return 1;
