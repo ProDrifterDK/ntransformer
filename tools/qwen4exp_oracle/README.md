@@ -7,11 +7,15 @@ against a built llama.cpp; it is not part of the root `CMakeLists.txt`.
 
 ## Pinned oracle
 
-- llama.cpp upstream commit `e6d624b9a` ("mtmd : merge Parakeet rel-pos views to avoid OOB (#32722)"),
+- Pin and rationale: `tools/qwen4exp_oracle/PIN.md`. Current: llama.cpp
+  `59b716523f1ba73be12a9f0f51eb4c072b7fa523` (master 2026-12-04, contains `model: qwen4`),
   clean checkout at `/home/prodrifterdk/Documentos/projects/llama.cpp-q4x-oracle`.
-- Built Release, CPU only (`-DGGML_VULKAN=OFF`), into its `build/`.
+- Built Release, CPU only (`-DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_HIP=OFF`), out of tree.
 - The SHA is compiled into the tool (`git rev-parse` at configure time, `-dirty` if the tree has
   tracked changes) and written to every `manifest.json` as `oracle_sha`.
+- Qwen4-35B-A3B run: `tools/qwen4exp_oracle/run.sh` (S1, S2, P512; absolute paths, expected
+  sizes, CPU-only 9 GiB scope). Dumps land in
+  `/home/prodrifterdk/.hermes/workspaces/qwen38-engine/dumps/q4-oracle/`.
 
 ## Build
 
