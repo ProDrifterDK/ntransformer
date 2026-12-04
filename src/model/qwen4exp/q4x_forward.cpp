@@ -446,6 +446,7 @@ void EngineOptions::from_env() {
     hc_q8 = env_int("Q4X_HC_Q8", hc_q8 ? 1 : 0, 0, 1) != 0;
     if (const char* p = std::getenv("Q4X_MTP_HEAD"); p && *p) mtp_head = p;
     mtp_min_p = (float)std::min(1.0, std::max(0.0, env_double("Q4X_MTP_MIN_P", mtp_min_p)));
+    mtp_prefix_max_mb = env_int("Q4X_MTP_PREFIX_MB", mtp_prefix_max_mb, 0, 1 << 20);
 }
 
 std::string approximate_modes(const EngineOptions& opt) {
@@ -945,6 +946,13 @@ struct Engine::Impl {
         std::vector<int64_t> qsa_tokens;
         float* ple = nullptr;
         std::optional<PleHasher> hasher;
+        // MTP block (Q7c): K/V of cells [0, mtp_cells) and the final residual R at at - 1; pageable
+        // host copies (one per position, not pinned: the snapshot is not in the request's hot path).
+        // mtp_cells < 0: the snapshot has no MTP state (no head, no residual, or over budget) and
+        // restore_prefix() reports a miss for an engine with a head.
+        std::vector<__half> mtp_k, mtp_v;
+        std::vector<float> mtp_r;
+        int mtp_cells = -1;
     } prefix;
     static constexpr int kMtpEmbSlots = 8;   // embeddings staged between two syncs (<= kMaxWindow + 1)
     float *h_memb = nullptr, *memb_d = nullptr;
@@ -952,6 +960,7 @@ struct Engine::Impl {
     int32_t* h_mout = nullptr;   // pinned: the draft's id and its probability's bits
 
     std::unique_ptr<PrefillState> pfill;      // batched prefill (q4x_prefill.h); null with Q4X_PREFILL=0
+    bool batched_note = false;                // the row-by-row verify window reason was printed
 
     // stats
     EngineStats st;
@@ -2900,6 +2909,22 @@ struct Engine::Impl {
         return true;
     }
 
+    // One verbose line naming why verify windows fall back to one row at a time (the batched path is
+    // what makes a window cheaper than the same number of plain steps, so a fallback costs tok/s).
+    void window_batched_note() {
+        if (!opt.verbose || batched_note) return;
+        if (window_batched_ok()) return;
+        batched_note = true;
+        const char* why = !opt.verify_batch ? "Q4X_VERIFY_BATCH=0"
+                         : act.enabled       ? "Q8 activations (Q4X_ACT_Q8/Q4X_HC_Q8)"
+                         : dumper.on         ? "Q4X_DUMP"
+                         : trace             ? "Q4X_TRACE"
+                         : tail_skip > 0     ? "Q4X_ROUTE_TAIL_SKIP"
+                         : prior_res_d       ? "Q4X_ROUTE_PRIOR"
+                                             : "an expert pair without a GPU kernel or a CPU split";
+        fprintf(stderr, "qwen4exp: verify windows run row by row (%s): a window costs its rows as steps\n", why);
+    }
+
     void window_batch_alloc() {
         if (wb.alloc) return;
         const int W = Engine::kMaxWindow, H = cfg.hidden, HD = cfg.hc_mult * H, hc = cfg.hc_mult;
@@ -3295,6 +3320,7 @@ struct Engine::Impl {
         for (int t = 0; t < T; ++t)
             if (tokens[t] < 0 || tokens[t] >= cfg.vocab_size) throw std::runtime_error("qwen4exp: token id out of range");
         window_alloc();
+        window_batched_note();
         win.p0 = n_past;
         win.T = T;
         std::copy(tokens, tokens + T, win.tokens);
@@ -3458,13 +3484,19 @@ struct Engine::Impl {
 
     // ---- prefix snapshot (srv) -----------------------------------------------------------------
     // Copies every state that later positions overwrite in place: GDN conv and state, each QSA ring
-    // and its count, the PLE conv history and the host n-gram hasher. The KV cells and the pooled
-    // indexer keys of positions below n_past are written once and never again before the next
-    // reset(), so restore_prefix() at the same n_past continues bitwise as if those positions had
-    // just been run.
+    // and its count, the PLE conv history and the host n-gram hasher, plus the MTP block's cells
+    // [0, mtp_cells) and its last residual (Q7c: the block is caught up to n_past - 1 after a
+    // prefill chunk). The KV cells and the pooled indexer keys of positions below n_past are written
+    // once and never again before the next reset(), so restore_prefix() at the same n_past
+    // continues bitwise as if those positions had just been run.
+    //
+    // The MTP part is O(positions) (2 * n_head_kv * head_dim_k * 2 bytes per cell) and is bounded by
+    // Q4X_MTP_PREFIX_MB. When it does not fit, or when there is no residual at n_past - 1, the
+    // snapshot keeps the trunk states and drops the MTP part (mtp_cells = -1): restore_prefix()
+    // then reports a miss and the request prefills fully. Correctness before speed: a snapshot
+    // without MTP is an honest cache miss, never a partial context.
     void prefix_copy(bool save) {
         if (win.T > 0) throw std::logic_error("qwen4exp: prefix snapshot while a verify window is open");
-        if (mtp) throw std::logic_error("qwen4exp: prefix snapshot with an MTP head (its cells are not saved)");
         const int NL = cfg.n_layers;
         const GdnDims gd = gdn_dims_from(cfg);
         if (prefix.conv.empty()) {
@@ -3500,6 +3532,68 @@ struct Engine::Impl {
             }
         }
         cp(ple_conv, prefix.ple, ple_conv_state_floats(pd), "prefix PLE conv");
+        // MTP (Q7c): cell c holds the K/V front() appended for position c, and mtp_rows[mtp_last_row]
+        // is the final residual at n_past - 1. Both are copied as they are; restore puts the residual
+        // at row 0, where prefill's catch-up (q4x_prefill.h) and mtp_draft() read it.
+        const size_t kHd = (size_t)cfg.hc_mult * cfg.hidden;   // floats of one residual row
+        const size_t kPerCell = (size_t)cfg.n_head_kv * cfg.head_dim_k;   // __half per K (or V) cell
+        if (save) {
+            prefix.mtp_cells = -1;
+            if (mtp) {
+                if (mtp_last_row < 0 || mtp_cells != n_past - 1) {
+                    if (opt.verbose)
+                        fprintf(stderr,
+                                "qwen4exp: prefix snapshot at %d: no MTP residual at n_past - 1: saved without MTP "
+                                "(the request will prefill fully)\n",
+                                n_past);
+                } else {
+                    const uint64_t bytes = 2ull * (uint64_t)mtp_cells * kPerCell * sizeof(__half) + kHd * sizeof(float);
+                    const uint64_t budget = (uint64_t)opt.mtp_prefix_max_mb << 20;
+                    if (bytes > budget) {
+                        fprintf(stderr,
+                                "qwen4exp: prefix snapshot at %d: MTP state %d cells, %.1f MB (%zu B/position) over "
+                                "Q4X_MTP_PREFIX_MB=%d: saved without MTP, the request prefills fully\n",
+                                n_past, mtp_cells, (double)bytes / 1e6, 2 * kPerCell * sizeof(__half),
+                                opt.mtp_prefix_max_mb);
+                    } else {
+                        prefix.mtp_k.resize((size_t)mtp_cells * kPerCell);
+                        prefix.mtp_v.resize((size_t)mtp_cells * kPerCell);
+                        prefix.mtp_r.resize(kHd);
+                        ck(cudaMemcpyAsync(prefix.mtp_k.data(), mtp->kv().k, prefix.mtp_k.size() * sizeof(__half),
+                                           cudaMemcpyDeviceToHost, s),
+                           "prefix MTP K");
+                        ck(cudaMemcpyAsync(prefix.mtp_v.data(), mtp->kv().v, prefix.mtp_v.size() * sizeof(__half),
+                                           cudaMemcpyDeviceToHost, s),
+                           "prefix MTP V");
+                        ck(cudaMemcpyAsync(prefix.mtp_r.data(), mtp_rows + (size_t)mtp_last_row * kHd,
+                                           kHd * sizeof(float), cudaMemcpyDeviceToHost, s),
+                           "prefix MTP residual");
+                        prefix.mtp_cells = mtp_cells;
+                        if (opt.verbose)
+                            fprintf(stderr,
+                                    "qwen4exp: prefix snapshot at %d: MTP %d cells, %.1f MB (%.0f B/position), "
+                                    "budget %d MB\n",
+                                    n_past, mtp_cells, (double)bytes / 1e6, (double)(2 * kPerCell * sizeof(__half)),
+                                    opt.mtp_prefix_max_mb);
+                    }
+                }
+            }
+        } else if (mtp) {
+            if (prefix.mtp_cells < 0)
+                throw std::logic_error("qwen4exp: prefix restore without an MTP state (restore_prefix must be a miss)");
+            // The snapshot is the only source of these cells: clear them first, so a short or broken
+            // copy can never leave the previous request's K/V behind (the restore is self-contained).
+            const size_t bytes = (size_t)prefix.mtp_cells * kPerCell * sizeof(__half);
+            ck(cudaMemsetAsync(mtp->kv().k, 0, bytes, s), "prefix MTP K clear");
+            ck(cudaMemsetAsync(mtp->kv().v, 0, bytes, s), "prefix MTP V clear");
+            ck(cudaMemcpyAsync(mtp->kv().k, prefix.mtp_k.data(), bytes, cudaMemcpyHostToDevice, s), "prefix MTP K");
+            ck(cudaMemcpyAsync(mtp->kv().v, prefix.mtp_v.data(), bytes, cudaMemcpyHostToDevice, s), "prefix MTP V");
+            ck(cudaMemcpyAsync(mtp_rows, prefix.mtp_r.data(), kHd * sizeof(float), cudaMemcpyHostToDevice, s),
+               "prefix MTP residual");
+            mtp_cells = prefix.mtp_cells;
+            mtp_last_row = 0;
+            // mtp_slot only indexes the embedding staging ring, with nothing in flight here.
+        }
         ck(cudaStreamSynchronize(s), "prefix sync");
         if (save) {
             prefix.hasher = *hasher;
@@ -3592,6 +3686,14 @@ void Engine::recover() { impl_->recover(); }
 void Engine::save_prefix() { impl_->prefix_copy(true); }
 bool Engine::restore_prefix() {
     if (impl_->prefix.at < 0) return false;
+    // A snapshot whose MTP part was dropped (over budget, or no residual) cannot resume a context
+    // with a head loaded: the caller resets and prefills fully (an honest miss).
+    if ((impl_->mtp != nullptr) != (impl_->prefix.mtp_cells >= 0)) {
+        if (impl_->opt.verbose)
+            fprintf(stderr, "qwen4exp: prefix snapshot at %d has no MTP state for this head: cache miss\n",
+                    impl_->prefix.at);
+        return false;
+    }
     impl_->prefix_copy(false);
     return true;
 }

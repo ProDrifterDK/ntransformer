@@ -636,11 +636,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
     }
     if (opt.serve) {
         // Prefill chunk: the planner's largest (moe::prefill_chunk_for at a prompt of ctx tokens);
-        // the prefix cache snapshots at its multiples (q4x_serve.h).
-        if (!eo.mtp_head.empty()) {
-            fprintf(stderr, "qwen4exp: --serve does not take an MTP head (the prefix cache does not save its cells)\n");
-            return 1;
-        }
+        // the prefix cache snapshots at its multiples (q4x_serve.h). An MTP head is served the same
+        // way: the snapshot carries the block's cells when Q4X_MTP_PREFIX_MB allows it (q4x_forward.cpp
+        // prefix_copy), and a request whose snapshot lacks them prefills fully.
         eo.prefill_tokens = opt.ctx;
         ServeOptions so;
         so.host = opt.serve_host;

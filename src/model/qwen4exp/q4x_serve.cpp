@@ -564,6 +564,7 @@ struct Server {
         }
         prefill_range(b, n);
         const double prompt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tp0).count();
+        eng.mark_stats();   // decode-phase counters (step seconds, MTP draft seconds, windows) from here
 
         // ---- decode
         auto sse = [&](const json& j) {
@@ -585,19 +586,33 @@ struct Server {
         marks.push_back(kToolOpen);
         const auto td0 = std::chrono::steady_clock::now();
         int steps = 0, rows = 0;
-        for (int k = 0; k < max_tokens && client_ok; ++k) {
-            eng.logits(logits.data());
+        // Greedy decode through MTP verify windows (as q4x_run_cli.cpp does): the drafts never decide
+        // a token, the window's rows do, and the ids and logits are plain greedy's, bitwise. Sampling
+        // keeps the plain step loop (a draft cannot be verified against a sample).
+        const bool mtp_windows = g.temperature <= 0.0f && eng.mtp_depth() > 0;
+        const int mtp_depth = std::min(eng.mtp_depth(), Engine::kMaxWindow - 1);
+        long mtp_offered = 0, mtp_accepted = 0;
+        bool stopped = false;
+        // The row that decides a token is hashed when it is produced (before sampling's in-place
+        // repeat penalty, as the plain loop always did); x_ntransformer.logits_fnv is over those rows.
+        auto hash_row = [&]() {
             ++rows;
             lfnv = fnv1a_bytes(logits.data(), logits.size() * sizeof(float), lfnv);
-            const int next = g.temperature <= 0.0f ? eng.argmax() : sample_host(logits, g, history, rng);
-            if (next < 0) throw std::runtime_error("argmax found no finite logit");
-            if (next == cfg.eos_id || next == 248044 /* <|endoftext|> */) {
+        };
+        eng.logits(logits.data());
+        hash_row();
+        int next = g.temperature <= 0.0f ? eng.argmax() : sample_host(logits, g, history, rng);
+        // One emitted token: apply the server's stop rules. False when generation ends on this token
+        // (EOS or a stop string), so nothing after it is emitted.
+        auto emit = [&](int id) -> bool {
+            if (id < 0) throw std::runtime_error("argmax found no finite logit");
+            if (id == cfg.eos_id || id == 248044 /* <|endoftext|> */) {
                 finish = "stop";
-                break;
+                return false;
             }
-            out.push_back(next);
-            history.push_back(next);
-            raw += tok.decode_piece(next);
+            out.push_back(id);
+            history.push_back(id);
+            raw += tok.decode_piece(id);
             bool stop_hit = false;
             for (const std::string& s : stops) {
                 const size_t at = raw.find(s);
@@ -608,7 +623,7 @@ struct Server {
             }
             if (stop_hit) {
                 finish = "stop";
-                break;
+                return false;
             }
             if (stream) {
                 std::string safe = raw.substr(0, utf8_complete(raw));
@@ -621,9 +636,59 @@ struct Server {
                 sent_c = std::max(sent_c, p.content.size());
                 if (!d.empty()) sse(chunk(d, nullptr));
             }
-            if (k + 1 == max_tokens) break;
-            eng.step(next, false);
-            ++steps;
+            return true;
+        };
+        while (!stopped && client_ok && (int)out.size() < max_tokens) {
+            if (!emit(next)) break;
+            if (client_ok && (int)out.size() < max_tokens) {
+                if (!mtp_windows) {
+                    eng.step(next, false);
+                    ++steps;
+                    eng.logits(logits.data());
+                    hash_row();
+                    next = g.temperature <= 0.0f ? eng.argmax() : sample_host(logits, g, history, rng);
+                    continue;
+                }
+                // MTP: draft from the last committed position's residual, then verify with a window.
+                int32_t toks[Engine::kMaxWindow], ids_w[Engine::kMaxWindow];
+                int T = std::min(mtp_depth + 1, max_tokens - (int)out.size() + 1);
+                T = std::min(T, gen.ctx - eng.n_past());   // cells n_past .. n_past + T - 1
+                const int nd = T >= 2 ? eng.mtp_draft(next, T - 1, toks + 1, nullptr) : 0;
+                if (nd == 0) {   // no draft to verify: row 0 alone is a plain step
+                    eng.step(next, false);
+                    ++steps;
+                    eng.logits(logits.data());
+                    hash_row();
+                    next = eng.argmax();
+                    continue;
+                }
+                toks[0] = next;
+                T = 1 + nd;
+                eng.window(toks, T, ids_w);
+                int keep = 1;
+                while (keep < T && toks[keep] == ids_w[keep - 1]) ++keep;
+                for (int r = 1; r < keep; ++r)   // an accepted EOS ends generation: plain greedy stops there
+                    if (toks[r] == cfg.eos_id || toks[r] == 248044) {
+                        keep = r;
+                        break;
+                    }
+                eng.commit(keep);
+                steps += keep;
+                mtp_offered += nd;
+                mtp_accepted += keep - 1;
+                for (int r = 1; r < keep && client_ok && (int)out.size() < max_tokens; ++r) {
+                    eng.window_logits(r - 1, logits.data());   // the row that decides toks[r]
+                    hash_row();
+                    if (!emit(toks[r])) {
+                        stopped = true;
+                        break;
+                    }
+                }
+                if (stopped || !client_ok || (int)out.size() >= max_tokens) break;
+                eng.window_logits(keep - 1, logits.data());   // the row that decides the next token
+                hash_row();
+                next = ids_w[keep - 1];
+            }
         }
         const double decode_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
         const Parsed p = parse_output(raw, ca.enable_thinking, true, tools, id);
@@ -637,6 +702,11 @@ struct Server {
                         {"prompt_s", prompt_s}, {"prompt_tok_s", prompt_s > 0 ? (n - start) / prompt_s : 0.0},
                         {"decode_s", decode_s}, {"decode_tok_s", decode_s > 0 && steps > 0 ? steps / decode_s : 0.0},
                         {"logits_fnv", lf}, {"logits_rows", rows},
+                        {"mtp_depth", eng.mtp_depth()}, {"mtp_offered", mtp_offered},
+                        {"mtp_accepted", mtp_accepted},
+                        {"mtp_acceptance", mtp_offered ? (double)mtp_accepted / (double)mtp_offered : 0.0},
+                        {"win_batched", es.win_batched}, {"step_s", es.step_seconds},
+                        {"mtp_s", es.mtp_seconds}, {"engine_tokens", es.tokens},
                         {"engine_vram_gb", es.engine_vram_bytes / 1e9}, {"device_used_peak_gb", es.device_used_peak / 1e9},
                         {"rss_mb", rss_kb() / 1024.0}, {"prompt_text_bytes", text.size()}};
         if (stream) {
@@ -664,12 +734,17 @@ struct Server {
         std::fprintf(stderr,
                      "qwen4exp serve: request %llu: prompt %d tokens (cache %s, %d cached, snapshot at %d), prefill %.2f s "
                      "(%.1f tok/s), %zu generated, decode %.2f s (%.2f tok/s), finish %s, total %.2f s, logits fnv %s, "
-                     "engine VRAM %.2f GB, device peak %.2f GB, RSS %.0f MB%s\n",
+                     "engine VRAM %.2f GB, device peak %.2f GB, RSS %.0f MB%s%s\n",
                      (unsigned long long)id, n, start > 0 ? "hit" : "miss", start, b, prompt_s,
                      prompt_s > 0 ? (n - start) / prompt_s : 0.0, out.size(), decode_s,
                      decode_s > 0 && steps > 0 ? steps / decode_s : 0.0, finish.c_str(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), lf,
                      es.engine_vram_bytes / 1e9, es.device_used_peak / 1e9, rss_kb() / 1024.0,
+                     eng.mtp_depth() > 0 ? (", MTP drafts offered " + std::to_string(mtp_offered) + ", accepted " +
+                                            std::to_string(mtp_accepted) + ", acceptance " +
+                                            std::to_string(mtp_offered ? (double)mtp_accepted / (double)mtp_offered : 0.0))
+                                               .c_str()
+                                         : "",
                      client_ok ? "" : " (client went away)");
     }
 
@@ -767,8 +842,8 @@ int run_serve(Engine& eng, const Tokenizer& tok, const Config& cfg, const GenOpt
     std::signal(SIGPIPE, SIG_IGN);
     Server srv(eng, tok, cfg, gen, so);
     (void)tok.encode_special("");   // builds the special-token table before any request thread reads it
-    std::fprintf(stderr, "qwen4exp serve: listening on http://%s:%d (model %s, ctx %d, prefill chunk %d)\n",
-                 so.host.c_str(), so.port, so.model_id.c_str(), gen.ctx, so.chunk);
+    std::fprintf(stderr, "qwen4exp serve: listening on http://%s:%d (model %s, ctx %d, prefill chunk %d, MTP depth %d)\n",
+                 so.host.c_str(), so.port, so.model_id.c_str(), gen.ctx, so.chunk, eng.mtp_depth());
     while (!g_stop) {
         const int c = ::accept(fd, nullptr, nullptr);
         if (c < 0) {

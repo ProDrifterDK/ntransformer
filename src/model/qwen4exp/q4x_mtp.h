@@ -114,6 +114,12 @@ public:
     const int32_t* out_id() const { return out_id_; }
     const float* out_prob() const { return out_prob_; }
 
+    // The block's own attention cache, [n_head_kv][ctx][head_dim] fp16 per K and V (front() appends
+    // cell `cell`; rest() reads cells 0..cell). The prefix snapshot (q4x_forward.cpp) copies cells
+    // [0, cells) to the host and back; nothing else writes this cache.
+    AttnKvCache& kv() { return kv_; }
+    const AttnKvCache& kv() const { return kv_; }
+
     struct Impl;
 
 private:

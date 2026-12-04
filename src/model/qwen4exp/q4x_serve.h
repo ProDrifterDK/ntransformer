@@ -14,10 +14,13 @@
 // <tool_call> blocks become OpenAI tool_calls (arguments as a JSON string), the rest is content.
 //
 // Prefix cache: the prompt is prefilled in two calls, [0, b) and [b, n) with b the last multiple of
-// the prefill chunk below n, and the context is snapshotted at b (Engine::save_prefix). A request
-// whose first b' tokens equal the snapshot's restores it instead of prefilling them. Chunks always
-// start at multiples of the chunk size, so a cached request runs the same chunks on the same tokens
-// as the same request cold: the same logits, byte for byte (x_ntransformer.logits_fnv shows it).
+// the prefill chunk below n, and the context is snapshotted at b (Engine::save_prefix: the trunk's
+// recurrent states, the trunk KV cells stay in place, and with an MTP head the block's own cells and
+// last residual when Q4X_MTP_PREFIX_MB allows it). A request whose first b' tokens equal the
+// snapshot's restores it instead of prefilling them; a snapshot without the MTP state is a miss and
+// the request prefills fully. Chunks always start at multiples of the chunk size, so a cached request
+// runs the same chunks on the same tokens as the same request cold: the same logits, byte for byte
+// (x_ntransformer.logits_fnv shows it).
 
 #include <cstdint>
 #include <random>

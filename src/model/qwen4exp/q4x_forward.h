@@ -231,6 +231,11 @@ struct EngineOptions {
     bool   hc_q8 = false;              // Q4X_HC_Q8 (approximate)
     std::string mtp_head;              // Q4X_MTP_HEAD (empty: MTP off)
     float  mtp_min_p = 0.5f;           // Q4X_MTP_MIN_P
+    // Q4X_MTP_PREFIX_MB: host cap, in MiB, for the MTP part of a prefix snapshot (the block's K/V
+    // cells are O(positions): 2 * n_head_kv * head_dim_k * 2 bytes per position). A save whose MTP
+    // part would exceed it keeps the other states and drops the MTP part, so restore_prefix()
+    // reports a miss and the request prefills fully (an honest cache miss, never a partial state).
+    int    mtp_prefix_max_mb = 256;
     bool   verbose = true;
 
     // Fills the fields above from the environment variables listed at the top of this file (the
@@ -356,10 +361,12 @@ public:
     // The next request runs as on a fresh context. Throws when the device itself failed.
     void recover();
     // Prefix cache (srv). save_prefix() snapshots the context at n_past() (pinned host copies of the
-    // GDN, QSA ring, PLE and n-gram states; the KV cells below n_past() stay in place);
+    // GDN, QSA ring, PLE and n-gram states, plus the MTP block's cells and last residual when a head
+    // is loaded and Q4X_MTP_PREFIX_MB allows it; the trunk KV cells below n_past() stay in place);
     // restore_prefix() returns to it bitwise, whatever ran after the save, until reset() drops it
-    // (false when there is none). prefix_n_past(): the saved n_past, -1 for none. Not with a verify
-    // window open or an MTP head loaded (throws std::logic_error).
+    // (false when there is none, or when the snapshot has no MTP state for the loaded head: the
+    // caller resets and prefills fully, so a snapshot is never a partial context). prefix_n_past():
+    // the saved n_past, -1 for none. Not with a verify window open (throws std::logic_error).
     void save_prefix();
     bool restore_prefix();
     int prefix_n_past() const;
