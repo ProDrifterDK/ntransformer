@@ -433,4 +433,37 @@ void print_config(const GGUFLoader& ld, const Config& c, FILE* out) {
     fprintf(out, "  %-28s %s\n", "prism.hadamard.weight_names", src("prism.hadamard.weight_names").c_str());
 }
 
+// Relations, not values: the engine is the qwen4exp family (Qwen3.8-Flash-Next and Qwen4-35B-A3B
+// ship different bodies), so what a Config has to satisfy is what the kernels assume.
+std::string check_config_dims(const Config& c) {
+    if (c.n_layers <= 0) return "n_layers";
+    if (c.hidden <= 0 || c.hidden % 64 != 0) return "hidden is not a positive multiple of 64";
+    if (c.hc_mult <= 1) return "hyper-connection count must be greater than one";
+    if (c.hc_low_rank <= 0) return "hyper-connection low_rank";
+
+    if (c.ssm_d_conv != kGdnConvK) return "ssm.conv_kernel != 4 (the conv kernel is unrolled for K = 4)";
+    if (c.ssm_d_state != kGdnHeadDim) return "ssm.state_size != 128 (the GDN kernels tile a 128-wide head)";
+    if (c.ssm_n_group <= 0 || c.ssm_dt_rank <= 0) return "ssm.group_count / ssm.time_step_rank";
+    if (c.ssm_dt_rank % c.ssm_n_group != 0) return "ssm.time_step_rank is not a multiple of ssm.group_count";
+    if (c.gdn_key_dim != c.ssm_d_state * c.ssm_n_group) return "gdn key_dim != state_size * group_count";
+    if (c.gdn_value_dim != c.ssm_d_state * c.ssm_dt_rank) return "gdn value_dim != state_size * time_step_rank";
+    if (c.gdn_conv_dim != 2 * c.gdn_key_dim + c.gdn_value_dim) return "gdn conv_dim != 2 * key_dim + value_dim";
+    if (c.ssm_d_inner != c.gdn_value_dim) return "ssm.inner_size != gdn value_dim";
+    if (!gdn_dims_from(c).valid()) return "gdn geometry (head counts and dims disagree)";
+
+    if (c.head_dim_k != kAttnHeadDim || c.head_dim_v != kAttnHeadDim) return "attention head dim != 256";
+    if (c.n_head <= 0 || c.n_head_kv <= 0) return "attention head_count / head_count_kv";
+    if (c.n_head % c.n_head_kv != 0) return "attention.head_count is not a multiple of head_count_kv";
+
+    if (c.n_expert_used <= 0 || c.n_expert_used > kMaxExpertUsed) return "n_expert_used > 16";
+    if (c.n_expert <= 0 || c.n_expert > kRouterMaxExperts) return "n_expert > 1024";
+    if (c.n_expert_used > c.n_expert) return "n_expert_used > n_expert";
+    if (c.n_ff_exp <= 0 || c.n_ff_exp % 64 != 0) return "expert ff not a positive multiple of 64";
+    if (c.n_ff_shexp <= 0 || c.n_ff_shexp % 64 != 0) return "shared expert ff not a positive multiple of 64";
+
+    if (c.vocab_size <= 0) return "vocab";
+    if (!c.ple_layers.empty() && (c.ple_head_dim <= 0 || c.ple_head_dim % 32 != 0)) return "PLE head dim";
+    return {};
+}
+
 } // namespace nt::q4x

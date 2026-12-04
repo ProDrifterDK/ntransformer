@@ -47,16 +47,19 @@ using namespace nt::q4x;
 
 namespace {
 
+// Qwen3.8-Flash-Next geometry: the shapes every golden in this file was recorded with.
+// The kernels take it per launch (GdnConvArgs::dims); Qwen4 uses 32 value heads and conv_dim 8192.
+constexpr GdnDims kD{10240, 2048, 6144, 16, 48};
 constexpr int D = kGdnHeadDim;
-constexpr int C = kGdnConvDim;
-constexpr int HV = kGdnVHeads;
-constexpr int HK = kGdnKHeads;
+constexpr int C = kD.conv_dim;
+constexpr int HV = kD.v_heads;
+constexpr int HK = kD.k_heads;
 constexpr float kEps = 1e-6f;
 
 // Non-default strides: the forward may hand over merged projection buffers.
 constexpr int kQkvStride = C + 64;
 constexpr int kBaStride = 2 * HV;            // merged beta | alpha rows
-constexpr int kZStride = kGdnValueDim + 32;
+constexpr int kZStride = kD.value_dim + 32;
 
 int g_failures = 0;
 
@@ -96,13 +99,13 @@ struct Outputs {  // packed (stride-free) per-token outputs
     void resize(int T) {
         silu.assign(size_t(T) * C, 0); conv.assign(size_t(T) * C, 0);
         beta.assign(size_t(T) * HV, 0); g.assign(size_t(T) * HV, 0);
-        o.assign(size_t(T) * kGdnValueDim, 0); out.assign(size_t(T) * kGdnValueDim, 0);
+        o.assign(size_t(T) * kD.value_dim, 0); out.assign(size_t(T) * kD.value_dim, 0);
     }
 };
 
 struct State {
-    std::vector<float> conv = std::vector<float>(kGdnConvStateFloats);  // [3][C], slot 0 oldest
-    std::vector<float> ssm = std::vector<float>(kGdnStateFloats);       // [h][j][i] = S[i][j]
+    std::vector<float> conv = std::vector<float>(gdn_conv_state_floats(kD));  // [3][C], slot 0 oldest
+    std::vector<float> ssm = std::vector<float>(gdn_state_floats(kD));       // [h][j][i] = S[i][j]
 };
 
 // ggml rms_norm (ops.cpp) row kernel: double sum, float mean, scale = 1/sqrtf(mean + eps).
@@ -146,8 +149,8 @@ void cpu_step(const Weights& w, State& st, const float* qkv, const float* beta_r
     // gated_delta_net, scalar g, K = 1 (ops.cpp:11206-11271).
     const float scale = 1.0f / std::sqrt(float(D));
     const float* q_all = conv;
-    const float* k_all = conv + kGdnKeyDim;
-    const float* v_all = conv + 2 * kGdnKeyDim;
+    const float* k_all = conv + kD.key_dim;
+    const float* v_all = conv + 2 * kD.key_dim;
     std::vector<float> delta(D);
     for (int iv1 = 0; iv1 < HV; ++iv1) {
         const int iq1 = iv1 % HK;   // tiled broadcast (ops.cpp:11210-11211)
@@ -167,7 +170,7 @@ void cpu_step(const Weights& w, State& st, const float* qkv, const float* beta_r
         }
         for (int j = 0; j < D; ++j)
             for (int i = 0; i < D; ++i) s_out[j * D + i] += k_d[i] * delta[j];
-        float* attn = &o.o[size_t(t) * kGdnValueDim + size_t(iv1) * D];
+        float* attn = &o.o[size_t(t) * kD.value_dim + size_t(iv1) * D];
         for (int j = 0; j < D; ++j) {
             float sum = 0.0f;
             for (int i = 0; i < D; ++i) sum += s_out[j * D + i] * q_d[i];
@@ -175,7 +178,7 @@ void cpu_step(const Weights& w, State& st, const float* qkv, const float* beta_r
         }
         // build_norm_gated: rms_norm(o) * ssm_norm * sigmoid(z) (qwen4exp.cpp:706-716).
         const float rs = rms_scale(attn, D, kEps);
-        float* y = &o.out[size_t(t) * kGdnValueDim + size_t(iv1) * D];
+        float* y = &o.out[size_t(t) * kD.value_dim + size_t(iv1) * D];
         for (int j = 0; j < D; ++j)
             y[j] = (attn[j] * rs * w.norm_w[j]) * sigmoid_ref(z[size_t(iv1) * D + j]);
     }
@@ -204,11 +207,11 @@ struct DevBuf {
 struct Gpu {
     static constexpr int kMaxT = 64;
     DevBuf conv_w{size_t(C) * kGdnConvK}, dt{HV}, a{HV}, norm_w{D};
-    DevBuf conv_state{kGdnConvStateFloats}, ssm{kGdnStateFloats};
+    DevBuf conv_state{gdn_conv_state_floats(kD)}, ssm{gdn_state_floats(kD)};
     DevBuf qkv{size_t(kMaxT) * kQkvStride}, ba{size_t(kMaxT) * kBaStride}, z{size_t(kMaxT) * kZStride};
     DevBuf silu{size_t(kMaxT) * C}, conv{size_t(kMaxT) * C};
     DevBuf beta{size_t(kMaxT) * HV}, g{size_t(kMaxT) * HV};
-    DevBuf o{size_t(kMaxT) * kGdnValueDim}, out{size_t(kMaxT) * kGdnValueDim};
+    DevBuf o{size_t(kMaxT) * kD.value_dim}, out{size_t(kMaxT) * kD.value_dim};
 
     void load_weights(const Weights& w) { conv_w.up(w.conv_w); dt.up(w.dt); a.up(w.a); norm_w.up(w.norm_w); }
     void load_state(const State& s) { conv_state.up(s.conv); ssm.up(s.ssm); }
@@ -224,14 +227,16 @@ struct Gpu {
         check_cuda(cudaMemcpy(z.p, &in.z[size_t(t0) * kZStride], size_t(n) * kZStride * 4,
                               cudaMemcpyHostToDevice), "H2D z");
         GdnConvArgs ca;
+        ca.dims = kD;
         ca.qkv = qkv.p; ca.qkv_stride = kQkvStride; ca.conv_w = conv_w.p; ca.conv_state = conv_state.p;
         ca.out = conv.p + size_t(t0) * C; ca.silu_out = silu.p + size_t(t0) * C; ca.T = n; ca.eps = kEps;
         check_cuda(launch_gdn_conv(ca, nullptr), "launch_gdn_conv");
         GdnDeltaArgs da;
+        da.dims = kD;
         da.qkv_conv = conv.p + size_t(t0) * C;
         da.beta_raw = ba.p; da.alpha_raw = ba.p + HV; da.ba_stride = kBaStride;
         da.dt_bias = dt.p; da.ssm_a = a.p; da.z = z.p; da.z_stride = kZStride; da.norm_w = norm_w.p;
-        da.state = ssm.p; da.out = out.p + size_t(t0) * kGdnValueDim; da.o_raw = o.p + size_t(t0) * kGdnValueDim;
+        da.state = ssm.p; da.out = out.p + size_t(t0) * kD.value_dim; da.o_raw = o.p + size_t(t0) * kD.value_dim;
         da.beta_out = beta.p + size_t(t0) * HV; da.g_out = g.p + size_t(t0) * HV; da.T = n; da.eps = kEps;
         check_cuda(launch_gdn_delta(da, nullptr), "launch_gdn_delta");
         check_cuda(cudaDeviceSynchronize(), "sync");
@@ -244,7 +249,7 @@ struct Gpu {
         };
         rd(silu, r.silu, size_t(T) * C); rd(conv, r.conv, size_t(T) * C);
         rd(beta, r.beta, size_t(T) * HV); rd(g, r.g, size_t(T) * HV);
-        rd(o, r.o, size_t(T) * kGdnValueDim); rd(out, r.out, size_t(T) * kGdnValueDim);
+        rd(o, r.o, size_t(T) * kD.value_dim); rd(out, r.out, size_t(T) * kD.value_dim);
     }
 };
 
@@ -333,16 +338,18 @@ void bench() {
     g.run(in, 0, 1);   // stage one token's inputs in the device buffers
     std::vector<DevBuf*> conv_states, states;
     for (int l = 0; l < kLayers; ++l) {
-        conv_states.push_back(new DevBuf(kGdnConvStateFloats));
-        states.push_back(new DevBuf(kGdnStateFloats));
-        check_cuda(cudaMemset(conv_states.back()->p, 0, kGdnConvStateFloats * 4), "memset");
-        check_cuda(cudaMemset(states.back()->p, 0, kGdnStateFloats * 4), "memset");
+        conv_states.push_back(new DevBuf(gdn_conv_state_floats(kD)));
+        states.push_back(new DevBuf(gdn_state_floats(kD)));
+        check_cuda(cudaMemset(conv_states.back()->p, 0, gdn_conv_state_floats(kD) * 4), "memset");
+        check_cuda(cudaMemset(states.back()->p, 0, gdn_state_floats(kD) * 4), "memset");
     }
     auto step = [&](int l, int which) {   // which: 0 both, 1 conv only, 2 delta only
         GdnConvArgs ca;
+        ca.dims = kD;
         ca.qkv = g.qkv.p; ca.qkv_stride = kQkvStride; ca.conv_w = g.conv_w.p; ca.conv_state = conv_states[l]->p;
         ca.out = g.conv.p; ca.T = 1;
         GdnDeltaArgs da;
+        da.dims = kD;
         da.qkv_conv = g.conv.p; da.beta_raw = g.ba.p; da.alpha_raw = g.ba.p + HV; da.ba_stride = kBaStride;
         da.dt_bias = g.dt.p; da.ssm_a = g.a.p; da.z = g.z.p; da.z_stride = kZStride; da.norm_w = g.norm_w.p;
         da.state = states[l]->p; da.out = g.out.p; da.T = 1;
@@ -430,10 +437,10 @@ int run_oracle(const std::string& dir, const std::string& gguf, int layer) {
         return 77;
     }
     const int T = int(qkv.size() / C);
-    if (T < 1 || T > Gpu::kMaxT || z.size() != size_t(T) * kGdnValueDim || beta.size() != size_t(T) * HV ||
-        gate.size() != size_t(T) * HV || ref.silu.size() != size_t(T) * C || qn.size() != size_t(T) * kGdnKeyDim ||
-        kn.size() != size_t(T) * kGdnKeyDim || ref.o.size() != size_t(T) * kGdnValueDim ||
-        ref.out.size() != size_t(T) * kGdnValueDim) {
+    if (T < 1 || T > Gpu::kMaxT || z.size() != size_t(T) * kD.value_dim || beta.size() != size_t(T) * HV ||
+        gate.size() != size_t(T) * HV || ref.silu.size() != size_t(T) * C || qn.size() != size_t(T) * kD.key_dim ||
+        kn.size() != size_t(T) * kD.key_dim || ref.o.size() != size_t(T) * kD.value_dim ||
+        ref.out.size() != size_t(T) * kD.value_dim) {
         std::printf("FAIL E: unexpected dump shapes (T = %d)\n", T);
         return 1;
     }
@@ -457,7 +464,7 @@ int run_oracle(const std::string& dir, const std::string& gguf, int layer) {
     in.z.assign(size_t(T) * kZStride, 0.0f);
     for (int t = 0; t < T; ++t) {
         std::memcpy(&in.qkv[size_t(t) * kQkvStride], &qkv[size_t(t) * C], size_t(C) * 4);
-        std::memcpy(&in.z[size_t(t) * kZStride], &z[size_t(t) * kGdnValueDim], size_t(kGdnValueDim) * 4);
+        std::memcpy(&in.z[size_t(t) * kZStride], &z[size_t(t) * kD.value_dim], size_t(kD.value_dim) * 4);
         for (int h = 0; h < HV; ++h) {
             const double b = beta[size_t(t) * HV + h];
             const double sp = double(gate[size_t(t) * HV + h]) / double(w.a[h]);   // softplus(alpha + dt)
@@ -471,14 +478,14 @@ int run_oracle(const std::string& dir, const std::string& gguf, int layer) {
 
     Gpu g;
     g.load_weights(w);
-    g.load_state(State{std::vector<float>(kGdnConvStateFloats, 0.0f), std::vector<float>(kGdnStateFloats, 0.0f)});
+    g.load_state(State{std::vector<float>(gdn_conv_state_floats(kD), 0.0f), std::vector<float>(gdn_state_floats(kD), 0.0f)});
     g.run(in, 0, T);
     Outputs got;
     g.read_outputs(got, T);
     std::vector<float> got_q, got_k;
     for (int t = 0; t < T; ++t) {
-        got_q.insert(got_q.end(), &got.conv[size_t(t) * C], &got.conv[size_t(t) * C + kGdnKeyDim]);
-        got_k.insert(got_k.end(), &got.conv[size_t(t) * C + kGdnKeyDim], &got.conv[size_t(t) * C + 2 * kGdnKeyDim]);
+        got_q.insert(got_q.end(), &got.conv[size_t(t) * C], &got.conv[size_t(t) * C + kD.key_dim]);
+        got_k.insert(got_k.end(), &got.conv[size_t(t) * C + kD.key_dim], &got.conv[size_t(t) * C + 2 * kD.key_dim]);
     }
     std::printf("E: layer %d, T = %d, real weights from %s\n", layer, T, gguf.c_str());
     expect_close("E", "silu", got.silu, ref.silu, 1e-5, true);

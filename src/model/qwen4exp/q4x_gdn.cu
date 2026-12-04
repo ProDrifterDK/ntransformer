@@ -29,11 +29,10 @@ constexpr unsigned kFullMask = 0xffffffffu;
 
 constexpr int kConvThreads = kGdnHeadDim;          // one thread per channel of one head
 constexpr int kConvTokensPerBlock = 16;            // >= kGdnConvK - 1, see the state note below
-constexpr int kConvHeads = kGdnConvDim / kGdnHeadDim;   // 16 q + 16 k + 48 v = 80
 static_assert(kConvTokensPerBlock >= kGdnConvK - 1, "only token chunk 0 may read the conv state");
 static_assert(kGdnConvK == 4, "the conv window below is unrolled for K = 4");
 
-// grid (80 heads, ceil(T / 16) token chunks), 128 threads. Thread c owns channel
+// grid (conv_dim / 128 heads, ceil(T / 16) token chunks), 128 threads. Thread c owns channel
 // head * 128 + c for the chunk's tokens. Window of token t is seq[t .. t + 3] where
 // seq = [state slot 0, 1, 2 | x_0, x_1, ...]; ssm_conv sums k = 0..3 in order
 // (ops.cpp:9981-9988). Only chunk 0 touches the conv state: it reads the old slots first and
@@ -44,13 +43,12 @@ template <bool kWriteState>
 __global__ void __launch_bounds__(kConvThreads)
 k_gdn_conv(const float* __restrict__ qkv, int qkv_stride, const float* __restrict__ conv_w,
            float* __restrict__ conv_state, float* __restrict__ out, float* __restrict__ silu_out,
-           int T, float l2_eps) {
-    constexpr int C = kGdnConvDim;
+           int T, float l2_eps, int C, int k_heads) {
     const int head = blockIdx.x;
     const int c = head * kGdnHeadDim + threadIdx.x;
     const int t0 = blockIdx.y * kConvTokensPerBlock;
     const int t1 = min(T, t0 + kConvTokensPerBlock);
-    const bool is_qk = head < 2 * kGdnKHeads;    // block-uniform
+    const bool is_qk = head < 2 * k_heads;    // block-uniform
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     __shared__ float red[2][kConvThreads / 32];
@@ -122,6 +120,11 @@ struct DeltaParams {
     float* o_raw;
     float* beta_out;
     float* g_out;
+    int conv_dim;
+    int key_dim;
+    int value_dim;
+    int k_heads;
+    int v_heads;
     int T;
     float eps;
 };
@@ -142,10 +145,10 @@ __device__ __forceinline__ float dot4(const float4& a, const float4& b) {
 template <bool kWriteState>
 __global__ void __launch_bounds__(kDeltaThreads)
 k_gdn_delta(DeltaParams p) {
-    constexpr int C = kGdnConvDim;
+    const int C = p.conv_dim;
     constexpr int D = kGdnHeadDim;
     const int h = blockIdx.x;
-    const int kh = h % kGdnKHeads;
+    const int kh = h % p.k_heads;
     const int lane = threadIdx.x & 31;
     const int warp = threadIdx.x >> 5;
     const int j0 = warp * kRowsPerWarp;
@@ -167,8 +170,8 @@ k_gdn_delta(DeltaParams p) {
     for (int t = 0; t < p.T; ++t) {
         const float* row = p.qkv_conv + (size_t)t * C;
         const float4 q4 = *reinterpret_cast<const float4*>(row + kh * D + lane * 4);
-        const float4 k4 = *reinterpret_cast<const float4*>(row + kGdnKeyDim + kh * D + lane * 4);
-        const float* v = row + 2 * kGdnKeyDim + h * D + j0;
+        const float4 k4 = *reinterpret_cast<const float4*>(row + p.key_dim + kh * D + lane * 4);
+        const float* v = row + 2 * p.key_dim + h * D + j0;
 
         // K13: beta = sigmoid(b), g = softplus(a + dt) * A (unary-ops.cpp:31, 80).
         const float b_in = p.beta_raw[(size_t)t * p.ba_stride + h];
@@ -177,8 +180,8 @@ k_gdn_delta(DeltaParams p) {
         const float g = ((a_in > 20.0f) ? a_in : log1pf(expf(a_in))) * A;
         const float eg = expf(g);
         if (threadIdx.x == 0) {
-            if (p.beta_out) p.beta_out[(size_t)t * kGdnVHeads + h] = beta;
-            if (p.g_out) p.g_out[(size_t)t * kGdnVHeads + h] = g;
+            if (p.beta_out) p.beta_out[(size_t)t * p.v_heads + h] = beta;
+            if (p.g_out) p.g_out[(size_t)t * p.v_heads + h] = g;
         }
 
         float part[kRowsPerWarp];
@@ -218,7 +221,7 @@ k_gdn_delta(DeltaParams p) {
         for (int w = 0; w < kDeltaWarps; ++w) sum += red[t & 1][w];
         const float scale = 1.0f / sqrtf(sum / (float)D + p.eps);
         if (lane < kRowsPerWarp) {
-            const size_t oi = (size_t)t * kGdnValueDim + (size_t)h * D + jw;
+            const size_t oi = (size_t)t * p.value_dim + (size_t)h * D + jw;
             const float zv = p.z[(size_t)t * p.z_stride + h * D + jw];
             if (p.o_raw) p.o_raw[oi] = oj;
             p.out[oi] = (oj * scale * nw) * (1.0f / (1.0f + expf(-zv)));
@@ -243,14 +246,13 @@ template <bool kWriteState>
 __global__ void __launch_bounds__(kConvThreads)
 k_gdn_conv_ggml(const float* __restrict__ qkv, int qkv_stride, const float* __restrict__ conv_w,
                 float* __restrict__ conv_state, float* __restrict__ out, float* __restrict__ silu_out, int T,
-                float l2_eps) {
+                float l2_eps, int C, int k_heads) {
     Q4X_NO_CONTRACT
-    constexpr int C = kGdnConvDim;
     const int head = blockIdx.x;
     const int c = head * kGdnHeadDim + threadIdx.x;
     const int t0 = blockIdx.y * kConvTokensPerBlock;
     const int t1 = min(T, t0 + kConvTokensPerBlock);
-    const bool is_qk = head < 2 * kGdnKHeads;
+    const bool is_qk = head < 2 * k_heads;
     __shared__ float sq[kGdnHeadDim];
     __shared__ float s_scale;
     const float* wc = conv_w + (size_t)c * kGdnConvK;
@@ -328,9 +330,9 @@ template <bool kWriteState>
 __global__ void __launch_bounds__(kGdnHeadDim)
 k_gdn_delta_ggml(DeltaParams p) {
     Q4X_NO_CONTRACT
-    constexpr int C = kGdnConvDim;
+    const int C = p.conv_dim;
     constexpr int D = kGdnHeadDim;
-    const int h = blockIdx.x, kh = h % kGdnKHeads, j = threadIdx.x;
+    const int h = blockIdx.x, kh = h % p.k_heads, j = threadIdx.x;
     __shared__ float sk[D], sqv[D], so[D];
     __shared__ float s_scale;
     float* S = p.state + (size_t)h * D * D + (size_t)j * D;
@@ -342,7 +344,7 @@ k_gdn_delta_ggml(DeltaParams p) {
     for (int t = 0; t < p.T; ++t) {
         const float* row = p.qkv_conv + (size_t)t * C;
         __syncthreads();   // sk / sqv / so of the previous token are consumed
-        sk[j] = row[kGdnKeyDim + kh * D + j];
+        sk[j] = row[p.key_dim + kh * D + j];
         sqv[j] = row[kh * D + j];
         __syncthreads();
         const float b_in = p.beta_raw[(size_t)t * p.ba_stride + h];
@@ -352,12 +354,12 @@ k_gdn_delta_ggml(DeltaParams p) {
         const float gg = gemv::mul_rn(sp, A);
         const float eg = gemv::expf_glibc(gg);
         if (j == 0) {
-            if (p.beta_out) p.beta_out[(size_t)t * kGdnVHeads + h] = beta;
-            if (p.g_out) p.g_out[(size_t)t * kGdnVHeads + h] = gg;
+            if (p.beta_out) p.beta_out[(size_t)t * p.v_heads + h] = beta;
+            if (p.g_out) p.g_out[(size_t)t * p.v_heads + h] = gg;
         }
 #pragma unroll
         for (int i = 0; i < D; ++i) col[i] = gemv::mul_rn(col[i], eg);
-        const float vj = row[2 * kGdnKeyDim + h * D + j];
+        const float vj = row[2 * p.key_dim + h * D + j];
         const float d = gemv::mul_rn(gemv::add_rn(vj, -vec_dot128_ggml(col, sk)), beta);
 #pragma unroll
         for (int i = 0; i < D; ++i) col[i] = __fmaf_rn(sk[i], d, col[i]);
@@ -371,7 +373,7 @@ k_gdn_delta_ggml(DeltaParams p) {
             s_scale = __fdiv_rn(1.0f, sqrtf(gemv::add_rn(mean, p.eps)));
         }
         __syncthreads();
-        const size_t oi = (size_t)t * kGdnValueDim + (size_t)h * D + j;
+        const size_t oi = (size_t)t * p.value_dim + (size_t)h * D + j;
         const float zv = p.z[(size_t)t * p.z_stride + h * D + j];
         if (p.o_raw) p.o_raw[oi] = oj;
         p.out[oi] = gemv::mul_rn(gemv::mul_rn(gemv::mul_rn(oj, s_scale), nw), gemv::sigmoid_glibc(zv));
@@ -387,48 +389,53 @@ bool aligned16(const void* ptr) { return (reinterpret_cast<uintptr_t>(ptr) & 15u
 } // namespace
 
 cudaError_t launch_gdn_conv(const GdnConvArgs& a, cudaStream_t stream) {
-    if (a.T < 0 || !a.qkv || !a.conv_w || !a.conv_state || !a.out || a.qkv_stride < kGdnConvDim ||
-        !aligned16(a.conv_w))
+    const GdnDims& d = a.dims;
+    if (a.T < 0 || !d.valid() || !a.qkv || !a.conv_w || !a.conv_state || !a.out ||
+        a.qkv_stride < d.conv_dim || !aligned16(a.conv_w))
         return kInvalidValue;
     if (a.T == 0) return cudaSuccess;
-    const dim3 grid(kConvHeads, (a.T + kConvTokensPerBlock - 1) / kConvTokensPerBlock);
+    const dim3 grid(d.conv_dim / kGdnHeadDim, (a.T + kConvTokensPerBlock - 1) / kConvTokensPerBlock);
     if (a.ggml) {
         if (a.write_state)
             k_gdn_conv_ggml<true><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state,
-                                                                     a.out, a.silu_out, a.T, a.eps);
+                                                                     a.out, a.silu_out, a.T, a.eps, d.conv_dim,
+                                                                     d.k_heads);
         else
             k_gdn_conv_ggml<false><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state,
-                                                                      a.out, a.silu_out, a.T, a.eps);
+                                                                      a.out, a.silu_out, a.T, a.eps, d.conv_dim,
+                                                                      d.k_heads);
         return cudaGetLastError();
     }
     if (a.write_state)
         k_gdn_conv<true><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
-                                                            a.silu_out, a.T, a.eps);
+                                                            a.silu_out, a.T, a.eps, d.conv_dim, d.k_heads);
     else
         k_gdn_conv<false><<<grid, kConvThreads, 0, stream>>>(a.qkv, a.qkv_stride, a.conv_w, a.conv_state, a.out,
-                                                             a.silu_out, a.T, a.eps);
+                                                             a.silu_out, a.T, a.eps, d.conv_dim, d.k_heads);
     return cudaGetLastError();
 }
 
 cudaError_t launch_gdn_delta(const GdnDeltaArgs& a, cudaStream_t stream) {
-    if (a.T < 0 || !a.qkv_conv || !a.beta_raw || !a.alpha_raw || !a.dt_bias || !a.ssm_a || !a.z ||
-        !a.norm_w || !a.state || !a.out || a.ba_stride < kGdnVHeads || a.z_stride < kGdnValueDim ||
+    const GdnDims& d = a.dims;
+    if (a.T < 0 || !d.valid() || !a.qkv_conv || !a.beta_raw || !a.alpha_raw || !a.dt_bias || !a.ssm_a || !a.z ||
+        !a.norm_w || !a.state || !a.out || a.ba_stride < d.v_heads || a.z_stride < d.value_dim ||
         !aligned16(a.qkv_conv) || !aligned16(a.state))
         return kInvalidValue;
     if (a.T == 0) return cudaSuccess;
     DeltaParams p{a.qkv_conv, a.beta_raw, a.alpha_raw, a.ba_stride, a.dt_bias, a.ssm_a, a.z,
-                  a.z_stride, a.norm_w, a.state, a.out, a.o_raw, a.beta_out, a.g_out, a.T, a.eps};
+                  a.z_stride, a.norm_w, a.state, a.out, a.o_raw, a.beta_out, a.g_out,
+                  d.conv_dim, d.key_dim, d.value_dim, d.k_heads, d.v_heads, a.T, a.eps};
     if (a.ggml) {
         if (a.write_state)
-            k_gdn_delta_ggml<true><<<kGdnVHeads, kGdnHeadDim, 0, stream>>>(p);
+            k_gdn_delta_ggml<true><<<d.v_heads, kGdnHeadDim, 0, stream>>>(p);
         else
-            k_gdn_delta_ggml<false><<<kGdnVHeads, kGdnHeadDim, 0, stream>>>(p);
+            k_gdn_delta_ggml<false><<<d.v_heads, kGdnHeadDim, 0, stream>>>(p);
         return cudaGetLastError();
     }
     if (a.write_state)
-        k_gdn_delta<true><<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
+        k_gdn_delta<true><<<d.v_heads, kDeltaThreads, 0, stream>>>(p);
     else
-        k_gdn_delta<false><<<kGdnVHeads, kDeltaThreads, 0, stream>>>(p);
+        k_gdn_delta<false><<<d.v_heads, kDeltaThreads, 0, stream>>>(p);
     return cudaGetLastError();
 }
 

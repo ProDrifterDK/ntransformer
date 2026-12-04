@@ -18,12 +18,12 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "q4x_geom.h"   // kMaxExpertUsed (16), kRouterMaxExperts (1024): kernel bounds, not model facts
+
 namespace nt::q4x {
 
 constexpr int kQ8Block          = 32;
 constexpr int kQ8BlockBytes     = 34;
-constexpr int kMaxExpertUsed    = 16;     // batched expert kernels handle n <= 16
-constexpr int kRouterMaxExperts = 1024;
 constexpr float kRouterSumClamp = 6.103515625e-5f;   // llama-graph.cpp: smallest normal F16
 
 // ---------------------------------------------------------------------------
@@ -174,6 +174,8 @@ void launch_router_topk_rows(const float* logits, const RouterParams& p, int row
 // (hidden), for down to the quantized h laid out [n_used][ff].
 // ---------------------------------------------------------------------------
 struct ExpertShape {
+    // Defaults are the Qwen3.8-Flash-Next shape, for the kernel tests; the engine always passes
+    // ExpertDims/ExpertShape built from Config (hidden, n_ff_exp).
     int hidden = 2560;
     int ff     = 640;
 };

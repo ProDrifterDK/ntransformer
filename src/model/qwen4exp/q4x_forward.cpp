@@ -161,9 +161,6 @@ int cpu_expert_pair(GGMLType gu, GGMLType down) {
     return -1;
 }
 
-constexpr int kHidden = 2560;
-constexpr int kHc = 4;
-constexpr int kLowRank = 320;
 constexpr size_t kLoadChunk = size_t(64) << 20;   // staging chunk of the resident upload
 constexpr size_t kLoadSubRead = size_t(4) << 20;  // one reader request
 
@@ -551,10 +548,11 @@ moe::MoeFootprint engine_footprint(const Config& cfg, const Inventory& inv, int 
                 fp.dense_gpu -= ti->nbytes - ti->nbytes / 64 * 34;
     fp.ple_table = inv.class_bytes[(int)TC::PleTable];
     uint64_t state = kScratchBytes;
+    const GdnDims gd = gdn_dims_from(cfg);
     const uint64_t pools = (uint64_t)ctx / (uint64_t)std::max(1, cfg.indexer_kpool) + 1;
     for (int l = 0; l < cfg.n_layers && l < moe::kMaxLayers; ++l) {
         if (cfg.is_recr.at(l)) {
-            state += (kGdnConvStateFloats + kGdnStateFloats) * sizeof(float);
+            state += (gdn_conv_state_floats(gd) + gdn_state_floats(gd)) * sizeof(float);
         } else {
             state += 2ull * cfg.n_head_kv * (uint64_t)ctx * cfg.head_dim_k * 2;   // K and V, f16
             state += (pools + (uint64_t)cfg.indexer_kpool) * cfg.indexer_head_dim * sizeof(float);
@@ -896,7 +894,7 @@ struct Engine::Impl {
         int p0 = 0;
         int32_t tokens[Engine::kMaxWindow] = {};
         std::vector<float*> qkv, beta, alpha, z;   // per GDN layer, [kMaxWindow] rows each
-        float *conv = nullptr, *out = nullptr;     // [kMaxWindow][10240], [kMaxWindow][6144]
+        float *conv = nullptr, *out = nullptr;     // [kMaxWindow][conv_dim], [kMaxWindow][value_dim]
         std::vector<VerifyAttnSave> save;          // per attention layer
         std::vector<float*> keys;                  // per attention layer: raw indexer keys [kMaxWindow][head_dim]
         float *ple_saved = nullptr, *ple_normed = nullptr;   // PLE history before the window, normed rows
@@ -1174,18 +1172,11 @@ struct Engine::Impl {
         auto want = [](bool ok, const char* what) {
             if (!ok) throw std::runtime_error(std::string("qwen4exp: unsupported hparam: ") + what);
         };
-        want(cfg.hidden == kHidden, "hidden != 2560");
-        want(cfg.hc_mult == kHc && cfg.hc_low_rank == kLowRank, "hyper-connections != 4 x 320");
-        want(cfg.n_layers > 0 && (int)inv.layers.size() >= cfg.n_layers, "layers");
-        want(cfg.gdn_conv_dim == kGdnConvDim && cfg.ssm_d_state == kGdnHeadDim &&
-                 cfg.ssm_n_group == kGdnKHeads && cfg.ssm_dt_rank == kGdnVHeads && cfg.ssm_d_conv == kGdnConvK,
-             "GDN geometry");
-        want(cfg.head_dim_k == kAttnHeadDim && cfg.head_dim_v == kAttnHeadDim, "attention head dim != 256");
-        want(cfg.n_expert_used > 0 && cfg.n_expert_used <= kMaxExpertUsed, "n_expert_used > 16");
-        want(cfg.n_expert <= kRouterMaxExperts, "n_expert > 1024");
-        want(cfg.n_ff_exp % 64 == 0 && cfg.n_ff_shexp % 64 == 0, "expert ff not a multiple of 64");
-        want(cfg.vocab_size > 0, "vocab");
-        want(cfg.ple_head_dim % 32 == 0, "PLE head dim");
+        // Relations, not the previous model's values: hidden % 64, conv_dim = 2 * key + value,
+        // head_dim 256, expert bounds, ff multiples. Shared with tests/test_q4x_geom.cpp.
+        const std::string bad = check_config_dims(cfg);
+        if (!bad.empty()) throw std::runtime_error("qwen4exp: unsupported hparam: " + bad);
+        want((int)inv.layers.size() >= cfg.n_layers, "layers");
         want(inv.experts_gate_up == Variant::Separate, "merged ffn_gate_up_exps (not wired in T2.1)");
         want(inv.hc_down_inject != Variant::Mixed, "mixed hc down/inject layout");
         want(inv.gdn_qkv_gate == Variant::Separate && inv.gdn_beta_alpha == Variant::Separate &&
@@ -1303,15 +1294,15 @@ struct Engine::Impl {
             hc("attn", w.hc_attn);
             hc("ffn", w.hc_ffn);
             if (w.recr) {
-                w.qkv = dense(T("attn_qkv.weight"), p + "attn_qkv", H, kGdnConvDim);
-                w.zgate = dense(T("attn_gate.weight"), p + "attn_gate", H, kGdnValueDim);
-                w.beta = dense(T("ssm_beta.weight"), p + "ssm_beta", H, kGdnVHeads);
-                w.alpha = dense(T("ssm_alpha.weight"), p + "ssm_alpha", H, kGdnVHeads);
-                w.ssm_out = dense(T("ssm_out.weight"), p + "ssm_out", kGdnValueDim, H);
-                w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)kGdnConvK * kGdnConvDim);
-                w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", kGdnVHeads);
-                w.ssm_a = f32(T("ssm_a"), p + "ssm_a", kGdnVHeads);
-                w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", kGdnHeadDim);
+                w.qkv = dense(T("attn_qkv.weight"), p + "attn_qkv", H, cfg.gdn_conv_dim);
+                w.zgate = dense(T("attn_gate.weight"), p + "attn_gate", H, cfg.gdn_value_dim);
+                w.beta = dense(T("ssm_beta.weight"), p + "ssm_beta", H, cfg.ssm_dt_rank);
+                w.alpha = dense(T("ssm_alpha.weight"), p + "ssm_alpha", H, cfg.ssm_dt_rank);
+                w.ssm_out = dense(T("ssm_out.weight"), p + "ssm_out", cfg.gdn_value_dim, H);
+                w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)cfg.ssm_d_conv * cfg.gdn_conv_dim);
+                w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", cfg.ssm_dt_rank);
+                w.ssm_a = f32(T("ssm_a"), p + "ssm_a", cfg.ssm_dt_rank);
+                w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", cfg.ssm_d_state);
             } else {
                 w.wq = dense(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
                 w.wk = dense(T("attn_k.weight"), p + "attn_k", H, nkv);
@@ -1393,14 +1384,15 @@ struct Engine::Impl {
             fprintf(stderr, "qwen4exp: resident weights %.3f GB in %.1f s\n", resident_bytes / 1e9, st.load_seconds);
 
         // ---- states ----
+        const GdnDims gd = gdn_dims_from(cfg);
         gdn_conv.assign(NL, nullptr);
         gdn_state.assign(NL, nullptr);
         kv.assign(NL, AttnKvCache{});
         qsa.assign(NL, QsaLayerState{});
         for (int l = 0; l < NL; ++l) {
             if (L[l].recr) {
-                gdn_conv[l] = dalloc<float>(kGdnConvStateFloats);
-                gdn_state[l] = dalloc<float>(kGdnStateFloats);
+                gdn_conv[l] = dalloc<float>(gdn_conv_state_floats(gd));
+                gdn_state[l] = dalloc<float>(gdn_state_floats(gd));
             } else {
                 const size_t n = (size_t)cfg.n_head_kv * opt.ctx * cfg.head_dim_k;
                 kv[l].k = dalloc<__half>(n);
@@ -1422,16 +1414,16 @@ struct Engine::Impl {
         inj2 = dalloc<float>(cfg.hc_mult);
         hcs_base = dalloc<float>(hc_mix_scratch_floats(hd, 1));
         hcs = hc_mix_scratch_from(hcs_base, hd, 1);
-        qkv = dalloc<float>(kGdnConvDim);
-        z = dalloc<float>(kGdnValueDim);
-        beta = dalloc<float>(kGdnVHeads);
-        alpha = dalloc<float>(kGdnVHeads);
-        conv_out = dalloc<float>(kGdnConvDim);
-        silu_out = dalloc<float>(kGdnConvDim);
-        gdn_out = dalloc<float>(kGdnValueDim);
-        o_raw = dalloc<float>(kGdnValueDim);
-        beta_out = dalloc<float>(kGdnVHeads);
-        g_out = dalloc<float>(kGdnVHeads);
+        qkv = dalloc<float>(cfg.gdn_conv_dim);
+        z = dalloc<float>(cfg.gdn_value_dim);
+        beta = dalloc<float>(cfg.ssm_dt_rank);
+        alpha = dalloc<float>(cfg.ssm_dt_rank);
+        conv_out = dalloc<float>(cfg.gdn_conv_dim);
+        silu_out = dalloc<float>(cfg.gdn_conv_dim);
+        gdn_out = dalloc<float>(cfg.gdn_value_dim);
+        o_raw = dalloc<float>(cfg.gdn_value_dim);
+        beta_out = dalloc<float>(cfg.ssm_dt_rank);
+        g_out = dalloc<float>(cfg.ssm_dt_rank);
         y = dalloc<float>(H);
         qf = dalloc<float>(2 * nq);
         kr = dalloc<float>(nkv);
@@ -1466,7 +1458,7 @@ struct Engine::Impl {
         shg = dalloc<float>(H);
         zeros = dalloc<float>(H);
         tab = dalloc<const uint8_t*>((size_t)NL * 3 * n_used);
-        const size_t aq_n = std::max<size_t>({(size_t)2 * nq, (size_t)n_used * xs.ff, (size_t)HD, (size_t)kGdnValueDim});
+        const size_t aq_n = std::max<size_t>({(size_t)2 * nq, (size_t)n_used * xs.ff, (size_t)HD, (size_t)cfg.gdn_value_dim});
         aq = dalloc<int8_t>(aq_n);
         ad = dalloc<float>(aq_n / 32 + 1);
         aqx = dalloc<int8_t>(H);
@@ -1969,15 +1961,18 @@ struct Engine::Impl {
         // Verify window row t (Q7b): the projections land in the window's row t of this layer, and
         // conv + delta run over rows 0..t from the persistent state without writing it.
         const int wt = win.t;
-        float* qkv_ = wt >= 0 ? win.qkv[l] + (size_t)wt * kGdnConvDim : qkv;
-        float* z_ = wt >= 0 ? win.z[l] + (size_t)wt * kGdnValueDim : z;
-        float* beta_ = wt >= 0 ? win.beta[l] + (size_t)wt * kGdnVHeads : beta;
-        float* alpha_ = wt >= 0 ? win.alpha[l] + (size_t)wt * kGdnVHeads : alpha;
-        gemv_same_x(m, H, {{w.qkv, qkv_, kGdnConvDim}, {w.zgate, z_, kGdnValueDim}, {w.beta, beta_, kGdnVHeads},
-                           {w.alpha, alpha_, kGdnVHeads}});
+        float* qkv_ = wt >= 0 ? win.qkv[l] + (size_t)wt * cfg.gdn_conv_dim : qkv;
+        float* z_ = wt >= 0 ? win.z[l] + (size_t)wt * cfg.gdn_value_dim : z;
+        float* beta_ = wt >= 0 ? win.beta[l] + (size_t)wt * cfg.ssm_dt_rank : beta;
+        float* alpha_ = wt >= 0 ? win.alpha[l] + (size_t)wt * cfg.ssm_dt_rank : alpha;
+        gemv_same_x(m, H, {{w.qkv, qkv_, cfg.gdn_conv_dim}, {w.zgate, z_, cfg.gdn_value_dim},
+                           {w.beta, beta_, cfg.ssm_dt_rank}, {w.alpha, alpha_, cfg.ssm_dt_rank}});
+        const GdnDims gd = gdn_dims_from(cfg);
         if (wt >= 0) {
             GdnConvArgs ca;
+            ca.dims = gd;
             ca.qkv = win.qkv[l];
+            ca.qkv_stride = cfg.gdn_conv_dim;
             ca.conv_w = w.conv1d;
             ca.conv_state = gdn_conv[l];
             ca.out = win.conv;
@@ -1986,6 +1981,9 @@ struct Engine::Impl {
             ca.write_state = false;
             ck(launch_gdn_conv(ca, s), "launch_gdn_conv (window)");
             GdnDeltaArgs da;
+            da.dims = gd;
+            da.ba_stride = cfg.ssm_dt_rank;
+            da.z_stride = cfg.gdn_value_dim;
             da.qkv_conv = win.conv;
             da.beta_raw = win.beta[l];
             da.alpha_raw = win.alpha[l];
@@ -1999,18 +1997,20 @@ struct Engine::Impl {
             da.eps = cfg.norm_eps;
             da.write_state = false;
             ck(launch_gdn_delta(da, s), "launch_gdn_delta (window)");
-            gemv(w.ssm_out, win.out + (size_t)wt * kGdnValueDim, y, H, kGdnValueDim);
+            gemv(w.ssm_out, win.out + (size_t)wt * cfg.gdn_value_dim, y, H, cfg.gdn_value_dim);
             return;
         }
         // Dumps follow each stage so that Q4X_FORCE can hand the next stage the oracle's input.
         if (dumping) {
-            DF("linear_attn_qkv_mixed", l, 0, {kGdnConvDim, 1, 1, 1}, 1, qkv);
-            DF("z", l, 0, {kGdnValueDim, 1, 1, 1}, 1, z);
-            DF("beta", l, 0, {1, kGdnVHeads, 1, 1}, 2, beta);     // raw ssm_beta / ssm_alpha outputs
-            DF("alpha", l, 0, {kGdnVHeads, 1, 1, 1}, 1, alpha);    // the oracle's shapes differ
+            DF("linear_attn_qkv_mixed", l, 0, {cfg.gdn_conv_dim, 1, 1, 1}, 1, qkv);
+            DF("z", l, 0, {cfg.gdn_value_dim, 1, 1, 1}, 1, z);
+            DF("beta", l, 0, {1, cfg.ssm_dt_rank, 1, 1}, 2, beta);     // raw ssm_beta / ssm_alpha outputs
+            DF("alpha", l, 0, {cfg.ssm_dt_rank, 1, 1, 1}, 1, alpha);    // the oracle's shapes differ
         }
         GdnConvArgs ca;
+        ca.dims = gd;
         ca.qkv = qkv;
+        ca.qkv_stride = cfg.gdn_conv_dim;
         ca.conv_w = w.conv1d;
         ca.conv_state = gdn_conv[l];
         ca.out = conv_out;
@@ -2019,15 +2019,19 @@ struct Engine::Impl {
         ca.eps = cfg.norm_eps;
         ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
         if (dumping) {
-            D("conv_output_silu", l, 0, {kGdnConvDim, 1, 1, 1}, 1, silu_out);
-            D("q_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out);
-            D("k_conv_predelta", l, 0, {kGdnHeadDim, kGdnKHeads, 1, 1}, 2, conv_out + kGdnKeyDim);
+            D("conv_output_silu", l, 0, {cfg.gdn_conv_dim, 1, 1, 1}, 1, silu_out);
+            D("q_conv_predelta", l, 0, {cfg.ssm_d_state, cfg.ssm_n_group, 1, 1}, 2, conv_out);
+            D("k_conv_predelta", l, 0, {cfg.ssm_d_state, cfg.ssm_n_group, 1, 1}, 2, conv_out + cfg.gdn_key_dim);
             // delta input: l2(q) | l2(k) | v, v being the SiLU output past the q/k columns
-            F("q_conv_predelta", l, 0, kGdnKeyDim, conv_out);
-            F("k_conv_predelta", l, 0, kGdnKeyDim, conv_out + kGdnKeyDim);
-            F("conv_output_silu", l, 0, kGdnConvDim, conv_out + 2 * kGdnKeyDim, 2 * kGdnKeyDim, kGdnValueDim);
+            F("q_conv_predelta", l, 0, cfg.gdn_key_dim, conv_out);
+            F("k_conv_predelta", l, 0, cfg.gdn_key_dim, conv_out + cfg.gdn_key_dim);
+            F("conv_output_silu", l, 0, cfg.gdn_conv_dim, conv_out + 2 * cfg.gdn_key_dim, 2 * cfg.gdn_key_dim,
+              cfg.gdn_value_dim);
         }
         GdnDeltaArgs da;
+        da.dims = gd;
+        da.ba_stride = cfg.ssm_dt_rank;
+        da.z_stride = cfg.gdn_value_dim;
         da.qkv_conv = conv_out;
         da.beta_raw = beta;
         da.alpha_raw = alpha;
@@ -2046,12 +2050,12 @@ struct Engine::Impl {
         da.eps = cfg.norm_eps;
         ck(launch_gdn_delta(da, s), "launch_gdn_delta");
         if (dumping) {
-            D("gate", l, 0, {kGdnVHeads, 1, 1, 1}, 1, g_out);
-            D("beta_sigmoid", l, 0, {1, kGdnVHeads, 1, 1}, 2, beta_out);
-            D("attn_output", l, 0, {kGdnHeadDim, kGdnVHeads, 1, 1}, 2, o_raw);
-            DF("final_output", l, 0, {kGdnValueDim, 1, 1, 1}, 1, gdn_out);
+            D("gate", l, 0, {cfg.ssm_dt_rank, 1, 1, 1}, 1, g_out);
+            D("beta_sigmoid", l, 0, {1, cfg.ssm_dt_rank, 1, 1}, 2, beta_out);
+            D("attn_output", l, 0, {cfg.ssm_d_state, cfg.ssm_dt_rank, 1, 1}, 2, o_raw);
+            DF("final_output", l, 0, {cfg.gdn_value_dim, 1, 1, 1}, 1, gdn_out);
         }
-        gemv(w.ssm_out, gdn_out, y, H, kGdnValueDim);
+        gemv(w.ssm_out, gdn_out, y, H, cfg.gdn_value_dim);
         if (dumping) DF("linear_attn_out", l, 0, {H, 1, 1, 1}, 1, y);
     }
 
@@ -2831,18 +2835,18 @@ struct Engine::Impl {
         win.keys.assign(NL, nullptr);
         for (int l = 0; l < NL; ++l) {
             if (L[l].recr) {
-                win.qkv[l] = dalloc<float>((size_t)W * kGdnConvDim, false);
-                win.beta[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
-                win.alpha[l] = dalloc<float>((size_t)W * kGdnVHeads, false);
-                win.z[l] = dalloc<float>((size_t)W * kGdnValueDim, false);
+                win.qkv[l] = dalloc<float>((size_t)W * cfg.gdn_conv_dim, false);
+                win.beta[l] = dalloc<float>((size_t)W * cfg.ssm_dt_rank, false);
+                win.alpha[l] = dalloc<float>((size_t)W * cfg.ssm_dt_rank, false);
+                win.z[l] = dalloc<float>((size_t)W * cfg.gdn_value_dim, false);
             } else {
                 win.save[l].base = dalloc<uint8_t>(verify_attn_save_bytes(ashape, qshape, W), false);
                 win.save[l].T_max = W;
                 win.keys[l] = dalloc<float>((size_t)W * cfg.indexer_head_dim, false);
             }
         }
-        win.conv = dalloc<float>((size_t)W * kGdnConvDim, false);
-        win.out = dalloc<float>((size_t)W * kGdnValueDim, false);
+        win.conv = dalloc<float>((size_t)W * cfg.gdn_conv_dim, false);
+        win.out = dalloc<float>((size_t)W * cfg.gdn_value_dim, false);
         win.ple_saved = dalloc<float>(ple_conv_state_floats(pd), false);
         win.ple_normed = dalloc<float>((size_t)W * pd.hc_dim(), false);
         win.logits = dalloc<float>((size_t)W * cfg.vocab_size, false);
@@ -2917,7 +2921,7 @@ struct Engine::Impl {
         B.eh = dalloc<float>((size_t)W * nu * ff, false);
         B.yd = dalloc<float>((size_t)W * nu * H, false);
         B.ffn = dalloc<float>((size_t)W * H, false);
-        const size_t cmax = std::max({(size_t)HD, (size_t)H, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs,
+        const size_t cmax = std::max({(size_t)HD, (size_t)H, (size_t)cfg.gdn_value_dim, (size_t)nq, (size_t)ffs,
                                       (size_t)pd.emb_dim(), (size_t)cfg.hc_low_rank});
         B.xq = dalloc<uint8_t>((size_t)W * dense_xq_bytes(cmax), false);
         B.xqx = dalloc<uint8_t>((size_t)W * dense_xq_bytes(H), false);
@@ -3056,10 +3060,14 @@ struct Engine::Impl {
             }
             win_hc_mix(B.X, w.hc_attn, T, B.m, B.inj);
             if (w.recr) {
-                gemv_cols_same_x(B.m, H, T, {{w.qkv, win.qkv[l], kGdnConvDim}, {w.zgate, win.z[l], kGdnValueDim},
-                                             {w.beta, win.beta[l], kGdnVHeads}, {w.alpha, win.alpha[l], kGdnVHeads}});
+                gemv_cols_same_x(B.m, H, T, {{w.qkv, win.qkv[l], cfg.gdn_conv_dim},
+                                             {w.zgate, win.z[l], cfg.gdn_value_dim},
+                                             {w.beta, win.beta[l], cfg.ssm_dt_rank},
+                                             {w.alpha, win.alpha[l], cfg.ssm_dt_rank}});
                 GdnConvArgs ca;
+                ca.dims = gdn_dims_from(cfg);
                 ca.qkv = win.qkv[l];
+                ca.qkv_stride = cfg.gdn_conv_dim;
                 ca.conv_w = w.conv1d;
                 ca.conv_state = gdn_conv[l];
                 ca.out = win.conv;
@@ -3068,6 +3076,9 @@ struct Engine::Impl {
                 ca.write_state = false;
                 ck(launch_gdn_conv(ca, s), "launch_gdn_conv (batched window)");
                 GdnDeltaArgs da;
+                da.dims = ca.dims;
+                da.ba_stride = cfg.ssm_dt_rank;
+                da.z_stride = cfg.gdn_value_dim;
                 da.qkv_conv = win.conv;
                 da.beta_raw = win.beta[l];
                 da.alpha_raw = win.alpha[l];
@@ -3081,7 +3092,7 @@ struct Engine::Impl {
                 da.eps = cfg.norm_eps;
                 da.write_state = false;
                 ck(launch_gdn_delta(da, s), "launch_gdn_delta (batched window)");
-                gemv_cols(w.ssm_out, win.out, B.y, H, kGdnValueDim, T);
+                gemv_cols(w.ssm_out, win.out, B.y, H, cfg.gdn_value_dim, T);
             } else {
                 gemv_cols_same_x(B.m, H, T, {{w.wq, B.qf, 2 * nq}, {w.wk, B.kr, nkv}, {w.wv, B.vr, nkv}});
                 // the raw keys land in the window's rows (re-appended at commit)
@@ -3303,7 +3314,9 @@ struct Engine::Impl {
             }
             // The window's arguments (gdn_layer), replayed over the first n_keep rows.
             GdnConvArgs ca;
+            ca.dims = gdn_dims_from(cfg);
             ca.qkv = win.qkv[l];
+            ca.qkv_stride = cfg.gdn_conv_dim;
             ca.conv_w = w.conv1d;
             ca.conv_state = gdn_conv[l];
             ca.out = win.conv;
@@ -3311,6 +3324,9 @@ struct Engine::Impl {
             ca.eps = cfg.norm_eps;
             ca.write_state = false;
             GdnDeltaArgs da;
+            da.dims = ca.dims;
+            da.ba_stride = cfg.ssm_dt_rank;
+            da.z_stride = cfg.gdn_value_dim;
             da.qkv_conv = win.conv;
             da.beta_raw = win.beta[l];
             da.alpha_raw = win.alpha[l];
@@ -3353,13 +3369,14 @@ struct Engine::Impl {
     }
 
     void reset() {
+        const GdnDims gd = gdn_dims_from(cfg);
         win.T = 0;
         win.t = -1;
         ck(cudaStreamSynchronize(s), "reset sync");
         for (int l = 0; l < cfg.n_layers; ++l) {
             if (L[l].recr) {
-                ck(cudaMemsetAsync(gdn_conv[l], 0, kGdnConvStateFloats * sizeof(float), s), "reset GDN conv");
-                ck(cudaMemsetAsync(gdn_state[l], 0, kGdnStateFloats * sizeof(float), s), "reset GDN state");
+                ck(cudaMemsetAsync(gdn_conv[l], 0, gdn_conv_state_floats(gd) * sizeof(float), s), "reset GDN conv");
+                ck(cudaMemsetAsync(gdn_state[l], 0, gdn_state_floats(gd) * sizeof(float), s), "reset GDN state");
             } else {
                 const size_t n = (size_t)cfg.n_head_kv * opt.ctx * cfg.head_dim_k * sizeof(__half);
                 ck(cudaMemsetAsync(kv[l].k, 0, n, s), "reset K");
@@ -3427,6 +3444,7 @@ struct Engine::Impl {
         if (win.T > 0) throw std::logic_error("qwen4exp: prefix snapshot while a verify window is open");
         if (mtp) throw std::logic_error("qwen4exp: prefix snapshot with an MTP head (its cells are not saved)");
         const int NL = cfg.n_layers;
+        const GdnDims gd = gdn_dims_from(cfg);
         if (prefix.conv.empty()) {
             prefix.conv.assign(NL, nullptr);
             prefix.state.assign(NL, nullptr);
@@ -3434,8 +3452,8 @@ struct Engine::Impl {
             prefix.qsa_tokens.assign(NL, 0);
             for (int l = 0; l < NL; ++l) {
                 if (L[l].recr) {
-                    prefix.conv[l] = halloc<float>(kGdnConvStateFloats);
-                    prefix.state[l] = halloc<float>(kGdnStateFloats);
+                    prefix.conv[l] = halloc<float>(gdn_conv_state_floats(gd));
+                    prefix.state[l] = halloc<float>(gdn_state_floats(gd));
                 } else {
                     prefix.ring[l] = halloc<float>((size_t)qshape.kpool * qshape.head_dim);
                 }
@@ -3451,8 +3469,8 @@ struct Engine::Impl {
         };
         for (int l = 0; l < NL; ++l) {
             if (L[l].recr) {
-                cp(gdn_conv[l], prefix.conv[l], kGdnConvStateFloats, "prefix GDN conv");
-                cp(gdn_state[l], prefix.state[l], kGdnStateFloats, "prefix GDN state");
+                cp(gdn_conv[l], prefix.conv[l], gdn_conv_state_floats(gd), "prefix GDN conv");
+                cp(gdn_state[l], prefix.state[l], gdn_state_floats(gd), "prefix GDN state");
             } else {
                 cp(qsa[l].k_ring, prefix.ring[l], (size_t)qshape.kpool * qshape.head_dim, "prefix QSA ring");
                 if (save) prefix.qsa_tokens[l] = qsa[l].n_tokens;

@@ -205,6 +205,7 @@ set(MOE_TEST_SOURCES
     tests/test_q4x_prefill_q8.cu
 )
 set(Q4X_TEST_SOURCES
+    tests/test_q4x_geom.cpp
     tests/test_q4x_gdn.cu
     tests/test_q4x_hc_ple.cu
     tests/test_q4x_attn.cu

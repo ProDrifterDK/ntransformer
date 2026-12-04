@@ -23,10 +23,9 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 
-namespace nt::q4x {
+#include "q4x_geom.h"   // kAttnHeadDim (256): the kernels are specialised for this head size
 
-// The kernels are specialised for the qwen4exp head size.
-constexpr int kAttnHeadDim = 256;
+namespace nt::q4x {
 
 struct AttnShape {
     int n_head = 24;

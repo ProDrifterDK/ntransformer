@@ -36,9 +36,9 @@ struct HcMixWeights {
 };
 
 struct HcDims {
-    int n_embd   = 2560;
-    int hc       = 4;
-    int low_rank = 320;
+    int n_embd   = 0;   // cfg.hidden
+    int hc       = 0;   // cfg.hc_mult
+    int low_rank = 0;   // cfg.hc_low_rank
     float eps    = 1e-6f;
 };
 

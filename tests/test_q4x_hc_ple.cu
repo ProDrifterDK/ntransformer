@@ -322,7 +322,7 @@ HcRef hc_mix_ref(const std::vector<float>& X, const std::vector<float>& norm,
 }
 
 void test_hc() {
-    nt::q4x::HcDims d;  // 2560, 4, 320, 1e-6: the real shapes
+    nt::q4x::HcDims d{2560, 4, 320, 1e-6f};  // Qwen3.8-Flash-Next: the shapes the goldens use
     const int T = 3, n = d.n_embd, hc = d.hc, lr = d.low_rank, hd = hc * n;
     std::printf("[hc] n_embd %d hc %d low_rank %d T %d\n", n, hc, lr, T);
     Rng rng(0xC0FFEE);

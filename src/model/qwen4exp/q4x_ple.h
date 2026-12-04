@@ -71,6 +71,8 @@ private:
 // ---------------------------------------------------------------------------------------------
 
 struct PleDims {
+    // Defaults are the Qwen3.8-Flash-Next shape, for the kernel tests; the engine fills every
+    // field from Config (hidden, hc_mult, ple_*).
     int n_embd   = 2560;
     int hc       = 4;
     int n_heads  = 16;     // (ngram - 1) * heads_per_ngram

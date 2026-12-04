@@ -5,6 +5,7 @@
 // Required keys are not defaulted: a missing or inconsistent key fails load_config.
 
 #include "../loader.h"
+#include "q4x_geom.h"
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -87,6 +88,19 @@ struct Config {
 
     bool is_ple(int il) const;
 };
+
+// Gated-DeltaNet geometry of this Config (the ssm.* keys, already cross-checked by
+// load_config). Every kernel launch and every GDN buffer takes its sizes from here.
+inline GdnDims gdn_dims_from(const Config& c) {
+    return GdnDims{c.gdn_conv_dim, c.gdn_key_dim, c.gdn_value_dim, c.ssm_n_group, c.ssm_dt_rank};
+}
+
+// Relational invariants the kernels rely on: hidden % 64, gdn_conv_dim == 2 * key_dim +
+// value_dim, head_dim == 256, n_expert_used <= 16, n_expert <= 1024, n_ff_exp % 64,
+// ple_head_dim % 32. Returns an empty string when the geometry is usable, otherwise the
+// first violated relation as human text (no "qwen4exp" prefix). Called by the forward's
+// check_dims before any allocation and exercised by tests/test_q4x_geom.cpp.
+std::string check_config_dims(const Config& cfg);
 
 // Fills cfg from the GGUF metadata. Returns false with err set when a required key is
 // missing or the values break an invariant that llama.cpp's loader also enforces.

@@ -496,19 +496,19 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     P->inj2 = I.template dalloc<float>(C * hc);
     P->hcs_base = I.template dalloc<float>(hc_mix_scratch_floats(I.hd, (int)C));
     P->hcs = hc_mix_scratch_from(P->hcs_base, I.hd, (int)C);
-    const size_t gdn_n = C * (2 * (size_t)kGdnConvDim + 2 * (size_t)kGdnValueDim + 2 * (size_t)kGdnVHeads);
+    const size_t gdn_n = C * (2 * (size_t)cfg.gdn_conv_dim + 2 * (size_t)cfg.gdn_value_dim + 2 * (size_t)cfg.ssm_dt_rank);
     const size_t att_n = C * (2 * (size_t)nq + 3 * (size_t)nkv + 3 * (size_t)nq + idh + idn);
     const size_t ple_n = ple_scratch_floats(I.pd, (int)C);
     P->mix = I.template dalloc<float>(std::max({gdn_n, att_n, ple_n}));
     P->ples = ple_scratch_from(P->mix, I.pd, (int)C);
     float* q = P->mix;
     auto take = [&](size_t n) { float* r = q; q += n; return r; };
-    P->qkv = take(C * kGdnConvDim);
-    P->z = take(C * kGdnValueDim);
-    P->beta = take(C * kGdnVHeads);
-    P->alpha = take(C * kGdnVHeads);
-    P->conv_out = take(C * kGdnConvDim);
-    P->gdn_out = take(C * kGdnValueDim);
+    P->qkv = take(C * cfg.gdn_conv_dim);
+    P->z = take(C * cfg.gdn_value_dim);
+    P->beta = take(C * cfg.ssm_dt_rank);
+    P->alpha = take(C * cfg.ssm_dt_rank);
+    P->conv_out = take(C * cfg.gdn_conv_dim);
+    P->gdn_out = take(C * cfg.gdn_value_dim);
     q = P->mix;
     P->qf = take(C * 2 * nq);
     P->kr = take(C * nkv);
@@ -562,14 +562,14 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
         prefill_detail::ck(cudaEventCreateWithFlags(&P->pred_ready, cudaEventDisableTiming), "cudaEventCreate");
     }
     // FP16 scratch for the largest dense weight and the widest activation rows.
-    const size_t wmax = std::max({(size_t)(lr + hc) * HD, (size_t)HD * lr, (size_t)kGdnConvDim * H,
-                                  (size_t)kGdnValueDim * H, (size_t)2 * nq * H, (size_t)nq * H, (size_t)ffs * H,
+    const size_t wmax = std::max({(size_t)(lr + hc) * HD, (size_t)HD * lr, (size_t)cfg.gdn_conv_dim * H,
+                                  (size_t)cfg.gdn_value_dim * H, (size_t)2 * nq * H, (size_t)nq * H, (size_t)ffs * H,
                                   (size_t)HD * ed, (size_t)H * ed});
-    const size_t xmax = C * std::max({(size_t)HD, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H});
+    const size_t xmax = C * std::max({(size_t)HD, (size_t)cfg.gdn_value_dim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H});
     __half* wh = f16_dense ? I.template dalloc<__half>(wmax, false) : nullptr;
     __half* xh = f16_dense ? I.template dalloc<__half>(xmax, false) : nullptr;
     if (q8) {   // q8s: the widest GEMM input (and the experts' SwiGLU rows, ff <= HD)
-        P->q8_cols = std::max({(size_t)HD, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H,
+        P->q8_cols = std::max({(size_t)HD, (size_t)cfg.gdn_value_dim, (size_t)nq, (size_t)ffs, (size_t)ed, (size_t)H,
                                (size_t)ff, (size_t)lr});
         P->q8s = I.template dalloc<int8_t>(C * P->q8_cols, false);
         P->q8d = I.template dalloc<float>(C * P->q8_cols / 32, false);
@@ -582,9 +582,9 @@ std::unique_ptr<PrefillState> prefill_alloc(E& I) {
     const size_t wh_n = f16_dense ? wmax : 0, xh_n = f16_dense ? xmax : 0;
     if (P->opt.exact) {   // one partial tile: input rows of the widest GEMM, output tile x the widest ldy
         const int tile = kPrefillExactTile;
-        const size_t cmax = std::max({(size_t)HD, (size_t)lr, (size_t)H, (size_t)kGdnValueDim, (size_t)nq, (size_t)ffs,
+        const size_t cmax = std::max({(size_t)HD, (size_t)lr, (size_t)H, (size_t)cfg.gdn_value_dim, (size_t)nq, (size_t)ffs,
                                       (size_t)ff, (size_t)ed});
-        const size_t rmax = std::max({(size_t)HD, (size_t)(lr + hc), (size_t)kGdnConvDim, (size_t)kGdnValueDim,
+        const size_t rmax = std::max({(size_t)HD, (size_t)(lr + hc), (size_t)cfg.gdn_conv_dim, (size_t)cfg.gdn_value_dim,
                                       (size_t)2 * nq, (size_t)idn, (size_t)cfg.n_expert, (size_t)ffs, (size_t)2 * ff,
                                       (size_t)H, (size_t)I.pd.hc_dim()});
         float* xpad = I.template dalloc<float>(tile * cmax, false);
@@ -791,14 +791,16 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
         hc_mix(I, P, P.X, w.hc_attn, T, P.m, P.inj);
         D("hc_mixed", l, 0, P.m, H);
         if (w.recr) {
-            dense(P, s, w.qkv, P.m, P.qkv, kGdnConvDim, H, T);
-            dense(P, s, w.zgate, P.m, P.z, kGdnValueDim, H, T);
-            D("linear_attn_qkv_mixed", l, 0, P.qkv, kGdnConvDim);
-            D("z", l, 0, P.z, kGdnValueDim);
-            dense(P, s, w.beta, P.m, P.beta, kGdnVHeads, H, T);
-            dense(P, s, w.alpha, P.m, P.alpha, kGdnVHeads, H, T);
+            dense(P, s, w.qkv, P.m, P.qkv, cfg.gdn_conv_dim, H, T);
+            dense(P, s, w.zgate, P.m, P.z, cfg.gdn_value_dim, H, T);
+            D("linear_attn_qkv_mixed", l, 0, P.qkv, cfg.gdn_conv_dim);
+            D("z", l, 0, P.z, cfg.gdn_value_dim);
+            dense(P, s, w.beta, P.m, P.beta, cfg.ssm_dt_rank, H, T);
+            dense(P, s, w.alpha, P.m, P.alpha, cfg.ssm_dt_rank, H, T);
             GdnConvArgs ca;
+            ca.dims = gdn_dims_from(cfg);
             ca.qkv = P.qkv;
+            ca.qkv_stride = cfg.gdn_conv_dim;
             ca.conv_w = w.conv1d;
             ca.conv_state = I.gdn_conv[l];
             ca.out = P.conv_out;
@@ -810,6 +812,9 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             if (dumping && P.opt.q8) ca.silu_out = gd;
             ck(launch_gdn_conv(ca, s), "launch_gdn_conv");
             GdnDeltaArgs da;
+            da.dims = ca.dims;
+            da.ba_stride = cfg.ssm_dt_rank;
+            da.z_stride = cfg.gdn_value_dim;
             da.qkv_conv = P.conv_out;
             da.beta_raw = P.beta;
             da.alpha_raw = P.alpha;
@@ -823,21 +828,21 @@ void prefill_chunk(E& I, const int32_t* ids, int T, float* logits_all) {
             da.eps = cfg.norm_eps;
             da.ggml = P.opt.q8;
             if (dumping && P.opt.q8) {
-                da.o_raw = gd + (size_t)T * kGdnConvDim;
-                da.beta_out = da.o_raw + (size_t)T * kGdnValueDim;
-                da.g_out = da.beta_out + (size_t)T * kGdnVHeads;
+                da.o_raw = gd + (size_t)T * cfg.gdn_conv_dim;
+                da.beta_out = da.o_raw + (size_t)T * cfg.gdn_value_dim;
+                da.g_out = da.beta_out + (size_t)T * cfg.ssm_dt_rank;
             }
             ck(launch_gdn_delta(da, s), "launch_gdn_delta");
             if (dumping && P.opt.q8) {
-                D("conv_output_silu", l, 0, gd, kGdnConvDim);
-                Dcols("q_conv_predelta", l, P.conv_out, kGdnConvDim, 0, kGdnKeyDim);
-                Dcols("k_conv_predelta", l, P.conv_out, kGdnConvDim, kGdnKeyDim, kGdnKeyDim);
-                D("attn_output", l, 0, da.o_raw, kGdnValueDim);
-                D("beta_sigmoid", l, 0, da.beta_out, kGdnVHeads);
-                D("gate", l, 0, da.g_out, kGdnVHeads);
+                D("conv_output_silu", l, 0, gd, cfg.gdn_conv_dim);
+                Dcols("q_conv_predelta", l, P.conv_out, cfg.gdn_conv_dim, 0, cfg.gdn_key_dim);
+                Dcols("k_conv_predelta", l, P.conv_out, cfg.gdn_conv_dim, cfg.gdn_key_dim, cfg.gdn_key_dim);
+                D("attn_output", l, 0, da.o_raw, cfg.gdn_value_dim);
+                D("beta_sigmoid", l, 0, da.beta_out, cfg.ssm_dt_rank);
+                D("gate", l, 0, da.g_out, cfg.ssm_dt_rank);
             }
-            D("final_output", l, 0, P.gdn_out, kGdnValueDim);
-            dense(P, s, w.ssm_out, P.gdn_out, P.y, H, kGdnValueDim, T);
+            D("final_output", l, 0, P.gdn_out, cfg.gdn_value_dim);
+            dense(P, s, w.ssm_out, P.gdn_out, P.y, H, cfg.gdn_value_dim, T);
             D("linear_attn_out", l, 0, P.y, H);
         } else {
             dense(P, s, w.wq, P.m, P.qf, 2 * nq, H, T);

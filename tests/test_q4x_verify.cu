@@ -131,14 +131,16 @@ std::vector<float> rand_vec(size_t n, Rng& r, float scale, float bias = 0.0f) {
 
 // ------------------------------------------------------------------------------------- GDN
 
-constexpr int C = kGdnConvDim, V = kGdnValueDim, H = kGdnVHeads;
+// Qwen3.8-Flash-Next geometry, handed to every launch through GdnConvArgs::dims.
+constexpr GdnDims kD{10240, 2048, 6144, 16, 48};
+constexpr int C = kD.conv_dim, V = kD.value_dim, H = kD.v_heads;
 
 struct GdnIn {
     DevBuf qkv, beta, alpha, z, conv_w, dt, A, nw, state0, conv0;
     explicit GdnIn(int Tmax)
         : qkv((size_t)Tmax * C * 4), beta((size_t)Tmax * H * 4), alpha((size_t)Tmax * H * 4), z((size_t)Tmax * V * 4),
-          conv_w((size_t)C * 4 * 4), dt(H * 4), A(H * 4), nw(kGdnHeadDim * 4), state0(kGdnStateFloats * 4),
-          conv0(kGdnConvStateFloats * 4) {}
+          conv_w((size_t)C * 4 * 4), dt(H * 4), A(H * 4), nw(kGdnHeadDim * 4), state0(gdn_state_floats(kD) * 4),
+          conv0(gdn_conv_state_floats(kD) * 4) {}
 };
 
 struct GdnOut {
@@ -162,7 +164,9 @@ struct GdnBufs {
 void gdn_run(const GdnIn& in, int t0, int T, bool write, float* state, float* conv_state, const GdnBufs& b,
              int ob, const float* conv_in = nullptr) {
     GdnConvArgs ca;
+    ca.dims = kD;
     ca.qkv = in.qkv.f() + (size_t)t0 * C;
+    ca.qkv_stride = C;
     ca.conv_w = in.conv_w.f();
     ca.conv_state = conv_state;
     ca.out = b.conv.f() + (size_t)ob * C;
@@ -171,6 +175,9 @@ void gdn_run(const GdnIn& in, int t0, int T, bool write, float* state, float* co
     ca.write_state = write;
     check(launch_gdn_conv(ca, nullptr), "launch_gdn_conv");
     GdnDeltaArgs da;
+    da.dims = kD;
+    da.ba_stride = H;
+    da.z_stride = V;
     da.qkv_conv = conv_in ? conv_in : b.conv.f() + (size_t)ob * C;
     da.beta_raw = in.beta.f() + (size_t)t0 * H;
     da.alpha_raw = in.alpha.f() + (size_t)t0 * H;
@@ -202,21 +209,21 @@ void test_gdn() {
     upload(in.A.p, rand_vec(H, rng, 0.5f, -1.0f));   // ssm_a = -exp(A_log) < 0
     upload(in.nw.p, rand_vec(kGdnHeadDim, rng, 0.3f, 1.0f));
     // mid-sequence state: nonzero conv history and recurrent state
-    const std::vector<float> state0 = rand_vec(kGdnStateFloats, rng, 0.2f);
-    const std::vector<float> conv0 = rand_vec(kGdnConvStateFloats, rng, 1.0f);
+    const std::vector<float> state0 = rand_vec(gdn_state_floats(kD), rng, 0.2f);
+    const std::vector<float> conv0 = rand_vec(gdn_conv_state_floats(kD), rng, 1.0f);
     upload(in.state0.p, state0);
     upload(in.conv0.p, conv0);
 
     // Single steps: Tmax one-token launches, state snapshots after each.
-    DevBuf st(kGdnStateFloats * 4), cs(kGdnConvStateFloats * 4);
+    DevBuf st(gdn_state_floats(kD) * 4), cs(gdn_conv_state_floats(kD) * 4);
     d2d(st.p, in.state0.p, st.bytes);
     d2d(cs.p, in.conv0.p, cs.bytes);
     GdnBufs single(Tmax);
     std::vector<std::vector<float>> snap_s{state0}, snap_c{conv0};
     for (int t = 0; t < Tmax; ++t) {
         gdn_run(in, t, 1, true, st.f(), cs.f(), single, t);
-        snap_s.push_back(download<float>(st.p, kGdnStateFloats));
-        snap_c.push_back(download<float>(cs.p, kGdnConvStateFloats));
+        snap_s.push_back(download<float>(st.p, gdn_state_floats(kD)));
+        snap_c.push_back(download<float>(cs.p, gdn_conv_state_floats(kD)));
     }
     check(cudaDeviceSynchronize(), "single steps");
     const GdnOut ref = single.get(Tmax);
@@ -236,8 +243,8 @@ void test_gdn() {
         EXPECT(same_rows(w.o, 0, ref.o, 0, (size_t)T * V), "GDN T=%d o != single steps", T);
         EXPECT(same_rows(w.beta, 0, ref.beta, 0, (size_t)T * H), "GDN T=%d beta != single steps", T);
         EXPECT(same_rows(w.g, 0, ref.g, 0, (size_t)T * H), "GDN T=%d g != single steps", T);
-        EXPECT(same(download<float>(st.p, kGdnStateFloats), state0), "GDN T=%d window wrote the state", T);
-        EXPECT(same(download<float>(cs.p, kGdnConvStateFloats), conv0), "GDN T=%d window wrote the conv history", T);
+        EXPECT(same(download<float>(st.p, gdn_state_floats(kD)), state0), "GDN T=%d window wrote the state", T);
+        EXPECT(same(download<float>(cs.p, gdn_conv_state_floats(kD)), conv0), "GDN T=%d window wrote the conv history", T);
 
         // commit(n_keep): replay the window's first n_keep rows with write_state = true. The
         // delta replays from the conv output the window stored.
@@ -250,8 +257,8 @@ void test_gdn() {
             d2d(cs.p, in.conv0.p, cs.bytes);
             if (keep > 0) gdn_run(in, 0, keep, true, st.f(), cs.f(), scratch, 0, stored.f());
             check(cudaDeviceSynchronize(), "commit");
-            const bool ok = same(download<float>(st.p, kGdnStateFloats), snap_s[keep]) &&
-                            same(download<float>(cs.p, kGdnConvStateFloats), snap_c[keep]);
+            const bool ok = same(download<float>(st.p, gdn_state_floats(kD)), snap_s[keep]) &&
+                            same(download<float>(cs.p, gdn_conv_state_floats(kD)), snap_c[keep]);
             if (!ok) {
                 ++bad;
                 std::printf("  GDN T=%d commit n_keep=%d: state differs from %d single steps\n", T, keep, keep);
@@ -645,7 +652,7 @@ struct StackState {
     DevBuf st, cs, ple;
     AttnSide attn;
     StackState(const AttnShape& as, const PleDims& d)
-        : st(kGdnStateFloats * 4), cs(kGdnConvStateFloats * 4), ple(ple_conv_state_floats(d) * 4), attn(as) {}
+        : st(gdn_state_floats(kD) * 4), cs(gdn_conv_state_floats(kD) * 4), ple(ple_conv_state_floats(d) * 4), attn(as) {}
 };
 
 // Window-sized device rows (inputs and outputs) for up to Tm tokens.
@@ -690,7 +697,9 @@ struct StackOut {
 
 GdnConvArgs stack_conv(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
     GdnConvArgs ca;
+    ca.dims = kD;
     ca.qkv = b.qkv.f();
+    ca.qkv_stride = C;
     ca.conv_w = w.conv_w.f();
     ca.conv_state = s.cs.f();
     ca.out = b.conv.f();
@@ -700,6 +709,9 @@ GdnConvArgs stack_conv(const StackW& w, StackState& s, StackRows& b, int T, bool
 }
 GdnDeltaArgs stack_delta(const StackW& w, StackState& s, StackRows& b, int T, bool write) {
     GdnDeltaArgs da;
+    da.dims = kD;
+    da.ba_stride = H;
+    da.z_stride = V;
     da.qkv_conv = b.conv.f();
     da.beta_raw = b.beta.f();
     da.alpha_raw = b.alpha.f();
@@ -820,8 +832,8 @@ std::string state_diff(const StackState& a, const StackState& b, const PleDims& 
     auto cmp = [&](const char* name, bool eq) {
         if (!eq) bad += std::string(bad.empty() ? "" : ", ") + name;
     };
-    cmp("gdn state", same(download<float>(a.st.p, kGdnStateFloats), download<float>(b.st.p, kGdnStateFloats)));
-    cmp("gdn conv", same(download<float>(a.cs.p, kGdnConvStateFloats), download<float>(b.cs.p, kGdnConvStateFloats)));
+    cmp("gdn state", same(download<float>(a.st.p, gdn_state_floats(kD)), download<float>(b.st.p, gdn_state_floats(kD))));
+    cmp("gdn conv", same(download<float>(a.cs.p, gdn_conv_state_floats(kD)), download<float>(b.cs.p, gdn_conv_state_floats(kD))));
     cmp("K cache", same(download<__half>(a.attn.k.p, kvn), download<__half>(b.attn.k.p, kvn)));
     cmp("V cache", same(download<__half>(a.attn.v.p, kvn), download<__half>(b.attn.v.p, kvn)));
     cmp("qsa n_tokens", a.attn.qsa.n_tokens == b.attn.qsa.n_tokens);
@@ -844,7 +856,7 @@ void test_forced_reject(int p_start, uint64_t seed) {
     // The same mid-sequence state in both: random GDN state and history, caches full of junk
     // (cells >= p_start included), p_start indexer keys, a random PLE history.
     {
-        const auto st0 = rand_vec(kGdnStateFloats, rng, 0.2f), cs0 = rand_vec(kGdnConvStateFloats, rng, 1.0f);
+        const auto st0 = rand_vec(gdn_state_floats(kD), rng, 0.2f), cs0 = rand_vec(gdn_conv_state_floats(kD), rng, 1.0f);
         const auto pl0 = rand_vec(ple_conv_state_floats(d), rng, 1.0f);
         const size_t kvn = (size_t)as.n_head_kv * kCap * D;
         const auto kj = rand_half(kvn, rng, 1.5f), vj = rand_half(kvn, rng, 1.0f);

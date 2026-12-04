@@ -11,33 +11,28 @@
 // Decode and prefill run the same code per token, so a T-token launch is bitwise equal to
 // T one-token launches, and any split of a ubatch gives the same state (I4, I6).
 //
+// Geometry is per model (q4x_geom.h GdnDims, derived from ssm.* by gdn_dims_from): the
+// channel counts, the q|k split and the v-head count are all runtime. Only the 128-wide head
+// and the 4-tap conv are compile-time, and check_config_dims rejects any other Config.
+//
 // Math: DESIGN 1.3 (f), llama.cpp qwen4exp.cpp:1087-1217 and ops.cpp:9942-9993,
 // 11134-11285. All tensors are f32 device pointers.
 
 #include <cuda_runtime.h>
 #include <cstddef>
 
+#include "q4x_geom.h"
+
 namespace nt::q4x {
 
-constexpr int kGdnHeadDim  = 128;                               // head_k_dim = head_v_dim
-constexpr int kGdnKHeads   = 16;                                // ssm.group_count
-constexpr int kGdnVHeads   = 48;                                // ssm.time_step_rank
-constexpr int kGdnKeyDim   = kGdnKHeads * kGdnHeadDim;          // 2048
-constexpr int kGdnValueDim = kGdnVHeads * kGdnHeadDim;          // 6144
-constexpr int kGdnConvDim  = 2 * kGdnKeyDim + kGdnValueDim;     // 10240: q | k | v
-constexpr int kGdnConvK    = 4;                                 // ssm.conv_kernel
-
-// Per-layer, per-sequence recurrent state sizes in floats. Both start at zero.
-constexpr size_t kGdnConvStateFloats = size_t(kGdnConvK - 1) * kGdnConvDim;
-constexpr size_t kGdnStateFloats     = size_t(kGdnVHeads) * kGdnHeadDim * kGdnHeadDim;
-
 struct GdnConvArgs {
-    const float* qkv = nullptr;     // [T][qkv_stride], columns 0..10239 = pre-conv q | k | v
-    int qkv_stride = kGdnConvDim;
-    const float* conv_w = nullptr;  // ssm_conv1d.weight, ggml {4, 10240}: w[c * 4 + k], F32
-    float* conv_state = nullptr;    // [3][10240], slot 0 oldest; raw pre-conv inputs, updated in place
-    float* out = nullptr;           // [T][10240], 16-byte aligned: l2(q) | l2(k) | v, all after SiLU
-    float* silu_out = nullptr;      // optional [T][10240]: SiLU(conv) before the L2 norm (conv_output_silu)
+    const float* qkv = nullptr;     // [T][qkv_stride], columns 0..conv_dim-1 = pre-conv q | k | v
+    int qkv_stride = 0;             // >= dims.conv_dim (the forward may hand over a wider row)
+    GdnDims dims{};                 // conv_dim, key_dim, k_heads: channel count and the q|k split
+    const float* conv_w = nullptr;  // ssm_conv1d.weight, ggml {d_conv, conv_dim}: w[c * 4 + k], F32
+    float* conv_state = nullptr;    // [3][conv_dim], slot 0 oldest; raw pre-conv inputs, updated in place
+    float* out = nullptr;           // [T][conv_dim], 16-byte aligned: l2(q) | l2(k) | v, all after SiLU
+    float* silu_out = nullptr;      // optional [T][conv_dim]: SiLU(conv) before the L2 norm (conv_output_silu)
     int T = 0;
     float eps = 1e-6f;              // f_norm_rms_eps; the L2 norm is x / sqrt(sum x^2 + eps)
     bool write_state = true;        // false (verify window): conv_state is read, never written
@@ -45,20 +40,21 @@ struct GdnConvArgs {
 };
 
 struct GdnDeltaArgs {
-    const float* qkv_conv = nullptr; // [T][10240], GdnConvArgs::out
+    const float* qkv_conv = nullptr; // [T][conv_dim], GdnConvArgs::out
     const float* beta_raw = nullptr; // [T][ba_stride], head h at [h] (ssm_beta output)
     const float* alpha_raw = nullptr;// [T][ba_stride], head h at [h] (ssm_alpha output)
-    int ba_stride = kGdnVHeads;
-    const float* dt_bias = nullptr;  // ssm_dt.bias [48]
-    const float* ssm_a = nullptr;    // ssm_a [48] = -exp(A_log), as stored
+    int ba_stride = 0;               // >= dims.v_heads
+    const float* dt_bias = nullptr;  // ssm_dt.bias [v_heads]
+    const float* ssm_a = nullptr;    // ssm_a [v_heads] = -exp(A_log), as stored
     const float* z = nullptr;        // [T][z_stride], head h at [h * 128] (attn_gate output)
-    int z_stride = kGdnValueDim;
+    int z_stride = 0;                // >= dims.value_dim
     const float* norm_w = nullptr;   // ssm_norm.weight [128], shared by all heads
-    float* state = nullptr;          // [48][128][128], 16-byte aligned, s[h][j][i] = S[i][j]; in place
-    float* out = nullptr;            // [T][6144]: rms(o_h) * norm_w * sigmoid(z_h) (final_output)
-    float* o_raw = nullptr;          // optional [T][6144]: delta-rule output o (attn_output)
-    float* beta_out = nullptr;       // optional [T][48]: sigmoid(beta_raw) (beta_sigmoid)
-    float* g_out = nullptr;          // optional [T][48]: softplus(alpha + dt) * ssm_a (gate)
+    float* state = nullptr;          // [v_heads][128][128], 16-byte aligned, s[h][j][i] = S[i][j]; in place
+    float* out = nullptr;            // [T][value_dim]: rms(o_h) * norm_w * sigmoid(z_h) (final_output)
+    float* o_raw = nullptr;          // optional [T][value_dim]: delta-rule output o (attn_output)
+    float* beta_out = nullptr;       // optional [T][v_heads]: sigmoid(beta_raw) (beta_sigmoid)
+    float* g_out = nullptr;          // optional [T][v_heads]: softplus(alpha + dt) * ssm_a (gate)
+    GdnDims dims{};                  // conv_dim / key_dim / value_dim / k_heads / v_heads
     int T = 0;
     float eps = 1e-6f;               // f_norm_rms_eps for the gated RMSNorm
     bool write_state = true;         // false (verify window): state is read, never written
