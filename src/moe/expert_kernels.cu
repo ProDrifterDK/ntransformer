@@ -31,7 +31,8 @@ void require(bool ok, const char* what) {
 }
 
 enum Inst : int { kIQ2_S = 0, kIQ2_XXS = 1, kIQ1_M = 2, kQ2_0Fused = 3, kQ8F32 = 4, kQ8Avx2 = 5, kQ8Generic = 6,
-                  kQ4K_Q5_1 = 7, kQ4K_Q8_0 = 8, kQ5K_Q8_0 = 9 };   // srv: the Unsloth UD-Q4_K_XL file's pairs (q8_1)
+                  kQ4K_Q5_1 = 7, kQ4K_Q8_0 = 8, kQ5K_Q8_0 = 9,   // srv: the Unsloth UD-Q4_K_XL file's pairs (q8_1)
+                  kQ4K_Q5_K = 10, kIQ4XS_Q5_K = 11 };             // q4ks: the UD-Q4_K_S repack's pairs (q8_1)
 
 // Column j of a group: its token and slot when both are in range, else (0, -1): computed on column 0 and not
 // stored, so nothing outside the activations or the outputs is ever touched.
@@ -348,7 +349,8 @@ int nc_bucket(int max_nc) { return max_nc <= 1 ? 1 : max_nc <= 2 ? 2 : max_nc <=
 // U (lane iterations batched) and P (row pairs per warp) per type, and R for down, chosen at the decode
 // shape (1 token, 10 experts, weights rotated over > 512 MB, gfx1201) from interleaved medians of U 1..3 x
 // P 1, 2, 4 and R 1, 2, 4, 8: IQ2_S U1 (U2/U3 10-15 % slower, P2 equal), IQ2_XXS U3, IQ1_M U3 (8 % over
-// U1), down R4 (R2 within 1 %, R1 25 % slower). None of them changes bits.
+// U1), down R4 (R2 within 1 %, R1 25 % slower). None of them changes bits. The q4ks pairs (Q4_K | IQ4_XS
+// gate/up, Q5_K down) take the same U as their sibling types: U2, untuned here.
 template<class F, int U, int P>
 void gate_up_q8_1(const ExpertGroup* g, int ng, int max_nc, const void* xq, float* h, ExpertDims dims, int n_tok,
                   int n_slots, bool fused, cudaStream_t s) {
@@ -418,6 +420,8 @@ InstInfo inst_info(int id) {
         case kQ4K_Q5_1:  return {quant::FmtQ4_K::qk, quant::FmtQ4_K::bs, quant::FmtQ5_1::qk, quant::FmtQ5_1::bs};
         case kQ4K_Q8_0:  return {quant::FmtQ4_K::qk, quant::FmtQ4_K::bs, quant::FmtQ8_0::qk, quant::FmtQ8_0::bs};
         case kQ5K_Q8_0:  return {quant::FmtQ5_K::qk, quant::FmtQ5_K::bs, quant::FmtQ8_0::qk, quant::FmtQ8_0::bs};
+        case kQ4K_Q5_K:  return {quant::FmtQ4_K::qk, quant::FmtQ4_K::bs, quant::FmtQ5_K::qk, quant::FmtQ5_K::bs};
+        case kIQ4XS_Q5_K: return {quant::FmtIQ4_XS::qk, quant::FmtIQ4_XS::bs, quant::FmtQ5_K::qk, quant::FmtQ5_K::bs};
         default:         return {32, 34, 32, 34};   // Q8_0
     }
 }
@@ -463,6 +467,9 @@ ExpertKernels expert_kernels(GGMLType gate_up, GGMLType down, bool fused, Expert
     } else if (act == ExpertAct::Q8_1 && gate_up == GGMLType::Q4_K && !fused) {
         if (down == GGMLType::Q5_1) k.id = kQ4K_Q5_1;
         if (down == GGMLType::Q8_0) k.id = kQ4K_Q8_0;
+        if (down == GGMLType::Q5_K) k.id = kQ4K_Q5_K;   // q4ks: UD-Q4_K_S blocks 8..39
+    } else if (act == ExpertAct::Q8_1 && gate_up == GGMLType::IQ4_XS && down == GGMLType::Q5_K && !fused) {
+        k.id = kIQ4XS_Q5_K;                             // q4ks: UD-Q4_K_S blocks 0..7
     } else if (act == ExpertAct::Q8_1 && gate_up == GGMLType::Q5_K && down == GGMLType::Q8_0 && !fused) {
         k.id = kQ5K_Q8_0;
     } else if (gate_up == GGMLType::Q8_0 && down == GGMLType::Q8_0 && !fused) {
@@ -499,8 +506,10 @@ void expert_gate_up(const ExpertKernels& k, const ExpertGroup* groups, int n_gro
         case kIQ1_M:     gate_up_q8_1<quant::FmtIQ1_M, 3, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kQ2_0Fused: gate_up_q8_1<quant::FmtQ2_0, 3, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, true, stream); break;
         case kQ4K_Q5_1:
-        case kQ4K_Q8_0:  gate_up_q8_1<quant::FmtQ4_K, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
+        case kQ4K_Q8_0:
+        case kQ4K_Q5_K:  gate_up_q8_1<quant::FmtQ4_K, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kQ5K_Q8_0:  gate_up_q8_1<quant::FmtQ5_K, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
+        case kIQ4XS_Q5_K: gate_up_q8_1<quant::FmtIQ4_XS, 2, 1>(groups, n_groups, max_nc, x.q8_1, h, dims, n_tok, n_slots, false, stream); break;
         case kQ8F32:     gate_up_q8_0<kModeF32>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
         case kQ8Avx2:    gate_up_q8_0<kModeAvx2>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
         default:         gate_up_q8_0<kModeGeneric>(groups, n_groups, max_nc, x, h, dims, n_tok, n_slots, stream); break;
@@ -520,6 +529,8 @@ void expert_down(const ExpertKernels& k, const ExpertGroup* groups, int n_groups
         case kQ4K_Q5_1:  down_q8_1<quant::FmtQ5_1, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
         case kQ4K_Q8_0:
         case kQ5K_Q8_0:  down_q8_1<quant::FmtQ8_0, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
+        case kQ4K_Q5_K:
+        case kIQ4XS_Q5_K: down_q8_1<quant::FmtQ5_K, 1, 4>(groups, n_groups, max_nc, h.q8_1, yd, dims, n_slots, stream); break;
         case kQ8F32:     down_q8_0<kModeF32>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         case kQ8Avx2:    down_q8_0<kModeAvx2>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         default:         down_q8_0<kModeGeneric>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
@@ -542,7 +553,9 @@ void expert_down_f32h(const ExpertKernels& k, const ExpertGroup* groups, int n_g
     switch (k.id) {
         case kQ4K_Q5_1: down_q8_1_qh<quant::FmtQ5_1, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         case kQ4K_Q8_0:
-        case kQ5K_Q8_0: down_q8_1_qh<quant::FmtQ8_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
+        case kQ5K_Q8_0:  down_q8_1_qh<quant::FmtQ8_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
+        case kQ4K_Q5_K:
+        case kIQ4XS_Q5_K: down_q8_1_qh<quant::FmtQ5_K, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
         default:        down_q8_1_qh<quant::FmtQ2_0, 1, 4>(groups, n_groups, max_nc, h, yd, dims, n_slots, stream); break;
     }
 }

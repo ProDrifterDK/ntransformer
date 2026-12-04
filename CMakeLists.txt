@@ -197,6 +197,7 @@ set(MOE_TEST_SOURCES
     tests/test_quant_gpu_a.cu
     tests/test_quant_gpu_b.cu
     tests/test_moe_kernels.cu
+    tests/test_moe_qk.cu
     tests/test_cpu_pool.cpp
     tests/test_moe_split.cpp
     tests/test_moe_store.cpp

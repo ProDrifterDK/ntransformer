@@ -1,5 +1,6 @@
 # Build
 build/
+build-k/
 cmake-build-*/
 *.o
 *.a
