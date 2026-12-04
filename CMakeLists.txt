@@ -112,6 +112,7 @@ set(CORE_SOURCES
     src/model/glm5/glm5_forward.cpp
     src/model/qwen4exp/q4x_config.cpp
     src/model/qwen4exp/q4x_model.cpp
+    src/model/qwen4exp/q4x_contract.cpp
     src/model/qwen4exp/q4x_ple.cpp
     src/model/qwen4exp/q4x_qsa.cpp
     src/model/qwen4exp/q4x_prefetch.cpp
@@ -119,6 +120,7 @@ set(CORE_SOURCES
     src/model/qwen4exp/q4x_forward.cpp
     src/model/qwen4exp/q4x_prefill.cpp
     src/model/qwen4exp/q4x_run_cli.cpp
+    src/model/qwen4exp/q4x_validate.cpp
     src/model/qwen4exp/q4x_serve.cpp
     src/inference/tokenizer.cpp
     src/inference/sampler.cpp
@@ -562,6 +564,16 @@ if(BUILD_TESTING AND NT_MOE_ENGINES)
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
+
+    # --validate-gguf end to end: synthetic engine-layout GGUFs (clean, then one discrepancy each)
+    # through the real binary on the CPU. No GPU, no model download; exit 77 means SKIP.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME test_validate_gguf_e2e
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_validate_gguf_e2e.py
+                    $<TARGET_FILE:ntransformer> ${CMAKE_BINARY_DIR})
+        set_tests_properties(test_validate_gguf_e2e PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 if(BUILD_TESTING)

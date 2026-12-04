@@ -34,6 +34,10 @@ void print_usage(const char* prog) {
     fprintf(stderr, "  --benchmark              Run benchmark mode\n");
     fprintf(stderr, "  --chat                   Interactive chat mode\n");
     fprintf(stderr, "  --inspect                Print qwen4exp hparams and tensor inventory, then exit\n");
+    fprintf(stderr, "  --validate-gguf          Check a qwen4exp GGUF against the forward's tensor contract on the CPU\n");
+    fprintf(stderr, "                           (no device, no allocation); exit 0 only when it is clean\n");
+    fprintf(stderr, "  --json-out <path>        With --validate-gguf: write the verdict, hparams, geometry and\n");
+    fprintf(stderr, "                           missing/unexpected/shape/type lists as JSON\n");
     fprintf(stderr, "  --plan                   Print the qwen4exp placement plan, then exit\n");
     fprintf(stderr, "  --bench <prompts.json>   qwen4exp decode benchmark (--bench-reps N, --bench-json <out>)\n");
     fprintf(stderr, "  --serve                  qwen4exp OpenAI-compatible server (--host 127.0.0.1, --port 18310, --alias <model id>)\n");
@@ -60,6 +64,8 @@ int main(int argc, char** argv) {
     bool self_speculative = false;
     bool inspect_mode = false;
     bool q4x_plan = false;
+    bool q4x_validate = false;
+    std::string q4x_json_out;
     std::string q4x_bench, q4x_bench_json, q4x_mtp_head;
     int q4x_bench_reps = 6;
     bool q4x_serve = false;
@@ -150,6 +156,14 @@ int main(int argc, char** argv) {
             inspect_mode = true;
         } else if (arg == "--plan") {
             q4x_plan = true;
+        } else if (arg == "--validate-gguf") {
+            q4x_validate = true;
+        } else if (arg == "--json-out") {
+            if (++i >= argc) {
+                fprintf(stderr, "Missing value for %s\n", arg.c_str());
+                return 1;
+            }
+            q4x_json_out = argv[i];
         } else if (arg == "--mtp-head") {
             if (++i >= argc) {
                 fprintf(stderr, "Missing value for %s\n", arg.c_str());
@@ -244,6 +258,8 @@ int main(int argc, char** argv) {
         qopt.token_ids      = ds41_token_ids;
         qopt.dump_logits    = ds41_dump_logits;
         qopt.inspect        = inspect_mode;
+        qopt.validate_gguf  = q4x_validate;
+        qopt.json_out       = q4x_json_out;
         qopt.plan           = q4x_plan;
         qopt.bench_prompts  = q4x_bench;
         qopt.bench_json     = q4x_bench_json;

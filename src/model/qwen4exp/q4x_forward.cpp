@@ -13,6 +13,7 @@
 
 #include "q4x_attn.h"
 #include "q4x_config.h"
+#include "q4x_contract.h"
 #include "q4x_dense.h"
 #include "q4x_gdn.h"
 #include "q4x_hc.h"
@@ -1168,27 +1169,66 @@ struct Engine::Impl {
         return dev;
     }
 
+    // ---- the shared tensor contract (q4x_contract.h) ----
+    // Every upload below asks the table for its name; the shape comes back from Config, never from
+    // a literal at the call site, and check_dims() refuses a file the table does not match.
+    std::vector<TensorWant> contract_;
+    std::unordered_map<std::string, const TensorWant*> want_by_name_;
+
+    void build_contract() {
+        contract_ = model_contract(cfg, ld);
+        want_by_name_.clear();
+        want_by_name_.reserve(contract_.size() * 2);
+        for (const TensorWant& w : contract_) want_by_name_[w.name] = &w;
+    }
+
+    const TensorWant& cw(const std::string& abs) const {
+        auto it = want_by_name_.find(abs);
+        if (it == want_by_name_.end())
+            throw std::runtime_error("qwen4exp: " + abs + " is not in the tensor contract");
+        return *it->second;
+    }
+
+    const GGUFTensorInfo* cti(const std::string& abs) const {
+        const GGUFTensorInfo* ti = find_tensor(inv, abs);
+        if (!ti) throw std::runtime_error("qwen4exp: missing tensor " + abs);
+        return ti;
+    }
+
+    DenseW dload(const std::string& abs) {
+        const TensorWant& w = cw(abs);
+        return dense(cti(abs), abs, w.ne[0], w.ne.size() > 1 ? w.ne[1] : 1);
+    }
+
+    DenseW dload_q8(const std::string& abs) {
+        const TensorWant& w = cw(abs);
+        return hc_q8_weight(cti(abs), abs, w.ne[0], w.ne.size() > 1 ? w.ne[1] : 1);
+    }
+
+    const float* fload(const std::string& abs) {
+        int64_t n = 1;
+        for (int64_t d : cw(abs).ne) n *= d;
+        return f32(cti(abs), abs, n);
+    }
+
     void check_dims() {
-        auto want = [](bool ok, const char* what) {
-            if (!ok) throw std::runtime_error(std::string("qwen4exp: unsupported hparam: ") + what);
-        };
         // Relations, not the previous model's values: hidden % 64, conv_dim = 2 * key + value,
         // head_dim 256, expert bounds, ff multiples. Shared with tests/test_q4x_geom.cpp.
         const std::string bad = check_config_dims(cfg);
         if (!bad.empty()) throw std::runtime_error("qwen4exp: unsupported hparam: " + bad);
-        want((int)inv.layers.size() >= cfg.n_layers, "layers");
-        want(inv.experts_gate_up == Variant::Separate, "merged ffn_gate_up_exps (not wired in T2.1)");
-        want(inv.hc_down_inject != Variant::Mixed, "mixed hc down/inject layout");
-        want(inv.gdn_qkv_gate == Variant::Separate && inv.gdn_beta_alpha == Variant::Separate &&
-                 inv.attn_qkv == Variant::Separate,
-             "merged GDN/attention projections (not wired in T2.1)");
-        want(inv.ple_table_scale == nullptr, "per_layer_token_embd scale tensor (not wired in T2.1)");
-        want(inv.token_embd && dense_dequant_supported(inv.token_embd->ggml_type), "token_embd type has no dequant");
-        want(inv.output && dense_gemv_supported(inv.output->ggml_type), "output.weight type has no GEMV");
+        // The tensor table lives in q4x_contract.cpp: the same list (names, ne, accepted types and
+        // the cross-tensor rules) drives every upload below and `--validate-gguf`, so the offline
+        // check cannot drift from what this load reads. Tensors the forward does not read are not a
+        // load failure (the old check_dims ignored them too); the validator still lists them.
+        const std::vector<Issue> issues = check_model(cfg, ld, opt.hc_q8);
+        for (const Issue& is : issues)
+            if (is.kind != IssueKind::Unexpected)
+                throw std::runtime_error("qwen4exp: " + issue_text(is));
     }
 
     void init() {
         const auto t0 = Clock::now();
+        build_contract();
         check_dims();
         if (!opt.plan.ok) {
             std::string err;
@@ -1256,22 +1296,20 @@ struct Engine::Impl {
             w.recr = cfg.is_recr.at(l) != 0;
             auto hc = [&](const char* side, HcMixWeights& hw) {
                 const std::string sd = side;
-                hw.norm = f32(T(("hc_" + sd + "_norm.weight").c_str()), p + "hc_" + sd + "_norm", HD);
+                hw.norm = fload(p + "hc_" + sd + "_norm.weight");
                 std::vector<DenseW> ws;
                 bool q8 = false;
-                if (const GGUFTensorInfo* di = T(("hc_" + sd + "_down_inject.weight").c_str())) {
-                    ws.push_back(dense(di, p + "hc_" + sd + "_down_inject", HD, cfg.hc_low_rank + cfg.hc_mult));
+                if (T(("hc_" + sd + "_down_inject.weight").c_str())) {
+                    ws.push_back(dload(p + "hc_" + sd + "_down_inject.weight"));
                     hw.down_inject = static_cast<const uint8_t*>(ws.back().w);
                 } else {
                     // Q4X_HC_Q8 (approximate): BF16 down/up as Q8_0, the inject rows as stored (Strata).
                     const GGUFTensorInfo* dn = T(("hc_" + sd + "_down.weight").c_str());
                     const GGUFTensorInfo* upi = T(("hc_" + sd + "_up.weight").c_str());
                     q8 = opt.hc_q8 && dn && upi && dn->ggml_type == GGMLType::BF16 && upi->ggml_type == GGMLType::BF16;
-                    ws.push_back(q8 ? hc_q8_weight(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank)
-                                    : dense(dn, p + "hc_" + sd + "_down", HD, cfg.hc_low_rank));
+                    ws.push_back(q8 ? dload_q8(p + "hc_" + sd + "_down.weight") : dload(p + "hc_" + sd + "_down.weight"));
                     hw.down = static_cast<const uint8_t*>(ws.back().w);
-                    const DenseW ij = dense(T(("hc_" + sd + "_inject.weight").c_str()), p + "hc_" + sd + "_inject", HD,
-                                            cfg.hc_mult);
+                    const DenseW ij = dload(p + "hc_" + sd + "_inject.weight");
                     hw.inject = static_cast<const uint8_t*>(ij.w);
                     if (!q8 && ij.type != ws[0].type) {   // srv: F32 inject rows beside Q8_0 down/up
                         hw.inject_own = true;
@@ -1283,9 +1321,7 @@ struct Engine::Impl {
                         throw std::runtime_error("qwen4exp: " + p + "hc_" + sd + "_inject is not BF16 (Q4X_HC_Q8)");
                     hw.inject_bf16 = q8;
                 }
-                const GGUFTensorInfo* upt = T(("hc_" + sd + "_up.weight").c_str());
-                ws.push_back(q8 ? hc_q8_weight(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD)
-                                : dense(upt, p + "hc_" + sd + "_up", cfg.hc_low_rank, HD));
+                ws.push_back(q8 ? dload_q8(p + "hc_" + sd + "_up.weight") : dload(p + "hc_" + sd + "_up.weight"));
                 hw.up = static_cast<const uint8_t*>(ws.back().w);
                 hw.type = ws[0].type;
                 for (const DenseW& d : ws)
@@ -1294,83 +1330,69 @@ struct Engine::Impl {
             hc("attn", w.hc_attn);
             hc("ffn", w.hc_ffn);
             if (w.recr) {
-                w.qkv = dense(T("attn_qkv.weight"), p + "attn_qkv", H, cfg.gdn_conv_dim);
-                w.zgate = dense(T("attn_gate.weight"), p + "attn_gate", H, cfg.gdn_value_dim);
-                w.beta = dense(T("ssm_beta.weight"), p + "ssm_beta", H, cfg.ssm_dt_rank);
-                w.alpha = dense(T("ssm_alpha.weight"), p + "ssm_alpha", H, cfg.ssm_dt_rank);
-                w.ssm_out = dense(T("ssm_out.weight"), p + "ssm_out", cfg.gdn_value_dim, H);
-                w.conv1d = f32(T("ssm_conv1d.weight"), p + "ssm_conv1d", (int64_t)cfg.ssm_d_conv * cfg.gdn_conv_dim);
-                w.dt_bias = f32(T("ssm_dt.bias"), p + "ssm_dt.bias", cfg.ssm_dt_rank);
-                w.ssm_a = f32(T("ssm_a"), p + "ssm_a", cfg.ssm_dt_rank);
-                w.ssm_norm = f32(T("ssm_norm.weight"), p + "ssm_norm", cfg.ssm_d_state);
+                w.qkv = dload(p + "attn_qkv.weight");
+                w.zgate = dload(p + "attn_gate.weight");
+                w.beta = dload(p + "ssm_beta.weight");
+                w.alpha = dload(p + "ssm_alpha.weight");
+                w.ssm_out = dload(p + "ssm_out.weight");
+                w.conv1d = fload(p + "ssm_conv1d.weight");
+                w.dt_bias = fload(p + "ssm_dt.bias");
+                w.ssm_a = fload(p + "ssm_a");
+                w.ssm_norm = fload(p + "ssm_norm.weight");
             } else {
-                w.wq = dense(T("attn_q.weight"), p + "attn_q", H, 2 * nq);
-                w.wk = dense(T("attn_k.weight"), p + "attn_k", H, nkv);
-                w.wv = dense(T("attn_v.weight"), p + "attn_v", H, nkv);
-                w.wo = dense(T("attn_output.weight"), p + "attn_output", nq, H);
-                w.q_norm = f32(T("attn_q_norm.weight"), p + "attn_q_norm", cfg.head_dim_k);
-                w.k_norm = f32(T("attn_k_norm.weight"), p + "attn_k_norm", cfg.head_dim_k);
-                const int idn = cfg.indexer_n_head * cfg.indexer_head_dim;
-                w.idx_k = f32(T("indexer.k_proj.weight"), p + "indexer.k_proj", (int64_t)H * cfg.indexer_head_dim);
-                w.idx_q = f32(T("indexer.q_proj.weight"), p + "indexer.q_proj", (int64_t)H * idn);
-                w.idx_k_norm = f32(T("indexer.k_norm.weight"), p + "indexer.k_norm", cfg.indexer_head_dim);
-                w.idx_q_norm = f32(T("indexer.q_norm.weight"), p + "indexer.q_norm", cfg.indexer_head_dim);
+                w.wq = dload(p + "attn_q.weight");
+                w.wk = dload(p + "attn_k.weight");
+                w.wv = dload(p + "attn_v.weight");
+                w.wo = dload(p + "attn_output.weight");
+                w.q_norm = fload(p + "attn_q_norm.weight");
+                w.k_norm = fload(p + "attn_k_norm.weight");
+                w.idx_k = fload(p + "indexer.k_proj.weight");
+                w.idx_q = fload(p + "indexer.q_proj.weight");
+                w.idx_k_norm = fload(p + "indexer.k_norm.weight");
+                w.idx_q_norm = fload(p + "indexer.q_norm.weight");
             }
-            w.router = f32(T("ffn_gate_inp.weight"), p + "ffn_gate_inp", (int64_t)H * cfg.n_expert);
+            w.router = fload(p + "ffn_gate_inp.weight");
             w.router_bf16 = T("ffn_gate_inp.weight")->ggml_type == GGMLType::BF16;
-            w.sh_gate_inp = f32(T("ffn_gate_inp_shexp.weight"), p + "ffn_gate_inp_shexp", H);
+            w.sh_gate_inp = fload(p + "ffn_gate_inp_shexp.weight");
             w.sh_gate_inp_bf16 = T("ffn_gate_inp_shexp.weight")->ggml_type == GGMLType::BF16;
-            w.sh_gate = dense(T("ffn_gate_shexp.weight"), p + "ffn_gate_shexp", H, cfg.n_ff_shexp);
-            w.sh_up = dense(T("ffn_up_shexp.weight"), p + "ffn_up_shexp", H, cfg.n_ff_shexp);
-            w.sh_down = dense(T("ffn_down_shexp.weight"), p + "ffn_down_shexp", cfg.n_ff_shexp, H);
-            w.exps[0] = need(T("ffn_gate_exps.weight"), p + "ffn_gate_exps");
-            w.exps[1] = need(T("ffn_up_exps.weight"), p + "ffn_up_exps");
-            w.exps[2] = need(T("ffn_down_exps.weight"), p + "ffn_down_exps");
+            w.sh_gate = dload(p + "ffn_gate_shexp.weight");
+            w.sh_up = dload(p + "ffn_up_shexp.weight");
+            w.sh_down = dload(p + "ffn_down_shexp.weight");
+            w.exps[0] = cti(p + "ffn_gate_exps.weight");
+            w.exps[1] = cti(p + "ffn_up_exps.weight");
+            w.exps[2] = cti(p + "ffn_down_exps.weight");
             w.gu_type = w.exps[0]->ggml_type;
             w.down_type = w.exps[2]->ggml_type;
-            if (w.exps[1]->ggml_type != w.gu_type)
-                throw std::runtime_error("qwen4exp: " + p + "ffn_gate_exps / ffn_up_exps types differ");
-            for (int pidx = 0; pidx < 3; ++pidx) {
-                const GGUFTensorInfo* ti = w.exps[pidx];
-                const int64_t cols = pidx < 2 ? H : cfg.n_ff_exp, rows = pidx < 2 ? cfg.n_ff_exp : H;
-                if (!dense_gemv_supported(ti->ggml_type) || ti->ggml_type == GGMLType::BF16 || ti->shape.size() != 3 ||
-                    ti->shape[0] != cols || ti->shape[1] != rows || ti->shape[2] != cfg.n_expert ||
-                    dense_row_bytes(ti->ggml_type, cols) * (size_t)rows * (size_t)cfg.n_expert != ti->nbytes)
-                    throw std::runtime_error("qwen4exp: unexpected expert tensor " + ti->name);
-            }
-            // Q8_0 gate/up runs the all-Q8_0 path; a Q8_0 down under another gate/up type (UD-Q4_K_XL) is a
-            // q8_1 pair of the S4 kernels (srv).
-            if (w.gu_type == GGMLType::Q8_0 && w.down_type != GGMLType::Q8_0)
-                throw std::runtime_error("qwen4exp: " + p + "mixes Q8_0 and other expert types");
+            // gate/up type equality, the expert type set and the Q8_0-down rule are check_model's
+            // (q4x_contract.cpp); the loop here only resolved the pointers.
             w.ple = cfg.is_ple(l);
             if (w.ple) {
-                const int ed = pd.emb_dim();
-                const DenseW pk = dense(T("ple_key.weight"), p + "ple_key", ed, HD);
-                const DenseW pv = dense(T("ple_value.weight"), p + "ple_value", ed, H);
+                const DenseW pk = dload(p + "ple_key.weight");
+                const DenseW pv = dload(p + "ple_value.weight");
                 if (pk.type != pv.type) throw std::runtime_error("qwen4exp: " + p + "ple_key/ple_value types differ");
                 w.plew.key = static_cast<const uint8_t*>(pk.w);
                 w.plew.value = static_cast<const uint8_t*>(pv.w);
                 w.plew.type = pk.type;
-                w.plew.norm_key = f32(T("ple_norm_key.weight"), p + "ple_norm_key", HD);
-                w.plew.norm_query = f32(T("ple_norm_query.weight"), p + "ple_norm_query", HD);
-                w.plew.norm_conv = f32(T("ple_norm_conv.weight"), p + "ple_norm_conv", HD);
-                w.plew.conv1d = f32(T("ple_conv1d.weight"), p + "ple_conv1d", (int64_t)pd.kernel * HD);
+                w.plew.norm_key = fload(p + "ple_norm_key.weight");
+                w.plew.norm_query = fload(p + "ple_norm_query.weight");
+                w.plew.norm_conv = fload(p + "ple_norm_conv.weight");
+                w.plew.conv1d = fload(p + "ple_conv1d.weight");
                 w.plew.emb_scale = 1.0f;
             }
             if (opt.verbose && (l % 8 == 7 || l == NL - 1))
                 fprintf(stderr, "qwen4exp: resident layers 0..%d uploaded (%.2f GB, %.1f s)\n", l,
                         resident_bytes / 1e9, secs_since(t0));
         }
-        head_mix.norm = f32(need(inv.hc_head_norm, "output_hc_norm"), "output_hc_norm", HD);
+        head_mix.norm = fload("output_hc_norm.weight");
         {
-            const DenseW hdn = dense(need(inv.hc_head_down, "output_hc_down"), "output_hc_down", HD, cfg.hc_low_rank);
-            const DenseW hup = dense(need(inv.hc_head_up, "output_hc_up"), "output_hc_up", cfg.hc_low_rank, HD);
+            const DenseW hdn = dload("output_hc_down.weight");
+            const DenseW hup = dload("output_hc_up.weight");
             if (hdn.type != hup.type) throw std::runtime_error("qwen4exp: output_hc_* mix weight types");
             head_mix.down = static_cast<const uint8_t*>(hdn.w);
             head_mix.up = static_cast<const uint8_t*>(hup.w);
             head_mix.type = hdn.type;
         }
-        w_out = dense(inv.output, "output", H, cfg.vocab_size);
+        w_out = dload("output.weight");
         tok_embd_host = static_cast<const uint8_t*>(ld.tensor_data(inv.token_embd->name));
         if (!tok_embd_host) throw std::runtime_error("qwen4exp: token_embd not mapped");
         tok_type = inv.token_embd->ggml_type;

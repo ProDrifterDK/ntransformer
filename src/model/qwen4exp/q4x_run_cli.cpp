@@ -16,6 +16,7 @@
 #include "q4x_model.h"
 #include "q4x_mtp.h"
 #include "q4x_serve.h"
+#include "q4x_validate.h"
 #include "inference/tokenizer.h"
 #include "model/loader.h"
 
@@ -575,6 +576,7 @@ void save_learned_profile(const Engine& eng, const EngineOptions& eo) {
 } // namespace
 
 int run_cli(const std::string& model_path, const GenOptions& opt) {
+    if (opt.validate_gguf) return validate_gguf(model_path, opt.mtp_head, opt.json_out, stdout);
     GGUFLoader ld;
     if (!ld.load(model_path)) {
         return -1;

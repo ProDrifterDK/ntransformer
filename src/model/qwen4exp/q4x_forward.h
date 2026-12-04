@@ -169,6 +169,11 @@ struct GenOptions {
     std::string dump_logits;
     std::string mtp_head;   // --mtp-head (overrides Q4X_MTP_HEAD)
     bool inspect = false;   // --inspect: print hparams and tensor inventory, then exit
+    // --validate-gguf: CPU-only preflight of the trunk (and --mtp-head, when given) against the
+    // forward's own tensor contract (q4x_contract.h). No device, no allocation. --json-out writes
+    // the same facts as JSON; the exit code is 0 only when there is no discrepancy.
+    bool validate_gguf = false;
+    std::string json_out;
     bool plan = false;      // --plan: print the placement plan (plan_moe) and exit without loading
     // --bench <prompts.json>: one engine, a warm-up pass over the prompts (discarded), then
     // bench_reps passes; each request starts from an empty context (reset()) with the expert tiers
