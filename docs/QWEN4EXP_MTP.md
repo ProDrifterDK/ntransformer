@@ -166,6 +166,41 @@ their GGUF headers): `embedding_length` 2560, `expert_count` 512, `expert_used_c
 Runtime parameters (DESIGN-v2b 8): `Q4X_MTP_HEAD` (CLI `--mtp-head`); default none, MTP off and
 nothing allocated. `Q4X_MTP_DEPTH` (planner chooses, at most 3), `Q4X_MTP_MIN_P` (default 0.5).
 
+### 4b. The Qwen4-35B-A3B release head: accepted types (P3)
+
+`tools/q4x_repack` carries the release's tensor types over unchanged, so the loader accepts them
+instead of requantising (`mtp_contract` in `src/model/q4x_mtp.cu` derives every shape from `Config`
+and every type list from the kernel that runs the tensor). The 31 names are the same as above.
+
+| Role | Accepted types | On the device |
+|---|---|---|
+| dense (fc, hc mixers, q/k/v/o, shared expert) | `Q8_0` (release), `BF16` (Flash-Next pack) | verbatim; `DenseW` carries the type into the GEMV |
+| norms (pre_fc, q/k, hc, indexer layernorms) | `F32` | verbatim, or `1 + w` for a raw pack (see below) |
+| router `mlp.gate`, `mlp.shared_expert_gate` | `F32` (release) or `BF16` (Flash-Next pack) | F32 always: F32 verbatim, BF16 widened exactly once |
+| routed experts `gate_up_proj` / `down_proj` | a pair `moe::expert_kernels` wires: fused `Q2_0`/`Q2_0`, `Q8_0`/`Q8_0`, `Q4_K`/`Q8_0`, `Q4_K`/`Q5_1`, `Q5_K`/`Q8_0`, (`IQ2_S`/`IQ2_XXS`/`IQ1_M`)/`Q2_0` | `Q2_0` fused; the others split the fused rows into gate then up (same bytes), `Q8_0` on f32 activations |
+| indexer `index_qk_proj` | `Q8_0`, `BF16` | not uploaded (the head's indexer is unused) |
+
+`Q4_0` and `Q6_K` have no `expert_kernels` instance: such a head is refused by name (the refusal
+lists the wired pairs and says nothing is requantised). The mixer's `down`/`up`/`inject` matrices
+must share one type (`HcMixWeights` carries one), and a `q8_1` expert pair needs `ff / 32 <= 32`
+for the f32-h down stage.
+
+**Norm convention.** The Flash-Next pack was cut from the raw HF tensors, whose norms are the
+Gemma-style `w` the runtime adds 1 to; the release is an already-converted GGUF, where the
+converter folded each gamma to `1 + w` (`llama.cpp src/models/qwen4exp.cpp`, `build_hc_mix`), and
+the trunk engine loads its own norms verbatim. The loader therefore folds only when the file
+declares the raw pack's `strata.mtp.source` key (the Flash-Next pack), and uses the release's
+values verbatim. Measured on the two files: the pack's `pre_fc_norm_embedding` is
+`[-0.88 .. -0.28]`, mean `-0.764` (+1 gives `[0.12 .. 0.72]`, mean `0.236`, the shape of a gamma);
+the release's is `[0.090 .. 0.529]`, mean `0.144`, and its hc norms reach `12.0`, which is a
+multiplicative gamma, not a zero-centred delta.
+
+**Acceptance telemetry.** Every request that drafts logs its counters once and prints one line per
+session: `drafts offered N, accepted M, acceptance r` (`mtp_accept_line` in `q4x_run_cli.cpp`, used
+by the generate session line and by each `--bench` pass line; the benchmark JSON keeps
+`mtp_offered` / `mtp_accepted` / `mtp_acceptance` per run). The counters never enter the generated
+ids: the verify window decides every emitted token.
+
 ## 5. Licences
 
 - The tools are Strata's, MIT (`Copyright (c) 2026 Niko1221 and the Strata contributors`). This

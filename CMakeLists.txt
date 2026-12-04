@@ -206,6 +206,7 @@ set(MOE_TEST_SOURCES
 )
 set(Q4X_TEST_SOURCES
     tests/test_q4x_geom.cpp
+    tests/test_q4x_mtp_contract.cpp
     tests/test_q4x_gdn.cu
     tests/test_q4x_hc_ple.cu
     tests/test_q4x_attn.cu

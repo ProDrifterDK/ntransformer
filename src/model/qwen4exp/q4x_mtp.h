@@ -3,24 +3,26 @@
 // qwen4exp MTP draft block (DESIGN-v2b 5, task Q7c). Owner: Q7c.
 //
 // The head is Strata's `qwen4exp-mtp` GGUF (docs/QWEN4EXP_MTP.md section 4): one decoder layer of the
-// model's own shape (full attention, hyper-connections, 512 routed Q2_0 experts in the fused
+// model's own shape (full attention, hyper-connections, n_expert routed experts in the fused
 // gate_up layout, a shared expert) plus the fc/norm input branches. It has no embedding and no LM
 // head: drafts use the model's. Cell i pairs the model's final multi-stream residual R_i with the
 // token at position i + 1 at rope position i (vLLM's convention, Strata's mtp.hpp); its output
 // predicts the token at i + 2, and its own residual feeds the next draft step:
 //
-//   e = fc_embedding(rms(embed(tok)) * w_e)      h_s = fc_hidden(rms_10240(R)[s] * w_h)   (per stream s)
+//   e = fc_embedding(rms(embed(tok)) * w_e)      h_s = fc_hidden(rms_HD(R)[s] * w_h)   (per stream s)
 //   R = h + e  ->  attention mixer  ->  attention over its own K/V (dense, cells 0..i)  ->  FFN mixer
-//   ->  MoE (router top-k, the routed Q2_0 experts, the gated shared expert)  ->  R += ...  ->  final
+//   ->  MoE (router top-k, the routed experts, the gated shared expert)  ->  R += ...  ->  final
 //   mixer  ->  the model's LM head
 //
-// The norms are the checkpoint's raw Gemma-style weights, loaded as 1 + w (Strata's mtp_rt.py).
-// pre_fc_norm_hidden is one RMS over the 4 x 2560 streams (Strata's default, the vLLM transcription
-// its acceptance was measured with). The attention is dense over every cell (Strata's choice):
-// identical to the model's sparse selection below the QSA threshold, a draft-quality difference above
-// it. Every kernel is an existing engine kernel (HC K9-K11, K18-K20, the router, S4's fused Q2_0
-// expert instance, the dense GEMVs) except two small ones in q4x_mtp.cu. A wrong block can only
-// lower acceptance: the verify window decides every emitted token.
+// Two files ship the same 31-tensor layout: the Flash-Next pack (BF16 dense, Q2_0 fused experts,
+// BF16 routers, norms stored as the raw Gemma w the runtime folds to 1 + w) and the Qwen4-35B-A3B
+// release (Q8_0 dense, Q8_0 experts, F32 routers, norms already folded). mtp_contract lists the
+// accepted types per tensor; the block uploads each one as its kernel needs it and never
+// requantises. The attention is dense over every cell (Strata's choice): identical to the model's
+// sparse selection below the QSA threshold, a draft-quality difference above it. Every kernel is
+// an existing engine kernel (HC K9-K11, K18-K20, the router, S4's expert instances, the dense
+// GEMVs) except two small ones in q4x_mtp.cu. A wrong block can only lower acceptance: the verify
+// window decides every emitted token.
 
 #include <cuda_runtime.h>
 #include <cstdint>
@@ -40,6 +42,32 @@ class GGUFLoader;
 namespace nt::q4x {
 
 struct Config;
+
+// What the block does with a contract tensor. Only the three indexer tensors are checked and not
+// uploaded; the rest is uploaded verbatim, widened or split (see mtp_contract).
+enum class MtpKind {
+    Dense,        // a GEMV matrix, uploaded with the file's type
+    Norm,         // F32 gamma (the 1 + w fold of a raw checkpoint pack is decided at load)
+    Router,       // F32 [H, 1] / [H, E] gate, F32 on the device (BF16 widened, F32 verbatim)
+    ExpertGateUp, // routed experts, fused gate_up rows [H, 2 * ff, E]
+    ExpertDown,   // routed experts, down rows [ff, H, E]
+    Indexer,      // checked, never uploaded
+};
+
+// One tensor of the head's contract. `types` are the accepted file types in preference order
+// (the routers take F32 or BF16, the routed experts the pairs moe::expert_kernels wires, the
+// dense matrices Q8_0 or BF16); `ne` is the shape mx::Config-derived geometry requires.
+struct MtpWant {
+    std::string name;
+    std::vector<GGMLType> types;
+    std::vector<int64_t> ne;
+    MtpKind kind = MtpKind::Dense;
+};
+
+// The head's contract for cfg: names, accepted types and shapes, every shape derived from the
+// model's hparams (never from a shipped model's numbers). Exposed for
+// tests/test_q4x_mtp_contract.cpp, which builds it for both shipped geometries with no GPU.
+std::vector<MtpWant> mtp_contract(const Config& cfg);
 
 // Checks a head against the contract (architecture, the 31 names, types and shapes derived from
 // the model's hparams, i.e. n_embd, hc, low rank, heads, n_expert and the expert widths; the head

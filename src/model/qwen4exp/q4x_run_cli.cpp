@@ -303,6 +303,16 @@ WindowDecode window_decode(Engine& eng, int n_gen, int vt_depth, const std::vect
     return wd;
 }
 
+// One line of MTP acceptance telemetry (per request): drafts offered = drafted, accepted, and the
+// rate over the offered ones. The generated ids never depend on it (the verify window decides
+// every emitted token); it is the block's draft quality.
+std::string mtp_accept_line(const WindowDecode& wd) {
+    char b[128];
+    snprintf(b, sizeof b, "drafts offered %ld, accepted %ld, acceptance %.4f", wd.offered, wd.accepted,
+             wd.offered ? (double)wd.accepted / (double)wd.offered : 0.0);
+    return b;
+}
+
 // One request: reset, the prompt token by token, then n_gen greedy tokens (past EOS).
 struct BenchRun {
     std::string name;
@@ -394,10 +404,13 @@ int run_bench(Engine& eng, const Tokenizer& tok, const GenOptions& opt, const En
             }
             runs.push_back(bench_request(eng, p, std::max(1, opt.max_tokens), pass, logits, ref));
             const BenchRun& r = runs.back();
-            fprintf(stderr, "qwen4exp: bench %s pass %d: prompt %.2f s, decode %.2f tok/s (work %.1f ms, SSD wait %.1f ms)\n",
+            fprintf(stderr, "qwen4exp: bench %s pass %d: prompt %.2f s, decode %.2f tok/s (work %.1f ms, SSD wait %.1f ms)%s\n",
                     r.name.c_str(), pass, r.prompt_s, r.decode_s > 0 ? r.decode_steps / r.decode_s : 0.0,
                     r.dec.tokens ? (r.dec.step_seconds - r.dec.ssd_wait_seconds) / r.dec.tokens * 1e3 : 0.0,
-                    r.dec.tokens ? r.dec.ssd_wait_seconds / r.dec.tokens * 1e3 : 0.0);
+                    r.dec.tokens ? r.dec.ssd_wait_seconds / r.dec.tokens * 1e3 : 0.0,
+                    (r.wd.offered || r.wd.steps)
+                        ? (", mtp " + mtp_accept_line(r.wd) + ", " + std::to_string(r.wd.steps) + " plain steps").c_str()
+                        : "");
         }
     }
     const moe::Plan& pl = eo.plan;
@@ -793,10 +806,9 @@ int run_cli(const std::string& model_path, const GenOptions& opt) {
                         wd.windows, wd.rows, wd.committed, vt_depth, vt_ref.size());
             else
                 fprintf(stderr,
-                        "qwen4exp: mtp: %d windows, %d rows, %d committed, drafts offered %ld, accepted %ld, acceptance "
-                        "%.4f (depth %d, min-p %.2f%s), %d rounds without a draft as plain steps\n",
-                        wd.windows, wd.rows, wd.committed, wd.offered, wd.accepted,
-                        wd.offered ? (double)wd.accepted / (double)wd.offered : 0.0, eng.mtp_depth(),
+                        "qwen4exp: mtp: %d windows, %d rows, %d committed, %s (depth %d, min-p %.2f%s), "
+                        "%d rounds without a draft as plain steps\n",
+                        wd.windows, wd.rows, wd.committed, mtp_accept_line(wd).c_str(), eng.mtp_depth(),
                         (double)eo.mtp_min_p,
                         mtp_wrong ? (", " + std::to_string(wd.forced) + " forced-wrong drafts").c_str() : "", wd.steps);
         }
